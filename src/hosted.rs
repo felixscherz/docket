@@ -191,6 +191,7 @@ impl Hosted {
             st.record.activity = Some("idle".into());
             st.record.request = None;
             st.record.error = None;
+            st.record.closed = None;
         }
         me.save();
         Ok(me)

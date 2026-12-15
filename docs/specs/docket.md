@@ -108,7 +108,8 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 
 - NORMATIVE. `goal.toml` has a `state` of `creating`, `active`, or `closing`.
 - NORMATIVE. A session record holds the harness, the session ID, whether docket hosts it,
-  the last agent message, any open request, queued replies, and when I last looked.
+  the last agent message, any open request, queued replies, when I last looked,
+  and when I closed it, if I did.
 - The format of each file is the builder's, as long as it is TOML and documented.
 - `dk init` writes `docket.toml` and, when the project root is a git repository,
   adds `/goals/` to its `.gitignore`.
@@ -175,9 +176,10 @@ dk edit <slug>                             # open the goal folder in my editor
 dk run <slug> [<prompt>] [--claude|--opencode] [--tui]
                                            # start a session: hosted by default, in this pane with --tui
 dk ls                                      # the project's goals, those needing me first
-dk show <slug|session>                     # sessions, last messages, open requests; PRs and CI
+dk show <slug|session> [--all]             # sessions, last messages, open requests; PRs and CI
 dk reply <session> <text|option>           # prompt a hosted session or answer its request
 dk cancel <session>                        # cancel a hosted session's running turn
+dk close <session> [--cancel]              # I am finished with a session: stop hosting it, hide it
 dk open <session> [--cancel]               # go to where the session is, or bring it into this pane
 dk host <session>                          # move a session that runs nowhere into dk serve
 dk done <slug> [--force]                   # check, stop sessions, remove worktrees, archive
@@ -222,6 +224,21 @@ It never starts a second copy of a session that is running.
 
 It refuses while the session runs anywhere else, and names where.
 Otherwise it loads the session into a new adapter process.
+
+#### `dk close` (NORMATIVE)
+
+- It marks the session closed in its record and never deletes anything:
+  the conversation stays in the harness.
+- A hosted session is closed with `session/close` and its adapter stopped.
+  While it runs a turn or waits on me, `dk close` refuses and names `--cancel`,
+  which cancels the turn first.
+- A session running in a TUI or in opencode's service is only marked closed:
+  docket cannot stop it.
+  While it is working or waiting on me, `dk close` refuses.
+- `dk show <slug>` leaves closed sessions out and prints their count, naming `--all`, which lists them.
+  `dk ls` and the goal's status leave them out.
+- A closed session is open again when `dk reply`, `dk open`, or `dk host` uses it,
+  or when it is working, waiting on me, or has ended a turn I have not read.
 
 ### Creating a goal: `dk new` (NORMATIVE)
 
@@ -360,7 +377,8 @@ A dashboard (`dk` without arguments), a web frontend and phone access,
 headless runs started by webhooks or CI, fetching tickets,
 pi (through `pi-acp`; nothing here may rule it out),
 a launchd service for `dk serve`, remote agents,
-and sessions scoped to one repository within a goal.
+sessions scoped to one repository within a goal,
+and stopping idle hosted adapters without `dk close`.
 
 ## Open questions
 
@@ -387,3 +405,8 @@ and sessions scoped to one repository within a goal.
   and `dk run` said only that the adapter exited.
   A global adapter command cannot fix one project without moving every other project's sessions.
   So `docket.toml` can set `[adapters]` too, and a failed start shows what the adapter wrote to stderr.
+- 2026-12-15: `dk close`.
+  Sessions piled up in a goal until `dk done`,
+  and every idle hosted one kept its adapter process running.
+  `dk close` hides a session I am finished with and stops its adapter.
+  Stopping idle adapters automatically was considered and left out.

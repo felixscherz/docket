@@ -42,6 +42,7 @@ dk show ACME-7042                          # sessions, last messages, open quest
 dk reply <session> 2                      # answer a question or permission request by number, or with text
 dk reply <session> "make the mock faster" # prompt it; queued if it is working
 dk open <session>                         # take the session over in this pane (waits for a running turn)
+dk close <session>                        # finished with it: stop hosting it, hide it from dk show (--all lists it)
 dk done ACME-7042                          # refuses while work could be lost; --force to close anyway
 ```
 

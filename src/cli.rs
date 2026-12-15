@@ -79,6 +79,9 @@ enum Cmd {
         target: String,
         #[arg(long)]
         json: bool,
+        /// Also list the goal's closed sessions
+        #[arg(long)]
+        all: bool,
     },
     /// Prompt a hosted session, or answer its permission request or question
     Reply {
@@ -88,6 +91,13 @@ enum Cmd {
     },
     /// Cancel a hosted session's running turn
     Cancel { session: String },
+    /// Close a session you are finished with: docket stops hosting it and hides it from `dk show`
+    Close {
+        session: String,
+        /// Cancel a hosted session's running turn instead of refusing
+        #[arg(long)]
+        cancel: bool,
+    },
     /// Go to where a session runs, or bring it into this pane
     Open {
         session: String,
@@ -191,7 +201,7 @@ pub fn run(cli: Cli) -> Result<i32> {
             run_session(&slug, prompt.as_deref(), harness, tui)
         }
         Cmd::Ls { json } => ls(json),
-        Cmd::Show { target, json } => show(&target, json),
+        Cmd::Show { target, json, all } => show(&target, json, all),
         Cmd::Reply { session, text } => {
             let p = Project::find_cwd()?;
             let r = project_req(
@@ -206,6 +216,18 @@ pub fn run(cli: Cli) -> Result<i32> {
             let p = Project::find_cwd()?;
             project_req(&p, "cancel", json!({"session": session}))?;
             println!("cancelled the running turn");
+            Ok(0)
+        }
+        Cmd::Close { session, cancel } => {
+            let p = Project::find_cwd()?;
+            let r = project_req(&p, "close", json!({"session": session, "cancel": cancel}))?;
+            let h = r["handle"].as_str().unwrap_or(&session);
+            if r["stopped"].as_bool().unwrap_or(false) {
+                println!("Closed session {h} and stopped its adapter.");
+            } else {
+                println!("Closed session {h}.");
+            }
+            println!("Its conversation stays in the harness; `dk reply {h}` or `dk open {h}` brings it back.");
             Ok(0)
         }
         Cmd::Open { session, cancel } => open(&session, cancel),
@@ -382,7 +404,7 @@ fn ls(as_json: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn show(target: &str, as_json: bool) -> Result<i32> {
+fn show(target: &str, as_json: bool, all: bool) -> Result<i32> {
     let p = Project::find_cwd()?;
     let r = project_req(&p, "show", json!({"target": target}))?;
     if as_json {
@@ -391,7 +413,7 @@ fn show(target: &str, as_json: bool) -> Result<i32> {
     }
     if let Some(g) = r.get("goal") {
         let g: GoalView = serde_json::from_value(g.clone())?;
-        print!("{}", view::render_goal(&g));
+        print!("{}", view::render_goal(&g, all));
     } else {
         let s: SessionView = serde_json::from_value(r["session"].clone())?;
         print!("{}", view::render_session(&s));

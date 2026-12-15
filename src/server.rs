@@ -174,6 +174,7 @@ impl Server {
                 request: None,
                 queued: Vec::new(),
                 error: None,
+                closed: false,
             };
             if let Some(h) = hosted.filter(|h| h.alive()) {
                 let r = h.record();
@@ -267,6 +268,14 @@ impl Server {
             }
             if v.last_message.is_none() && detail {
                 v.last_message = rec.last_message.clone();
+            }
+            if rec.closed.is_some() {
+                // A closed session that works, waits, or ends a turn again is back in use.
+                if matches!(v.activity.as_str(), "working" | "waiting" | "unread") {
+                    self.reopen(goal, &id);
+                } else {
+                    v.closed = true;
+                }
             }
             let _ = project;
             out.push(v);
@@ -584,6 +593,15 @@ impl Server {
         }
     }
 
+    /// Clear a session's `closed` mark: it is in use again.
+    fn reopen(&self, goal: &Goal, id: &str) {
+        if let Some(mut r) = SessionRecord::load(&goal.dir, id) {
+            if r.closed.take().is_some() {
+                let _ = r.save(&goal.dir);
+            }
+        }
+    }
+
     fn mark_seen(&self, goal: &Goal, id: &str) {
         if let Some(h) = self.hosted.lock().unwrap().get(id) {
             h.mark_seen();
@@ -784,10 +802,66 @@ impl Server {
                 h.cancel().await?;
                 Ok(json!({}))
             }
+            "close" => {
+                let (goal, v) =
+                    self.resolve(&project, &ext, req["session"].as_str().unwrap_or(""))?;
+                let cancel = req["cancel"].as_bool().unwrap_or(false);
+                let hosted = self
+                    .hosted
+                    .lock()
+                    .unwrap()
+                    .get(&v.id)
+                    .cloned()
+                    .filter(|h| h.alive());
+                let busy = matches!(v.activity.as_str(), "working" | "waiting");
+                let mut stopped = false;
+                if let Some(h) = hosted {
+                    if busy && !cancel {
+                        bail!(
+                            "session {} is running a turn; wait for it to end, or `dk close {} --cancel` to cut it off",
+                            v.handle,
+                            v.handle
+                        );
+                    }
+                    if busy {
+                        h.cancel().await?;
+                        h.wait_idle().await;
+                    }
+                    h.close().await;
+                    self.hosted.lock().unwrap().remove(&v.id);
+                    stopped = true;
+                } else if busy {
+                    let place = self
+                        .live_elsewhere(&ext, &v)
+                        .unwrap_or_else(|| "its harness".into());
+                    bail!(
+                        "session {} is {} in {place}; close it once its turn ends",
+                        v.handle,
+                        if v.activity == "working" {
+                            "working"
+                        } else {
+                            "waiting on you"
+                        }
+                    );
+                }
+                let mut r =
+                    SessionRecord::load(&goal.dir, &v.id).unwrap_or_else(|| SessionRecord {
+                        id: v.id.clone(),
+                        harness: v.harness.clone(),
+                        created: crate::paths::now_ms(),
+                        ..Default::default()
+                    });
+                let now = crate::paths::now_ms();
+                r.closed = Some(now);
+                r.last_seen = Some(now);
+                r.save(&goal.dir)?;
+                Ok(json!({"handle": v.handle, "stopped": stopped}))
+            }
             "locate" => {
                 let (goal, v) =
                     self.resolve(&project, &ext, req["session"].as_str().unwrap_or(""))?;
                 self.mark_seen(&goal, &v.id);
+                self.reopen(&goal, &v.id);
                 Ok(json!({"session": v, "goal_dir": goal.dir}))
             }
             "release" => {
