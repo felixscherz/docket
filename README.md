@@ -15,6 +15,45 @@ and hands a session over to its harness's TUI when I want to go deep.
 
 The command is `docket`, with `dk` as a shorthand.
 
-Status: design. No code yet.
+Status: first build, for trying out day to day.
 See [docs/direction.md](docs/direction.md) for the problem and the decisions,
 and [docs/specs/docket.md](docs/specs/docket.md) for the design.
+
+## Try it
+
+You need Rust to build it, `git`, and `gh` or `glab` for PR and CI state.
+Hosting Claude Code sessions needs Node (`npx`) for its ACP adapter;
+hosting opencode sessions needs `opencode`.
+
+```sh
+cargo install --path .                    # installs dk and docket into ~/.cargo/bin
+eval "$(dk shell-init zsh)"               # in ~/.zshrc: makes `dk cd <slug>` change directory
+dk setup                                  # asks, then adds docket's hook to ~/.claude/settings.json
+```
+
+In a project (a folder with your repositories in `repositories/`):
+
+```sh
+dk init                                   # writes docket.toml, ignores goals/ if the project is a git repository
+dk new RCT-7042 "Retry uploads on 503" --repo rct-api
+dk run RCT-7042                           # a hosted Claude Code session; --opencode for opencode, --tui for a TUI here
+dk ls                                     # goals, those needing you first
+dk show RCT-7042                          # sessions, last messages, open questions, PRs and CI
+dk reply <session> 2                      # answer a question or permission request by number, or with text
+dk reply <session> "make the mock faster" # prompt it; queued if it is working
+dk open <session>                         # take the session over in this pane (waits for a running turn)
+dk done RCT-7042                          # refuses while work could be lost; --force to close anyway
+```
+
+`dk serve` starts by itself on first use and logs to `~/.local/state/docket/serve.log`.
+Events (`session.waiting`, `ci.failed`, …) are logged to `events.log` next to it
+and sent as macOS notifications; run your own commands on them with `[[on]]` in
+`~/.config/docket/config.toml` or `docket.toml`:
+
+```toml
+[[on]]
+event = "session.waiting"      # or a prefix such as "session.*"
+run = "jq -r .data.message | say"
+```
+
+Set `notify = false` in `~/.config/docket/config.toml` to turn the built-in notification off.

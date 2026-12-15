@@ -11,6 +11,16 @@ docket tracks a project's goals, their workspaces, and the agent sessions workin
 - [docs/specs/docket.md](docs/specs/docket.md): the design to build.
   Follow the design skill's rules for building from a spec: build it only once its status is `Accepted`.
 
+## Build and test
+
+- `cargo build`, `cargo test`, `cargo clippy --all-targets`.
+- The tests run the real `dk` binary in a throwaway environment (`tests/common/mod.rs`):
+  temporary state and config folders, repositories with bare remotes,
+  the fake ACP agent (`dk __fake-agent`, `src/fake_agent.rs`) as adapter,
+  a fake forge (`DOCKET_FAKE_FORGE`), and a fake `claude agents` (`DOCKET_CLAUDE`).
+- `cargo test --test e2e -- --ignored` runs against the real adapters; it spends tokens.
+- Every `NORMATIVE` requirement in the spec has a test; keep it that way.
+
 ## Terms
 
 - **Project**: a directory with its repositories, agent configuration, and its own list of goals.

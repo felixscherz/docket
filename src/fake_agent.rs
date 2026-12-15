@@ -1,0 +1,207 @@
+//! A fake ACP agent for tests (`dk __fake-agent`). What a prompt says decides what it does:
+//!
+//! - `crash`: exit at once, mid-turn
+//! - `fail`: answer the prompt with an error
+//! - `sleep N`: work for N seconds, or until cancelled
+//! - `permission`: ask for permission, then report the chosen option
+//! - `question`: ask a question (elicitation form), then report the answer
+//! - anything else: a tool call, then `echo: <text>`
+
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::io::{BufRead, Write};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+struct Agent {
+    rx: Receiver<Value>,
+    backlog: VecDeque<Value>,
+    next_id: u64,
+}
+
+fn send(v: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+fn respond(id: &Value, result: Value) {
+    send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
+}
+
+fn chunk(session: &str, text: &str) {
+    send(
+        &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}),
+    );
+}
+
+impl Agent {
+    fn next(&mut self) -> Option<Value> {
+        self.backlog.pop_front().or_else(|| self.rx.recv().ok())
+    }
+
+    /// Wait for the answer to our request `id`; None when the turn is cancelled first.
+    fn await_answer(&mut self, id: u64) -> Option<Value> {
+        loop {
+            let m = self.rx.recv().ok()?;
+            if m["id"].as_u64() == Some(id) && m.get("method").is_none() {
+                return Some(m["result"].clone());
+            }
+            if m["method"] == "session/cancel" {
+                // The client must also answer our request with "cancelled"; drain it.
+                let _ = self.rx.recv_timeout(Duration::from_secs(1));
+                return None;
+            }
+            self.backlog.push_back(m);
+        }
+    }
+
+    fn turn(&mut self, id: &Value, session: &str, text: &str) {
+        let text = text.trim();
+        if text == "crash" {
+            std::process::exit(3);
+        }
+        if text == "fail" {
+            send(
+                &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "quota exceeded (fake)"}}),
+            );
+            return;
+        }
+        if let Some(n) = text.strip_prefix("sleep ") {
+            let until = Instant::now() + Duration::from_secs_f64(n.trim().parse().unwrap_or(1.0));
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match self.rx.recv_timeout(left) {
+                    Ok(m) if m["method"] == "session/cancel" => {
+                        respond(id, json!({"stopReason": "cancelled"}));
+                        return;
+                    }
+                    Ok(m) => self.backlog.push_back(m),
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => std::process::exit(0),
+                }
+            }
+            chunk(session, &format!("slept {}", n.trim()));
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
+        if text == "permission" {
+            self.next_id += 1;
+            let rid = self.next_id;
+            send(
+                &json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
+                    "sessionId": session,
+                    "toolCall": {"toolCallId": "t1", "title": "Run rm -rf build", "rawInput": {"command": "rm -rf build"}},
+                    "options": [
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+                    ]
+                }}),
+            );
+            match self.await_answer(rid) {
+                Some(r) => {
+                    chunk(
+                        session,
+                        &format!(
+                            "permission: {}",
+                            r["outcome"]["optionId"].as_str().unwrap_or("?")
+                        ),
+                    );
+                    respond(id, json!({"stopReason": "end_turn"}));
+                }
+                None => respond(id, json!({"stopReason": "cancelled"})),
+            }
+            return;
+        }
+        if text == "question" {
+            self.next_id += 1;
+            let rid = self.next_id;
+            send(
+                &json!({"jsonrpc": "2.0", "id": rid, "method": "elicitation/create", "params": {
+                    "mode": "form",
+                    "sessionId": session,
+                    "message": "Name the new file?",
+                    "requestedSchema": {"type": "object", "properties": {
+                        "q0": {"type": "string", "title": "File", "oneOf": [
+                            {"const": "a.txt", "title": "a.txt"},
+                            {"const": "b.txt", "title": "b.txt"}
+                        ]},
+                        "q0_custom": {"type": "string", "title": "Other"}
+                    }}
+                }}),
+            );
+            match self.await_answer(rid) {
+                Some(r) => {
+                    chunk(session, &format!("answer: {}", r["content"]));
+                    respond(id, json!({"stopReason": "end_turn"}));
+                }
+                None => respond(id, json!({"stopReason": "cancelled"})),
+            }
+            return;
+        }
+        chunk(session, "Looking at it.");
+        send(
+            &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "tool_call", "toolCallId": "t0", "title": "Read GOAL.md", "kind": "read"}}}),
+        );
+        chunk(session, &format!("echo: {text}"));
+        respond(id, json!({"stopReason": "end_turn"}));
+    }
+}
+
+pub fn run() -> i32 {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let mut a = Agent {
+        rx,
+        backlog: VecDeque::new(),
+        next_id: 1000,
+    };
+    let mut counter = 0;
+    while let Some(m) = a.next() {
+        let id = m["id"].clone();
+        match m["method"].as_str().unwrap_or("") {
+            "initialize" => respond(
+                &id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"close": {}}}}),
+            ),
+            "session/new" => {
+                counter += 1;
+                let sid = format!("fake{}{counter:04}", std::process::id());
+                respond(&id, json!({"sessionId": sid}));
+            }
+            "session/load" => {
+                chunk(
+                    m["params"]["sessionId"].as_str().unwrap_or(""),
+                    "(history replayed)",
+                );
+                respond(&id, json!({}));
+            }
+            "session/close" => respond(&id, json!({})),
+            "session/prompt" => {
+                let sid = m["params"]["sessionId"].as_str().unwrap_or("").to_string();
+                let text = m["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                a.turn(&id, &sid, &text);
+            }
+            "" => {}
+            _ if !id.is_null() => send(
+                &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "not supported"}}),
+            ),
+            _ => {}
+        }
+    }
+    0
+}
