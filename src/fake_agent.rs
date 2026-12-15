@@ -29,6 +29,12 @@ fn respond(id: &Value, result: Value) {
     send(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
 }
 
+fn update(session: &str, update: Value) {
+    send(
+        &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}),
+    );
+}
+
 fn chunk(session: &str, text: &str) {
     send(
         &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}),
@@ -68,6 +74,12 @@ impl Agent {
             return;
         }
         if let Some(n) = text.strip_prefix("sleep ") {
+            // Progress first, as a real agent streams it: a plan, then a running tool call.
+            chunk(session, "I will sleep on it.");
+            update(
+                session,
+                json!({"sessionUpdate": "tool_call", "toolCallId": "s1", "title": format!("Sleep {} seconds", n.trim()), "kind": "execute", "status": "in_progress"}),
+            );
             let until = Instant::now() + Duration::from_secs_f64(n.trim().parse().unwrap_or(1.0));
             loop {
                 let left = until.saturating_duration_since(Instant::now());
@@ -84,6 +96,10 @@ impl Agent {
                     Err(RecvTimeoutError::Disconnected) => std::process::exit(0),
                 }
             }
+            update(
+                session,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "s1", "status": "completed"}),
+            );
             chunk(session, &format!("slept {}", n.trim()));
             respond(id, json!({"stopReason": "end_turn"}));
             return;

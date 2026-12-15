@@ -8,7 +8,7 @@ use crate::hosted::{Hosted, Start};
 use crate::observe::{self, ClaudeAgent, OcSession, Pane};
 use crate::project::{Goal, GoalState, Project, SessionRecord};
 use crate::view::{GoalView, RepoView, SessionView};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -68,6 +68,8 @@ pub struct Server {
     hooks: Mutex<HashMap<String, Hook>>,
     forge: Mutex<HashMap<(PathBuf, String), ForgeEntry>>,
     baseline: AtomicBool,
+    /// The last gathered harness state, reused by requests for a moment.
+    ext_cache: Mutex<Option<(std::time::Instant, Ext)>>,
 }
 
 fn projects() -> Vec<PathBuf> {
@@ -175,6 +177,7 @@ impl Server {
                 queued: Vec::new(),
                 error: None,
                 closed: false,
+                progress: Vec::new(),
             };
             if let Some(h) = hosted.filter(|h| h.alive()) {
                 let r = h.record();
@@ -189,6 +192,7 @@ impl Server {
                 v.queued = r.queued.clone();
                 v.error = r.error.clone();
                 v.last_message = r.last_message.clone();
+                v.progress = h.progress();
             } else if harness == "claude" {
                 v.cwd = transcripts
                     .get(&id)
@@ -436,9 +440,23 @@ impl Server {
 
     // ---------- the poll loop ----------
 
+    /// The harnesses' state, gathered at most about once a second.
+    async fn ext(&self) -> Ext {
+        if let Some((at, e)) = self.ext_cache.lock().unwrap().as_ref() {
+            if at.elapsed() < Duration::from_millis(1000) {
+                return e.clone();
+            }
+        }
+        let e = gather_async().await;
+        *self.ext_cache.lock().unwrap() = Some((std::time::Instant::now(), e.clone()));
+        e
+    }
+
     async fn poll_once(self: &Arc<Self>) {
         let ext = gather_async().await;
+        *self.ext_cache.lock().unwrap() = Some((std::time::Instant::now(), ext.clone()));
         let first = !self.baseline.swap(true, Ordering::SeqCst);
+        let mut changed = false;
         self.note_turns(&ext);
         for root in projects() {
             let Ok(project) = Project::open(&root) else {
@@ -452,6 +470,7 @@ impl Server {
                         .lock()
                         .unwrap()
                         .insert(v.id.clone(), v.activity.clone());
+                    changed |= prev.as_deref() != Some(v.activity.as_str());
                     if first || v.place == "hosted" {
                         continue; // Hosted sessions report their own events.
                     }
@@ -493,6 +512,9 @@ impl Server {
                     }
                 }
             }
+        }
+        if changed {
+            crate::changes::notify();
         }
     }
 
@@ -537,6 +559,7 @@ impl Server {
                 }
             }
         }
+        crate::changes::notify();
     }
 
     /// Hosted sessions that were running a turn when `dk serve` last stopped lost that turn.
@@ -654,7 +677,7 @@ impl Server {
         }
     }
 
-    async fn request(self: &Arc<Self>, req: Value) -> Result<Value> {
+    pub async fn request(self: &Arc<Self>, req: Value) -> Result<Value> {
         let cmd = req["cmd"].as_str().unwrap_or("");
         if cmd == "ping" {
             return Ok(json!({"pid": std::process::id()}));
@@ -662,6 +685,20 @@ impl Server {
         if cmd == "hook" {
             self.hook(&req);
             return Ok(json!({}));
+        }
+        if cmd == "projects" {
+            let list: Vec<Value> = projects()
+                .into_iter()
+                .filter(|r| r.join("docket.toml").is_file())
+                .map(|r| {
+                    let name = r
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    json!({"root": r, "name": name})
+                })
+                .collect();
+            return Ok(json!({"projects": list}));
         }
         if cmd == "stop" {
             tokio::spawn(async {
@@ -682,7 +719,7 @@ impl Server {
             emit(ev);
             return Ok(json!({}));
         }
-        let ext = gather_async().await;
+        let ext = self.ext().await;
         self.note_turns(&ext);
         match cmd {
             "register" => Ok(json!({})),
@@ -711,6 +748,7 @@ impl Server {
             }
             "show" => {
                 let target = req["target"].as_str().unwrap_or("");
+                let mark = req["mark_seen"].as_bool().unwrap_or(true);
                 let all = self.all_ids(&project, &ext);
                 if let Ok(goal) = project.goal(target) {
                     let _ = tokio::time::timeout(
@@ -719,13 +757,17 @@ impl Server {
                     )
                     .await;
                     let v = self.goal_view(&project, &goal, &ext, true, &all);
-                    for s in &v.sessions {
-                        self.mark_seen(&goal, &s.id);
+                    if mark {
+                        for s in &v.sessions {
+                            self.mark_seen(&goal, &s.id);
+                        }
                     }
                     return Ok(json!({"goal": v}));
                 }
                 let (goal, v) = self.resolve(&project, &ext, target)?;
-                self.mark_seen(&goal, &v.id);
+                if mark {
+                    self.mark_seen(&goal, &v.id);
+                }
                 Ok(json!({"session": v}))
             }
             "run" => {
@@ -738,7 +780,10 @@ impl Server {
                     .as_str()
                     .unwrap_or(&project.config.harness)
                     .to_string();
-                let prompt = req["prompt"].as_str().unwrap_or("").to_string();
+                let prompt = match req["prompt"].as_str().map(str::trim) {
+                    Some(p) if !p.is_empty() => p.to_string(),
+                    _ => crate::cli::DEFAULT_PROMPT.to_string(),
+                };
                 let h = self
                     .start_hosted(&project, &goal, &harness, Start::New)
                     .await?;
@@ -763,6 +808,18 @@ impl Server {
                 let (goal, v) =
                     self.resolve(&project, &ext, req["session"].as_str().unwrap_or(""))?;
                 let text = req["text"].as_str().unwrap_or("");
+                if let Some(expect) = req.get("expect").filter(|e| !e.is_null()) {
+                    let now = request_key(v.request.as_ref());
+                    if expect.as_str() != Some(now.as_str()) {
+                        bail!(
+                            "STALE: {}; nothing was sent",
+                            match &v.request {
+                                Some(r) => format!("the session now asks: {}", r.message),
+                                None => "the request you were answering is gone".to_string(),
+                            }
+                        );
+                    }
+                }
                 let live = self
                     .hosted
                     .lock()
@@ -801,6 +858,75 @@ impl Server {
                     .ok_or_else(|| anyhow!("session {} is not hosted by docket", v.handle))?;
                 h.cancel().await?;
                 Ok(json!({}))
+            }
+            "seen" => {
+                let (goal, v) =
+                    self.resolve(&project, &ext, req["session"].as_str().unwrap_or(""))?;
+                self.mark_seen(&goal, &v.id);
+                crate::changes::notify();
+                Ok(json!({}))
+            }
+            "repos" => {
+                let dir = project.root.join(&project.config.repositories);
+                let mut names: Vec<String> = std::fs::read_dir(&dir)
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter(|e| e.path().join(".git").exists())
+                            .map(|e| e.file_name().to_string_lossy().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                names.sort();
+                Ok(json!({"repos": names, "harness": project.config.harness}))
+            }
+            "new" => {
+                let slug = req["slug"].as_str().unwrap_or("").to_string();
+                let text = req["text"].as_str().unwrap_or("").to_string();
+                let repos: Vec<String> = req["repos"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let source = req["source"].as_str().map(String::from);
+                let p2 = project.clone();
+                let (s2, t2, r2) = (slug.clone(), text.clone(), repos.clone());
+                let goal = tokio::task::spawn_blocking(move || {
+                    crate::workspace::create_goal(
+                        &p2,
+                        &crate::workspace::NewGoal {
+                            slug: &s2,
+                            text: &t2,
+                            repos: &r2,
+                            source: source.as_deref(),
+                        },
+                    )
+                })
+                .await??;
+                for r in &repos {
+                    emit(Event::new(
+                        "worktree.created",
+                        &project.root,
+                        Some(&slug),
+                        None,
+                        json!({"repo": r, "path": goal.dir.join(r), "branch": slug}),
+                    ));
+                }
+                emit(Event::new(
+                    "goal.created",
+                    &project.root,
+                    Some(&slug),
+                    None,
+                    json!({"title": goal.file.title, "repos": repos}),
+                ));
+                Ok(json!({"dir": goal.dir, "repos": repos}))
+            }
+            "done" => {
+                let slug = req["slug"].as_str().unwrap_or("").to_string();
+                let force = req["force"].as_bool().unwrap_or(false);
+                self.done(&project, &ext, &slug, force).await
             }
             "close" => {
                 let (goal, v) =
@@ -919,53 +1045,121 @@ impl Server {
                     self.goal_view(&project, &goal, &ext, false, &all),
                 )?)
             }
-            "close_goal" => {
-                let goal = project.goal(req["slug"].as_str().unwrap_or(""))?;
-                let force = req["force"].as_bool().unwrap_or(false);
-                let mut notes = Vec::new();
-                let hosted: Vec<Arc<Hosted>> = self
-                    .hosted
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter(|h| h.goal_dir == goal.dir)
-                    .cloned()
-                    .collect();
-                for h in hosted {
-                    let busy = matches!(h.activity().as_str(), "working" | "waiting");
-                    if busy && !force {
-                        bail!("session {} is running a turn", h.id());
-                    }
-                    if busy {
-                        let _ = h.cancel().await;
-                    }
-                    h.close().await;
-                    self.hosted.lock().unwrap().remove(&h.id());
-                    notes.push(format!("closed hosted session {}", h.id()));
-                }
-                if force {
-                    for a in ext.claude.iter().filter(|a| a.cwd.starts_with(&goal.dir)) {
-                        if a.kind == "interactive" {
-                            unsafe { libc::kill(a.pid as i32, libc::SIGTERM) };
-                            notes.push(format!(
-                                "stopped Claude Code session {} (pid {})",
-                                a.session_id, a.pid
-                            ));
-                        } else {
-                            let _ = tokio::process::Command::new("claude")
-                                .args(["stop", &a.session_id])
-                                .output()
-                                .await;
-                            notes.push(format!(
-                                "stopped Claude Code background session {}",
-                                a.session_id
-                            ));
-                        }
-                    }
-                }
-                Ok(json!({"notes": notes}))
-            }
             other => bail!("unknown request {other:?}"),
+        }
+    }
+
+    /// `dk done`: check, stop the goal's sessions, remove its worktrees, archive it.
+    async fn done(
+        self: &Arc<Self>,
+        project: &Project,
+        ext: &Ext,
+        slug: &str,
+        force: bool,
+    ) -> Result<Value> {
+        let mut goal = match project.goal(slug) {
+            Ok(g) => g,
+            Err(e) => {
+                // A close that stopped after archiving: only the folder is left.
+                let dir = project.goal_dir(slug);
+                if dir.exists() && project.archive_dir().join(slug).join(".goal").exists() {
+                    std::fs::remove_dir_all(&dir)?;
+                    return Ok(
+                        json!({"closed": true, "notes": [format!("Finished closing {slug}.")]}),
+                    );
+                }
+                return Err(e);
+            }
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.refresh_forge(&goal, Duration::ZERO, false, &project.root),
+        )
+        .await;
+        let all = self.all_ids(project, ext);
+        let check = self.goal_view(project, &goal, ext, false, &all);
+        let (p2, g2) = (project.clone(), goal.clone());
+        let plan =
+            tokio::task::spawn_blocking(move || crate::workspace::done_plan(&p2, &g2, &check))
+                .await?;
+        if !plan.reasons.is_empty() && !force {
+            return Ok(json!({"closed": false, "reasons": plan.reasons}));
+        }
+        goal.set_state(GoalState::Closing)?;
+        crate::changes::notify();
+        let mut notes = self.close_goal_sessions(&goal, ext, force).await?;
+        let (p2, g2) = (project.clone(), goal.clone());
+        let removed = tokio::task::spawn_blocking(move || {
+            crate::workspace::remove_goal(&p2, &g2, &plan.checks, &plan.delete_remote, force)
+        })
+        .await?
+        .context("removing the goal's worktrees")?;
+        notes.extend(removed);
+        emit(Event::new(
+            "goal.done",
+            &project.root,
+            Some(slug),
+            None,
+            json!({"forced": force}),
+        ));
+        Ok(json!({
+            "closed": true,
+            "reasons": plan.reasons,
+            "notes": notes,
+            "archive": project.archive_dir().join(slug),
+        }))
+    }
+
+    /// Close a goal's hosted sessions; with `force`, cancel running turns and stop its TUIs.
+    async fn close_goal_sessions(
+        self: &Arc<Self>,
+        goal: &Goal,
+        ext: &Ext,
+        force: bool,
+    ) -> Result<Vec<String>> {
+        {
+            let mut notes = Vec::new();
+            let hosted: Vec<Arc<Hosted>> = self
+                .hosted
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|h| h.goal_dir == goal.dir)
+                .cloned()
+                .collect();
+            for h in hosted {
+                let busy = matches!(h.activity().as_str(), "working" | "waiting");
+                if busy && !force {
+                    bail!("session {} is running a turn", h.id());
+                }
+                if busy {
+                    let _ = h.cancel().await;
+                }
+                h.close().await;
+                self.hosted.lock().unwrap().remove(&h.id());
+                notes.push(format!("closed hosted session {}", h.id()));
+            }
+            if force {
+                for a in ext.claude.iter().filter(|a| a.cwd.starts_with(&goal.dir)) {
+                    if a.kind == "interactive" {
+                        unsafe { libc::kill(a.pid as i32, libc::SIGTERM) };
+                        notes.push(format!(
+                            "stopped Claude Code session {} (pid {})",
+                            a.session_id, a.pid
+                        ));
+                    } else {
+                        let _ = tokio::process::Command::new("claude")
+                            .args(["stop", &a.session_id])
+                            .output()
+                            .await;
+                        notes.push(format!(
+                            "stopped Claude Code background session {}",
+                            a.session_id
+                        ));
+                    }
+                }
+            }
+            Ok(notes)
         }
     }
 
@@ -1108,6 +1302,8 @@ pub async fn run() -> Result<()> {
             tokio::time::sleep(POLL).await;
         }
     });
+    let _ = std::fs::remove_file(crate::paths::web_file());
+    tokio::spawn(crate::web::serve(server.clone()));
     let s = server.clone();
     tokio::spawn(async move {
         loop {
@@ -1118,5 +1314,13 @@ pub async fn run() -> Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
         tokio::spawn(serve_conn(server.clone(), stream));
+    }
+}
+
+/// What a reply from the web UI was answering: an open request, or none.
+pub fn request_key(r: Option<&crate::project::Request>) -> String {
+    match r {
+        Some(r) => format!("{}:{}", r.kind, r.message),
+        None => "none".into(),
     }
 }

@@ -27,6 +27,9 @@ pub struct SessionView {
     /// Closed with `dk close`: hidden from `dk show` and left out of the goal's status.
     #[serde(default)]
     pub closed: bool,
+    /// A hosted session's running (or last) turn: its text and tool calls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress: Vec<crate::hosted::Step>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

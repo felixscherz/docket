@@ -38,6 +38,15 @@ pub fn server_log() -> PathBuf {
     state_dir().join("serve.log")
 }
 
+pub fn web_token_file() -> PathBuf {
+    state_dir().join("web-token")
+}
+
+/// Where `dk serve` writes the web UI's address once it listens.
+pub fn web_file() -> PathBuf {
+    state_dir().join("web.json")
+}
+
 pub fn events_log() -> PathBuf {
     state_dir().join("events.log")
 }
