@@ -54,10 +54,12 @@ impl Hosted {
             .ok_or_else(|| anyhow!("empty adapter command"))?;
         let log_dir = crate::paths::state_dir().join("adapters");
         std::fs::create_dir_all(&log_dir)?;
+        let log_path = log_dir.join(format!("{harness}.log"));
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(log_dir.join(format!("{harness}.log")))?;
+            .open(&log_path)?;
+        let log_start = log.metadata().map(|m| m.len()).unwrap_or(0);
         let mut child = Command::new(cmd)
             .args(args)
             .current_dir(&goal_dir)
@@ -126,35 +128,50 @@ impl Hosted {
             },
             "clientInfo": {"name": "docket", "version": env!("CARGO_PKG_VERSION")}
         });
-        let timeout = Duration::from_secs(120);
-        tokio::time::timeout(timeout, conn.request("initialize", init))
-            .await
-            .context("initialize timed out")??;
-        let cwd = goal_dir.to_string_lossy().to_string();
-        let id = match start {
-            Start::New => {
-                let r = tokio::time::timeout(
-                    timeout,
-                    conn.request("session/new", json!({"cwd": cwd, "mcpServers": []})),
-                )
+        let handshake = async {
+            let timeout = Duration::from_secs(120);
+            tokio::time::timeout(timeout, conn.request("initialize", init))
                 .await
-                .context("session/new timed out")??;
-                r["sessionId"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("session/new returned no sessionId"))?
-                    .to_string()
-            }
-            Start::Load(id) => {
-                tokio::time::timeout(
-                    timeout,
-                    conn.request(
-                        "session/load",
-                        json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
-                    ),
-                )
-                .await
-                .context("session/load timed out")??;
-                id
+                .context("initialize timed out")??;
+            let cwd = goal_dir.to_string_lossy().to_string();
+            let id = match start {
+                Start::New => {
+                    let r = tokio::time::timeout(
+                        timeout,
+                        conn.request("session/new", json!({"cwd": cwd, "mcpServers": []})),
+                    )
+                    .await
+                    .context("session/new timed out")??;
+                    r["sessionId"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("session/new returned no sessionId"))?
+                        .to_string()
+                }
+                Start::Load(id) => {
+                    tokio::time::timeout(
+                        timeout,
+                        conn.request(
+                            "session/load",
+                            json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+                        ),
+                    )
+                    .await
+                    .context("session/load timed out")??;
+                    id
+                }
+            };
+            Ok::<_, anyhow::Error>(id)
+        };
+        let id = match handshake.await {
+            Ok(id) => id,
+            Err(e) => {
+                me.kill();
+                let said = stderr_since(&log_path, log_start);
+                return Err(if said.is_empty() {
+                    e
+                } else {
+                    anyhow!("{e}; the adapter ({}) said:\n{said}", adapter.join(" "))
+                });
             }
         };
 
@@ -177,6 +194,13 @@ impl Hosted {
         }
         me.save();
         Ok(me)
+    }
+
+    /// Stop the adapter process, if it still runs.
+    fn kill(&self) {
+        if let Some(mut c) = self.child.lock().unwrap().take() {
+            let _ = c.start_kill();
+        }
     }
 
     pub fn id(&self) -> String {
@@ -622,4 +646,18 @@ fn answer_form(params: &Value, req: &Request, text: &str) -> Result<Value> {
         return Ok(json!({ field: text }));
     }
     bail!("choose an option: {}", option_list(req))
+}
+
+/// The last lines an adapter wrote to its log since `start`, for an error message.
+fn stderr_since(path: &std::path::Path, start: u64) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(bytes.get(start as usize..).unwrap_or_default());
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(5)..]
+        .iter()
+        .map(|l| format!("  {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }

@@ -113,7 +113,7 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 - `dk init` writes `docket.toml` and, when the project root is a git repository,
   adds `/goals/` to its `.gitignore`.
 - `docket.toml` names the repositories folder, the default harness,
-  per-repository base-branch overrides, and event handlers (see Events).
+  per-repository base-branch overrides, adapter commands (see Sessions), and event handlers (see Events).
 
 ### Processes
 
@@ -134,6 +134,9 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 - **Hosted sessions** run through one ACP adapter process each, started by `dk serve`:
   `opencode acp`, and `@agentclientprotocol/claude-agent-acp` for Claude Code.
   NORMATIVE. Adapter versions are pinned in docket's configuration.
+  NORMATIVE. A harness's adapter command can be set in `[adapters]` of `~/.config/docket/config.toml`
+  and of the project's `docket.toml`; the project's entry wins, then the user's, then the pinned default.
+  When an adapter fails before its session starts, `dk run` fails with the adapter's last stderr lines.
   `dk serve` advertises elicitation support, so Claude Code's questions arrive as `elicitation/create` forms.
   Activity comes from the protocol:
   a prompt running is `working`,
@@ -375,3 +378,12 @@ and sessions scoped to one repository within a goal.
   docket's one-writer rules prevent it.
 - **Which parts are normative** is my proposal in this Draft;
   the review may move requirements in or out.
+
+## Changes
+
+- 2026-12-15: adapter commands per project.
+  In a project whose `opencode` is a wrapper with its own server and data
+  (ocenv workspaces), `opencode acp` from `PATH` refused to start,
+  and `dk run` said only that the adapter exited.
+  A global adapter command cannot fix one project without moving every other project's sessions.
+  So `docket.toml` can set `[adapters]` too, and a failed start shows what the adapter wrote to stderr.
