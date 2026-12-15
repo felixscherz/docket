@@ -1,0 +1,377 @@
+# docket: goals, their workspaces, and the agent sessions working on them
+
+Status: Accepted
+Date: 2026-12-15
+
+## Background
+
+I work project by project, with about 3 goals in flight at once,
+each usually a ticket that is done when its PR merges,
+and a few agent sessions per goal in tmux panes (opencode, Claude Code, sometimes pi).
+What goes wrong:
+I lose track of what is in flight,
+agents wait on me without my noticing,
+I can't find the checkout an agent works in,
+and worktrees and sessions pile up after a goal is done.
+[direction.md](../direction.md) states the problem, the related tools (Kepler, Conductor),
+and every decision with its date; this spec is the design built from them.
+
+Today nothing ties a goal to its sessions or checkouts.
+The harnesses each keep their own sessions:
+Claude Code in `~/.claude/projects/` and its background process (`claude agents --json`),
+opencode in its background service (`opencode service`, `opencode api`).
+Both speak ACP (the Agent Client Protocol) through adapters,
+and a session started over ACP is the harness's own session,
+which its CLI can continue and ACP can load again (see direction.md, Checked).
+
+## Reasoning
+
+- **The goal is the unit, not the session.**
+  I think in tickets and rarely return to an old session,
+  so docket lists goals, and sessions only as parts of them.
+- **Membership by folder.**
+  A session belongs to a goal because it runs in the goal's folder.
+  Launching through docket cannot be the only way in:
+  a resume typed by hand, a second pane, or a session an agent starts would hide,
+  and losing track is the problem.
+- **Messages over terminals.**
+  I review by reading what an agent wrote and the PR.
+  ACP gives one message format for every harness,
+  so docket hosts sessions over ACP by default and shows and answers them from the command line.
+  Going deep is the harness TUI's job: docket hands the session over.
+- **One writer per session.**
+  Two programs writing one conversation fork it silently (checked with Claude Code).
+  Every move of a session between places goes through docket's checks.
+- **State must not go stale.**
+  A background process, `dk serve`, keeps state current from the harnesses and the ACP streams,
+  instead of trusting files that a killed session leaves behind.
+- **Extend by commands, not plugins.**
+  docket emits events and runs configured commands,
+  so notifications, tmux flags, and Slack are scripts, in any language.
+- **Never lose work by accident.**
+  Creating a goal either fully succeeds or leaves nothing;
+  closing one refuses while anything could be lost, unless forced.
+
+## Alternatives considered
+
+- **Adopt Kepler.**
+  It has most of the features, but it is a commercial desktop app beside my terminal,
+  keeps its state outside the project, and does not support pi.
+- **Ledger without a background process, hooks writing state files** (the first direction).
+  Rejected: nothing corrects a record left stale by a killed or crashed session,
+  and notifications and hosted sessions need a process anyway.
+- **Build in two versions, TUI sessions first and ACP later.**
+  Rejected 2026-12-15: one design, built once, with ACP as the default.
+- **A foreground ACP chat without `dk serve`.**
+  Rejected: a third chat interface beside the harness TUIs,
+  with no walking away from a running turn and nothing for a web frontend.
+- **A chat TUI inside docket.**
+  Rejected: `dk show` and `dk reply` cover managing at a high level,
+  and the harness TUIs already do going deep.
+- **Typing replies into a pane (`tmux send-keys`).**
+  Rejected: the pane may show a permission menu or my half-written message.
+- **One adapter process for many hosted sessions.**
+  Rejected: one crash would take down every session on it.
+- **TypeScript**, for ACP's official SDK and in-process plugins.
+  Rejected for Rust: ACP has an official Rust crate,
+  plugins are commands so their language does not matter,
+  and Node is needed only for the Claude Code adapter either way.
+
+## Design
+
+### Terms
+
+- **Project**: a directory with `docket.toml` at its root.
+- **Goal**: a folder `goals/<slug>/` in a project.
+- **Session**: one harness session, identified by its harness and the harness's session ID.
+- **Place** of a session: `hosted` (by `dk serve` over ACP), `pane` (a TUI in a tmux pane),
+  `background` (the harness's own background process), or `ended`.
+- **Activity** of a session: `working`, `waiting` (a permission request or a question),
+  `unread` (its last turn ended after I last looked), `idle`,
+  `interrupted` (a hosted turn was cut off by a crash), or `error`.
+
+### On disk (NORMATIVE)
+
+```
+<project>/
+├── docket.toml
+├── repositories/<repo>/            source checkouts; the folder is configurable
+└── goals/
+    ├── <slug>/
+    │   ├── GOAL.md                 what should be achieved; written by `dk new`, then by me and agents
+    │   ├── .goal/
+    │   │   ├── goal.toml           slug, title, source, repos, state, created
+    │   │   └── sessions/<id>.toml  one per session docket has seen
+    │   └── <repo>/                 worktree of repositories/<repo>, branch <slug>
+    └── .archive/<slug>/            GOAL.md and .goal/ of a closed goal
+```
+
+- NORMATIVE. `goal.toml` has a `state` of `creating`, `active`, or `closing`.
+- NORMATIVE. A session record holds the harness, the session ID, whether docket hosts it,
+  the last agent message, any open request, queued replies, and when I last looked.
+- The format of each file is the builder's, as long as it is TOML and documented.
+- `dk init` writes `docket.toml` and, when the project root is a git repository,
+  adds `/goals/` to its `.gitignore`.
+- `docket.toml` names the repositories folder, the default harness,
+  per-repository base-branch overrides, and event handlers (see Events).
+
+### Processes
+
+- **`dk serve`**: one per user, listening on a Unix socket in the user's runtime or state directory.
+  `dk` starts it when it needs it and it is not running.
+  It hosts the ACP sessions, keeps every session's state current,
+  polls the forge, and emits events.
+  It remembers each project `dk` was run in and watches all of them.
+- **`dk`**: the CLI. Everything except `dk cd` and `dk edit` goes through `dk serve`.
+- Goals are files in the project and the files are the source of truth;
+  `dk serve` keeps only state derived from them and from the harnesses.
+
+### Sessions
+
+- NORMATIVE. A session belongs to the goal whose folder contains its working directory,
+  however it was started.
+  Sessions outside goal folders are not shown.
+- **Hosted sessions** run through one ACP adapter process each, started by `dk serve`:
+  `opencode acp`, and `@agentclientprotocol/claude-agent-acp` for Claude Code.
+  NORMATIVE. Adapter versions are pinned in docket's configuration.
+  `dk serve` advertises elicitation support, so Claude Code's questions arrive as `elicitation/create` forms.
+  Activity comes from the protocol:
+  a prompt running is `working`,
+  an open `session/request_permission` or `elicitation/create` is `waiting`,
+  the end of a turn is `unread` until I look.
+- **Sessions docket does not host** are discovered and followed by `dk serve`:
+  - Claude Code: `claude agents --json` (session ID, directory, pid, busy or idle), polled every few seconds,
+    and a check that the pid is alive.
+    "Waiting" comes from a hook (`Notification`, cleared by `UserPromptSubmit`) that reports to `dk serve`.
+    Reports for sessions docket hosts are ignored.
+  - opencode: its background service's event stream (`GET /api/event`):
+    `session.execution.started` is working;
+    `session.execution.succeeded`, `.failed`, `.interrupted`, and `session.idle` end a turn;
+    `permission.asked` and `form.created` (a question) are waiting,
+    until `permission.replied`, `form.replied`, or `form.cancelled`.
+    `GET /api/session/active` and the session endpoints fill in state when `dk serve` starts.
+  - The pane of a session is found by matching its pid, or an ancestor's, against `tmux list-panes`.
+- NORMATIVE. The Claude Code hook is installed into `~/.claude/settings.json` by `dk setup`,
+  only after I confirm.
+  The hook exits quickly and successfully in every case:
+  outside a goal, without `dk serve` running, or on any error.
+  It never starts `dk serve`.
+- "When I last looked" is updated by `dk show` for that session, `dk reply`, `dk open`,
+  and, for pane sessions, by the `UserPromptSubmit` hook.
+- Session handles on the command line are unique prefixes of the session ID within the project;
+  the builder may add a shorter alias.
+
+### Commands
+
+```sh
+dk init                                    # make this directory a project
+dk setup                                   # install the Claude Code hook, after confirming
+dk new <slug> <text> [--repo <repo>]…      # goal folder, GOAL.md with <text>, a worktree per repo
+dk cd <slug>                               # shell function: cd into the goal folder
+dk edit <slug>                             # open the goal folder in my editor
+dk run <slug> [<prompt>] [--claude|--opencode] [--tui]
+                                           # start a session: hosted by default, in this pane with --tui
+dk ls                                      # the project's goals, those needing me first
+dk show <slug|session>                     # sessions, last messages, open requests; PRs and CI
+dk reply <session> <text|option>           # prompt a hosted session or answer its request
+dk cancel <session>                        # cancel a hosted session's running turn
+dk open <session> [--cancel]               # go to where the session is, or bring it into this pane
+dk host <session>                          # move a session that runs nowhere into dk serve
+dk done <slug> [--force]                   # check, stop sessions, remove worktrees, archive
+dk serve [status|stop]                     # the background process; normally started by dk
+```
+
+- `dk run` without `<prompt>` tells the agent to read `GOAL.md` and work toward it.
+  Hosted, it returns at once and prints the session's handle.
+  With `--tui` it replaces itself with the harness's TUI in this pane, in the goal folder.
+- `dk ls` shows, per goal:
+  the goal's state (needs me, working, idle, merged and ready for `dk done`),
+  its sessions' activity, and per repository the PR and CI status.
+  A goal needs me when a session is `waiting`, `unread`, `interrupted`, or `error`, or CI is red.
+- `dk show` shows each session's place, activity, last agent message,
+  an open request with its numbered options, and queued replies.
+
+#### `dk reply` (NORMATIVE)
+
+- It reaches only hosted sessions.
+  For any other session it refuses and names `dk open`.
+  It never types into a pane.
+- On a permission request, `<option>` is the option's number as `dk show` lists it, or its ID.
+- On a question, `<text|option>` answers the form: an option's number, or free text for its "Other" field.
+- On an idle or unread session, `<text>` is a new prompt.
+  On an `interrupted` session, docket loads the session again and then sends the prompt.
+- On a working session, the reply is queued and sent when the turn ends;
+  `dk show` lists it as queued.
+
+#### `dk open` (NORMATIVE)
+
+It never starts a second copy of a session that is running.
+
+| Place | What `dk open` does |
+|---|---|
+| pane | switches tmux to that pane; outside tmux it prints the pane |
+| background (Claude Code) | `claude attach <id>` in this pane |
+| opencode service, live | attaches to the session there, which opencode allows between clients of its service |
+| hosted | waits for a running turn to end (`--cancel` cancels it instead), closes the session, stops its adapter, then resumes the session in this pane |
+| ended | resumes the session in this pane |
+
+#### `dk host` (NORMATIVE)
+
+It refuses while the session runs anywhere else, and names where.
+Otherwise it loads the session into a new adapter process.
+
+### Creating a goal: `dk new` (NORMATIVE)
+
+1. Refuse if `goals/<slug>/` or the archive entry for `<slug>` exists.
+2. Write `goal.toml` with state `creating`.
+3. For each repository: `git fetch origin`, then `git remote set-head origin --auto`,
+   and take the base from `refs/remotes/origin/HEAD`, unless `docket.toml` overrides it.
+   If the fetch fails, stop; never fall back to a local branch.
+4. Create the worktree `goals/<slug>/<repo>` on a new branch `<slug>` from the base.
+   If the branch exists locally or on the remote, stop.
+5. Copy the files named by the repository's `.worktreeinclude` from its checkout:
+   a file is copied when it is ignored by git and matches a pattern in `.worktreeinclude`,
+   which uses `.gitignore` syntax.
+   No `.worktreeinclude`, no copying.
+6. Write `GOAL.md` with `<text>`, set the state to `active`,
+   and emit `worktree.created` per repository and `goal.created`.
+
+When a step fails, `dk new` removes the worktrees and branches it created and the goal folder,
+and exits non-zero with the cause.
+If removing fails too, it prints every path and branch left behind.
+If `dk new` is killed, the goal stays in state `creating`:
+`dk ls` shows it as incomplete, and `dk done --force` removes it.
+
+### Closing a goal: `dk done` (NORMATIVE)
+
+Without `--force`, `dk done` refuses, listing every reason, when:
+
+- a worktree has uncommitted changes;
+- a worktree has unpushed commits:
+  its HEAD is neither on its remote branch nor the head commit of its merged PR,
+  which covers squash merges and remote branches deleted after merging;
+- a PR of the goal is open;
+- a session of the goal is working, or runs in a pane or the harness's background.
+
+With `--force` it lists the same reasons as warnings and goes on.
+
+Steps, each safe to repeat:
+
+1. Set the state to `closing`.
+2. Close hosted sessions and stop their adapters; with `--force`, cancel running turns first.
+   With `--force`, stop sessions in panes (SIGTERM) and in the background (`claude stop`).
+3. Per repository: remove the worktree (forcibly with `--force`) and delete the local branch.
+   Delete the remote branch only when its PR is merged, and never the default branch.
+4. Move `GOAL.md` and `.goal/` to `goals/.archive/<slug>/` and remove the goal folder.
+5. Emit `goal.done`.
+
+Conversations stay in the harnesses' stores; `dk done` deletes none.
+If `dk done` stops partway, the goal stays in state `closing` and running `dk done` again finishes it.
+
+### Hosted sessions when something fails (NORMATIVE)
+
+- **The adapter process exits**: the session becomes `interrupted` and `session.interrupted` is emitted.
+  The conversation up to the last finished turn stays in the harness's store.
+- **`dk serve` crashes or is stopped**: the adapters stop with it and running turns are lost.
+  On start, `dk serve` marks every session it hosted that was working as `interrupted`.
+- **A prompt fails** (login expired, quota used up, adapter error):
+  the session becomes `error` with the adapter's message, and `session.error` is emitted.
+- **A permission request or question is never answered**: the session waits, without a timeout
+  and without automatic answers.
+
+### Events (NORMATIVE)
+
+Events:
+`goal.created`, `goal.done`, `worktree.created`,
+`session.started`, `session.working`, `session.waiting`, `session.done`,
+`session.interrupted`, `session.error`,
+`pr.opened`, `pr.merged`, `ci.failed`, `ci.passed`.
+
+Each is delivered as one JSON object:
+
+```json
+{
+  "event": "session.waiting",
+  "time": "2026-12-15T09:12:00Z",
+  "project": "/path/to/project",
+  "goal": "ACME-7042-upload-retry",
+  "session": { "id": "…", "harness": "claude", "place": "hosted", "activity": "waiting" },
+  "data": { "message": "…", "options": ["…"] }
+}
+```
+
+`goal` and `session` are `null` when they do not apply; `data` depends on the event.
+
+Handlers are configured in `~/.config/docket/config.toml` and the project's `docket.toml`, and both apply:
+
+```toml
+[[on]]
+event = "session.waiting"   # an event name, or a prefix such as "session.*"
+run = "my-notifier --title docket"
+```
+
+- Each handler runs through `sh -c` in the project root,
+  with the event JSON on stdin and `DOCKET_EVENT` set to its name.
+- Handlers run asynchronously; docket never waits on one.
+  A handler is killed after 10 seconds.
+  Failures are logged and not retried.
+- A built-in handler sends a macOS notification for `session.waiting`, `session.done`, and `ci.failed`.
+  It is on by default and can be turned off in the configuration.
+
+### Forge
+
+- PR and CI state per repository come from `gh` (GitHub) or `glab` (GitLab),
+  chosen by the remote's host, for the branch checked out in each worktree.
+  The branch is read from the worktree's HEAD, never stored.
+- `dk serve` polls active goals about every minute and on demand.
+- When the forge cannot be reached or the CLI is not logged in,
+  `dk ls` and `dk show` show the last known state with its age, or `?`, and never block.
+
+### Stack
+
+Rust, with the `agent-client-protocol` crate, tokio, and clap.
+Node is required on the machine for the Claude Code adapter.
+
+### How it is verified
+
+- NORMATIVE. Every normative requirement has an automated check.
+- A fake ACP agent, part of the test suite, that starts sessions, asks for permission,
+  asks questions, runs long turns, fails prompts, and exits on cue.
+  It drives `dk reply` (including queueing), `dk cancel`, `dk open`, `dk host`,
+  and the failure paths of hosted sessions without spending tokens.
+- A crash test: kill `dk serve` during a turn, start it again,
+  and check that the session is `interrupted` and a reply resumes it.
+- Git tests on temporary repositories with a bare remote:
+  a default branch of `develop`, a stale `origin/HEAD`, an unreachable remote,
+  an existing branch with rollback, a `.worktreeinclude`,
+  each refusal of `dk done`, a squash merge, a remote branch deleted after merging,
+  and `dk done` resumed after stopping partway.
+- The forge and the harness discovery behind interfaces,
+  tested with recorded output of `gh`, `glab`, `claude agents --json`, and opencode's API.
+- Event handlers: a handler that hangs is killed, one that fails is logged, neither blocks docket.
+- End-to-end tests against the pinned real adapters, run on demand because they cost tokens.
+
+### Not in this build
+
+A dashboard (`dk` without arguments), a web frontend and phone access,
+headless runs started by webhooks or CI, fetching tickets,
+pi (through `pi-acp`; nothing here may rule it out),
+a launchd service for `dk serve`, remote agents,
+and sessions scoped to one repository within a goal.
+
+## Open questions
+
+- **A project folder Claude Code does not trust.**
+  There, Claude Code, through the CLI or the adapter, silently skips the project's `CLAUDE.md`.
+  Until it is settled, `dk init` tells me to open Claude Code once in the project root to trust it;
+  docket does not read Claude Code's internal configuration.
+- **opencode TUIs on another server.**
+  The stream covers sessions run by opencode's background service.
+  A TUI started with `--standalone` or `--server <url>` runs elsewhere;
+  on the test machine one TUI was connected to a different port than the service.
+  Until it is settled, docket finds such sessions in `opencode session list` by directory
+  and shows their activity as unknown.
+- **Two turns at once on one opencode session**, from a hosted session and a TUI, is untested.
+  docket's one-writer rules prevent it.
+- **Which parts are normative** is my proposal in this Draft;
+  the review may move requirements in or out.
