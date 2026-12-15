@@ -49,8 +49,14 @@ impl GlobalConfig {
         toml::from_str(&text).with_context(|| format!("reading {}", path.display()))
     }
 
-    pub fn adapter(&self, harness: &str) -> Result<Vec<String>> {
-        if let Some(cmd) = self.adapters.get(harness) {
+    /// The command that starts `harness`'s adapter for `project`:
+    /// the project's `[adapters]` entry, else this file's, else the pinned default.
+    pub fn adapter(&self, harness: &str, project: Option<&ProjectConfig>) -> Result<Vec<String>> {
+        let chosen = project
+            .and_then(|p| p.adapters.get(harness))
+            .or_else(|| self.adapters.get(harness));
+        if let Some(cmd) = chosen {
+            anyhow::ensure!(!cmd.is_empty(), "the {harness} adapter command is empty");
             return Ok(cmd.clone());
         }
         let default = match harness {
@@ -82,6 +88,9 @@ pub struct ProjectConfig {
     pub harness: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub repos: BTreeMap<String, RepoOverride>,
+    /// The command that starts a harness's ACP adapter in this project; wins over `config.toml`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub adapters: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<Handler>,
 }
@@ -93,6 +102,7 @@ impl Default for ProjectConfig {
             goals: "goals".into(),
             harness: "claude".into(),
             repos: BTreeMap::new(),
+            adapters: BTreeMap::new(),
             on: Vec::new(),
         }
     }
@@ -115,13 +125,31 @@ mod tests {
     fn adapters_are_pinned_by_default_and_can_be_overridden() {
         let cfg = GlobalConfig::default();
         assert_eq!(
-            cfg.adapter("claude").unwrap().join(" "),
+            cfg.adapter("claude", None).unwrap().join(" "),
             "npx -y @agentclientprotocol/claude-agent-acp@0.117.1"
         );
-        assert_eq!(cfg.adapter("opencode").unwrap().join(" "), "opencode acp");
+        assert_eq!(
+            cfg.adapter("opencode", None).unwrap().join(" "),
+            "opencode acp"
+        );
         let cfg: GlobalConfig = toml::from_str("[adapters]\nclaude = [\"x\", \"y\"]").unwrap();
-        assert_eq!(cfg.adapter("claude").unwrap(), vec!["x", "y"]);
-        assert!(cfg.adapter("pi").is_err());
+        assert_eq!(cfg.adapter("claude", None).unwrap(), vec!["x", "y"]);
+        assert!(cfg.adapter("pi", None).is_err());
+    }
+
+    #[test]
+    fn a_project_adapter_wins_over_the_users() {
+        let global: GlobalConfig =
+            toml::from_str("[adapters]\nclaude = [\"g\"]\nopencode = [\"g\"]").unwrap();
+        let project: ProjectConfig =
+            toml::from_str("[adapters]\nopencode = [\"p\", \"acp\"]").unwrap();
+        assert_eq!(
+            global.adapter("opencode", Some(&project)).unwrap(),
+            vec!["p", "acp"]
+        );
+        assert_eq!(global.adapter("claude", Some(&project)).unwrap(), vec!["g"]);
+        let empty: ProjectConfig = toml::from_str("[adapters]\nopencode = []").unwrap();
+        assert!(global.adapter("opencode", Some(&empty)).is_err());
     }
 
     #[test]

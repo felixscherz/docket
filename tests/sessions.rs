@@ -542,3 +542,75 @@ fn handlers_in_the_user_config_run_too() {
     .map(|t| t.contains("goal.created"))
     .unwrap_or(false)));
 }
+
+/// Write an executable script into the test's folder.
+fn script(env: &Env, name: &str, body: &str) -> String {
+    let p = env.base().join(name);
+    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::process::Command::new("chmod")
+        .arg("+x")
+        .arg(&p)
+        .status()
+        .unwrap();
+    p.display().to_string()
+}
+
+#[test]
+fn a_projects_adapter_wins_over_the_users() {
+    let env = Env::new();
+    goal(&env);
+    // The user's config points opencode at the fake agent; the project points it at a wrapper
+    // that leaves a mark, then runs the fake agent.
+    let mark = env.base().join("project-adapter-ran");
+    let wrapper = script(
+        &env,
+        "project-adapter",
+        &format!(
+            "touch {}\nexec {} __fake-agent",
+            mark.display(),
+            dk_bin().display()
+        ),
+    );
+    let cfg = env.root.join("docket.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!("\n[adapters]\nopencode = [\"{wrapper}\"]\n"));
+    std::fs::write(&cfg, text).unwrap();
+
+    let out = env.dk_ok(&["run", "G", "--opencode", "hi"]);
+    let h = out
+        .split("Started session ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    env.wait_activity("G", &h, &["unread"], 20);
+    assert!(mark.exists(), "the project's adapter did not run");
+
+    // Claude Code has no project entry, so the user's adapter starts it.
+    let h = run(&env, "hello");
+    env.wait_activity("G", &h, &["unread"], 20);
+}
+
+#[test]
+fn an_adapter_that_fails_to_start_shows_what_it_said() {
+    let env = Env::new();
+    goal(&env);
+    let broken = script(
+        &env,
+        "broken-adapter",
+        "echo 'ocenv: acp is not supported here' >&2\nexit 1",
+    );
+    let cfg = env.root.join("docket.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str(&format!("\n[adapters]\nopencode = [\"{broken}\"]\n"));
+    std::fs::write(&cfg, text).unwrap();
+
+    let out = env.dk(&["run", "G", "--opencode", "hi"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("acp is not supported here"), "{err}");
+    assert!(err.contains("broken-adapter"), "{err}");
+    assert!(env.sessions("G").is_empty(), "{:?}", env.sessions("G"));
+}

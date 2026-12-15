@@ -241,6 +241,7 @@ fn init() -> Result<i32> {
              # repositories: folder with the source checkouts; goals: folder for goal workspaces\n\
              # harness: what `dk run` starts without --claude or --opencode\n\
              # [repos.<name>] base = \"develop\"   to override a repository's base branch\n\
+             # [adapters] opencode = [\"opencode\", \"acp\"]   to start a harness's ACP adapter differently here\n\
              # [[on]] event = \"session.waiting\" run = \"...\"   to handle events\n{}",
             toml::to_string_pretty(&cfg)?
         );

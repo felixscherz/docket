@@ -602,7 +602,8 @@ impl Server {
         harness: &str,
         start: Start,
     ) -> Result<Arc<Hosted>> {
-        let adapter = GlobalConfig::load()?.adapter(harness)?;
+        let cfg = crate::config::ProjectConfig::load(&project.root)?;
+        let adapter = GlobalConfig::load()?.adapter(harness, Some(&cfg))?;
         let h = Hosted::start(
             adapter,
             harness,
