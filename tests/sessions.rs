@@ -1,0 +1,544 @@
+//! Sessions: hosted over ACP (through the fake agent), followed from the harnesses, and events.
+
+mod common;
+use common::*;
+use serde_json::Value;
+
+fn goal(env: &Env) {
+    env.repo("api", "main");
+    env.dk_ok(&["new", "G", "Retry uploads", "--repo", "api"]);
+}
+
+/// Start a hosted session and return its handle.
+fn run(env: &Env, prompt: &str) -> String {
+    let out = env.dk_ok(&["run", "G", prompt]);
+    out.split("Started session ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn a_hosted_session_runs_ends_unread_and_is_read_by_show() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "hello there");
+    let s = env.wait_activity("G", &h, &["unread"], 20);
+    assert_eq!(s["place"], "hosted");
+    // The message the turn ended with: the text after the last tool call.
+    assert_eq!(s["last_message"], "echo: hello there");
+    assert_eq!(env.ls_json()[0]["status"], "needs-you");
+
+    let shown = env.dk_ok(&["show", "G"]);
+    assert!(shown.contains("echo: hello there"), "{shown}");
+    assert!(shown.contains("hosted by docket"), "{shown}");
+    // Showing it marks it read.
+    assert_eq!(env.session("G", &h)["activity"], "idle");
+    assert_eq!(env.ls_json()[0]["status"], "idle");
+
+    // The record is on disk in the goal.
+    let rec = std::fs::read_to_string(env.root.join(format!(
+        "goals/G/.goal/sessions/{}.toml",
+        s["id"].as_str().unwrap()
+    )))
+    .unwrap();
+    assert!(rec.contains("hosted = true"), "{rec}");
+    let ev = env.events();
+    for e in ["session.started", "session.working", "session.done"] {
+        assert!(
+            ev.contains(&format!("\"event\":\"{e}\"")),
+            "missing {e}: {ev}"
+        );
+    }
+}
+
+#[test]
+fn the_default_prompt_points_the_agent_at_goal_md() {
+    let env = Env::new();
+    goal(&env);
+    let out = env.dk_ok(&["run", "G"]);
+    let h = out
+        .split("Started session ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    let s = env.wait_activity("G", &h, &["unread"], 20);
+    assert!(
+        s["last_message"].as_str().unwrap().contains("Read GOAL.md"),
+        "{s}"
+    );
+}
+
+#[test]
+fn reply_answers_a_permission_request_by_number() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "permission");
+    let s = env.wait_activity("G", &h, &["waiting"], 20);
+    assert_eq!(s["request"]["kind"], "permission");
+    assert!(s["request"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("rm -rf build"));
+    let shown = env.dk_ok(&["show", &h]);
+    assert!(
+        shown.contains("1. Allow") && shown.contains("2. Reject"),
+        "{shown}"
+    );
+    assert!(env.events().contains("\"event\":\"session.waiting\""));
+
+    let out = env.dk(&["reply", &h, "7"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("choose an option"),
+        "{}",
+        stderr(&out)
+    );
+
+    env.dk_ok(&["reply", &h, "1"]);
+    let s = env.wait_activity("G", &h, &["unread", "idle"], 20);
+    assert_eq!(s["last_message"], "permission: allow");
+}
+
+#[test]
+fn reply_answers_a_question_with_an_option_or_free_text() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "question");
+    let s = env.wait_activity("G", &h, &["waiting"], 20);
+    assert_eq!(s["request"]["kind"], "question");
+    assert_eq!(s["request"]["message"], "Name the new file?");
+    assert_eq!(s["request"]["free_text"], true);
+    env.dk_ok(&["reply", &h, "2"]);
+    let s = env.wait_activity("G", &h, &["unread", "idle"], 20);
+    assert_eq!(s["last_message"], r#"answer: {"q0":"b.txt"}"#);
+
+    env.dk_ok(&["reply", &h, "question"]);
+    env.wait_activity("G", &h, &["waiting"], 20);
+    env.dk_ok(&["reply", &h, "call", "it", "notes.md"]);
+    let s = env.wait_activity("G", &h, &["unread", "idle"], 20);
+    assert_eq!(
+        s["last_message"],
+        r#"answer: {"q0_custom":"call it notes.md"}"#
+    );
+}
+
+#[test]
+fn a_reply_while_working_is_queued_and_sent_when_the_turn_ends() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "sleep 2");
+    env.wait_activity("G", &h, &["working"], 20);
+    let out = env.dk_ok(&["reply", &h, "next please"]);
+    assert!(out.contains("queued"), "{out}");
+    assert_eq!(env.session("G", &h)["queued"][0], "next please");
+    assert!(env.dk_ok(&["show", &h]).contains("queued: next please"));
+    assert!(wait_for(20, || env.session("G", &h)["last_message"]
+        == "echo: next please"));
+}
+
+#[test]
+fn cancel_needs_the_explicit_command_and_stops_the_turn() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "sleep 60");
+    env.wait_activity("G", &h, &["working"], 20);
+    let t = std::time::Instant::now();
+    env.dk_ok(&["cancel", &h]);
+    env.wait_activity("G", &h, &["unread", "idle"], 10);
+    assert!(t.elapsed().as_secs() < 10);
+}
+
+#[test]
+fn a_failed_prompt_shows_as_error() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "fail");
+    let s = env.wait_activity("G", &h, &["error"], 20);
+    assert!(
+        s["error"].as_str().unwrap().contains("quota exceeded"),
+        "{s}"
+    );
+    assert!(env.events().contains("\"event\":\"session.error\""));
+    assert_eq!(env.ls_json()[0]["status"], "needs-you");
+}
+
+#[test]
+fn an_adapter_crash_interrupts_the_session_and_a_reply_resumes_it() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "crash");
+    let s = env.wait_activity("G", &h, &["interrupted"], 20);
+    assert_eq!(s["place"], "ended");
+    assert!(env.events().contains("\"event\":\"session.interrupted\""));
+    env.dk_ok(&["reply", &h, "carry on"]);
+    let s = env.wait_activity("G", &h, &["unread"], 20);
+    assert_eq!(s["place"], "hosted");
+    assert_eq!(s["last_message"], "echo: carry on");
+}
+
+#[test]
+fn when_dk_serve_dies_mid_turn_the_session_is_interrupted_on_restart() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "sleep 60");
+    env.wait_activity("G", &h, &["working"], 20);
+    let pid = env.server_pid().expect("server pid");
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    assert!(wait_for(5, || env.server_pid().is_none()));
+    // The next command starts dk serve again, which marks the cut-off turn.
+    let s = env.wait_activity("G", &h, &["interrupted"], 20);
+    assert_eq!(s["place"], "ended");
+    env.dk_ok(&["reply", &h, "again"]);
+    let s = env.wait_activity("G", &h, &["unread"], 20);
+    assert_eq!(s["last_message"], "echo: again");
+}
+
+/// A Claude Code TUI running in the goal folder, as `claude agents --json` reports it.
+fn tui_session(env: &Env, id: &str, busy: bool) {
+    let cwd = env.root.join("goals/G");
+    let pid = std::process::id();
+    env.set_claude_agents(&format!(
+        r#"[{{"pid": {pid}, "cwd": "{}", "kind": "interactive", "startedAt": 1, "sessionId": "{id}", "name": "x", "status": "{}"}}]"#,
+        cwd.display(),
+        if busy { "busy" } else { "idle" }
+    ));
+}
+
+#[test]
+fn sessions_docket_did_not_start_are_found_by_folder() {
+    let env = Env::new();
+    goal(&env);
+    tui_session(&env, "11111111-aaaa", true);
+    let s = env.wait_activity("G", "11111111", &["working"], 10);
+    assert_eq!(s["harness"], "claude");
+    // "pane" when the tests themselves run inside tmux.
+    assert!(s["place"] == "terminal" || s["place"] == "pane", "{s}");
+    assert_eq!(s["hosted"], false);
+    // A session elsewhere is not shown.
+    env.set_claude_agents(&format!(
+        r#"[{{"pid": {}, "cwd": "/tmp", "kind": "interactive", "startedAt": 1, "sessionId": "22222222-bbbb", "name": "x", "status": "busy"}}]"#,
+        std::process::id()
+    ));
+    assert!(wait_for(5, || env.session("G", "22222222").is_null()));
+}
+
+#[test]
+fn reply_and_host_refuse_a_session_running_in_a_tui() {
+    let env = Env::new();
+    goal(&env);
+    tui_session(&env, "33333333-cccc", false);
+    env.wait_activity("G", "33333333", &["idle", "unread"], 10);
+    let out = env.dk(&["reply", "33333333", "hi"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("dk open"), "{}", stderr(&out));
+    let out = env.dk(&["host", "33333333"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("still runs in"), "{}", stderr(&out));
+    // dk done refuses while it runs.
+    let out = env.dk(&["done", "G"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("still runs in"), "{}", stderr(&out));
+}
+
+#[test]
+fn hooks_report_a_tui_session_waiting_and_answered() {
+    let env = Env::new();
+    goal(&env);
+    let id = "44444444-dddd";
+    tui_session(&env, id, true);
+    env.wait_activity("G", "44444444", &["working"], 10);
+    let cwd = env.root.join("goals/G");
+    let hook = |payload: Value| {
+        use std::io::Write;
+        let mut c = env
+            .cmd(&env.root, &["hook", "claude"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        assert!(c.wait().unwrap().success());
+    };
+    hook(
+        serde_json::json!({"hook_event_name": "Notification", "session_id": id, "cwd": cwd, "notification_type": "permission_prompt", "message": "Claude needs your permission to use Bash"}),
+    );
+    let s = env.wait_activity("G", "44444444", &["waiting"], 10);
+    assert_eq!(
+        s["waiting_message"],
+        "Claude needs your permission to use Bash"
+    );
+    assert!(env
+        .dk_ok(&["show", "G"])
+        .contains("waiting: Claude needs your permission"));
+    hook(serde_json::json!({"hook_event_name": "PostToolUse", "session_id": id, "cwd": cwd}));
+    env.wait_activity("G", "44444444", &["working"], 10);
+    // Busy to idle ends a turn: unread until looked at.
+    tui_session(&env, id, false);
+    env.wait_activity("G", "44444444", &["unread"], 10);
+    hook(serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": id, "cwd": cwd}));
+    env.wait_activity("G", "44444444", &["idle"], 10);
+}
+
+#[test]
+fn the_hook_does_nothing_outside_a_goal_or_without_dk_serve() {
+    let env = Env::new();
+    env.dk_ok(&["serve", "stop"]);
+    use std::io::Write;
+    let mut c = env
+        .cmd(&env.root, &["hook", "claude"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"hook_event_name":"Stop","session_id":"x","cwd":"/tmp"}"#)
+        .unwrap();
+    assert!(c.wait().unwrap().success());
+    let mut c = env
+        .cmd(&env.root, &["hook", "claude"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(b"not json").unwrap();
+    assert!(c.wait().unwrap().success());
+    assert!(
+        env.server_pid().is_none(),
+        "the hook must not start dk serve"
+    );
+}
+
+#[test]
+fn done_closes_hosted_sessions_and_refuses_while_one_works() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "sleep 60");
+    env.wait_activity("G", &h, &["working"], 20);
+    let out = env.dk(&["done", "G"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("is working"), "{}", stderr(&out));
+    let out = env.dk(&["done", "G", "--force"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("closed hosted session"));
+    // The conversation's record is archived, not deleted.
+    assert!(
+        env.root
+            .join("goals/.archive/G/.goal/sessions")
+            .read_dir()
+            .unwrap()
+            .count()
+            > 0
+    );
+}
+
+#[test]
+fn event_handlers_get_json_and_a_hanging_one_is_killed() {
+    let env = Env::new();
+    let base = env.base();
+    let cfg = env.root.join("docket.toml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        format!(
+            "{text}\n[[on]]\nevent = \"session.*\"\nrun = \"cat >> {0}/handled.jsonl; echo $DOCKET_EVENT >> {0}/names.txt\"\n\n[[on]]\nevent = \"goal.created\"\nrun = \"sleep 30\"\n\n[[on]]\nevent = \"goal.created\"\nrun = \"exit 3\"\n",
+            base.display()
+        ),
+    )
+    .unwrap();
+    goal(&env);
+    let h = run(&env, "hi");
+    env.wait_activity("G", &h, &["unread"], 20);
+    assert!(wait_for(10, || std::fs::read_to_string(
+        base.join("names.txt")
+    )
+    .unwrap_or_default()
+    .contains("session.done")));
+    let handled = std::fs::read_to_string(base.join("handled.jsonl")).unwrap();
+    let first: Value = serde_json::from_str(handled.lines().next().unwrap()).unwrap();
+    assert_eq!(first["goal"], "G");
+    assert!(first["session"]["id"].is_string());
+    assert!(
+        first["time"].is_string() && first["project"].is_string() && first.get("data").is_some()
+    );
+    // The hanging handler did not block dk; it is killed after 10 seconds, the failing one is logged.
+    assert!(
+        wait_for(20, || env.events().contains("killed after 10s")),
+        "{}",
+        env.events()
+    );
+    assert!(env.events().contains("exited with"), "{}", env.events());
+}
+
+#[test]
+fn open_waits_for_the_turn_then_hands_the_session_to_the_tui() {
+    let env = Env::new();
+    goal(&env);
+    let tui = env.fake_tui();
+    let h = run(&env, "sleep 2");
+    let s = env.wait_activity("G", &h, &["working"], 20);
+    let id = s["id"].as_str().unwrap().to_string();
+    let t = std::time::Instant::now();
+    let out = env
+        .cmd(&env.root, &["open", &h])
+        .env("DOCKET_CLAUDE_TUI", &tui)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("waiting for the running turn to end"));
+    assert!(
+        t.elapsed().as_millis() >= 1000,
+        "open must wait for the turn"
+    );
+    // The turn finished in docket before the hand-over, and docket no longer runs it.
+    assert!(
+        env.tui_log().contains(&format!("goals/G --resume {id}")),
+        "{}",
+        env.tui_log()
+    );
+    let s = env.session("G", &h);
+    assert_eq!(s["place"], "ended");
+    assert_eq!(s["last_message"], "slept 2");
+}
+
+#[test]
+fn open_with_cancel_cuts_the_turn_off() {
+    let env = Env::new();
+    goal(&env);
+    let tui = env.fake_tui();
+    let h = run(&env, "sleep 60");
+    env.wait_activity("G", &h, &["working"], 20);
+    let t = std::time::Instant::now();
+    let out = env
+        .cmd(&env.root, &["open", &h, "--cancel"])
+        .env("DOCKET_CLAUDE_TUI", &tui)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(t.elapsed().as_secs() < 10);
+    assert!(env.tui_log().contains("--resume"));
+}
+
+#[test]
+fn open_resumes_an_ended_session_and_host_brings_it_back() {
+    let env = Env::new();
+    goal(&env);
+    let tui = env.fake_tui();
+    let h = run(&env, "hi");
+    env.wait_activity("G", &h, &["unread"], 20);
+    // Hand it to the TUI (closes it in docket), then take it back once the TUI is gone.
+    env.cmd(&env.root, &["open", &h])
+        .env("DOCKET_CLAUDE_TUI", &tui)
+        .output()
+        .unwrap();
+    assert_eq!(env.session("G", &h)["place"], "ended");
+    env.cmd(&env.root, &["open", &h])
+        .env("DOCKET_CLAUDE_TUI", &tui)
+        .output()
+        .unwrap();
+    assert_eq!(env.tui_log().lines().count(), 2);
+    env.dk_ok(&["host", &h]);
+    assert_eq!(env.session("G", &h)["place"], "hosted");
+    let out = env.dk(&["host", &h]);
+    assert!(stderr(&out).contains("already hosted"));
+    env.dk_ok(&["reply", &h, "back again"]);
+    assert!(wait_for(20, || env.session("G", &h)["last_message"]
+        == "echo: back again"));
+}
+
+#[test]
+fn open_switches_to_a_session_running_in_a_pane_instead_of_starting_a_copy() {
+    let env = Env::new();
+    goal(&env);
+    let tui = env.fake_tui();
+    tui_session(&env, "55555555-eeee", false);
+    env.wait_activity("G", "55555555", &["idle", "unread"], 10);
+    let out = env
+        .cmd(&env.root, &["open", "55555555"])
+        .env("DOCKET_CLAUDE_TUI", &tui)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("runs in"), "{}", stdout(&out));
+    assert!(env.tui_log().is_empty(), "no second copy may be started");
+}
+
+#[test]
+fn setup_installs_the_hook_only_after_confirming_and_only_once() {
+    let env = Env::new();
+    let claude = env.base().join("claude-home");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(claude.join("settings.json"), r#"{"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other"}]}]}}"#).unwrap();
+    let setup = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut c = env
+            .cmd(&env.root, args)
+            .env("CLAUDE_CONFIG_DIR", &claude)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        c.wait_with_output().unwrap()
+    };
+    // Not a terminal and no --yes: nothing is written.
+    let out = setup(&["setup"], "y\n");
+    assert!(!out.status.success());
+    let s: Value =
+        serde_json::from_str(&std::fs::read_to_string(claude.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    // Confirmed: added beside the existing hooks, with a backup.
+    let out = setup(&["setup", "--yes"], "");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let s: Value =
+        serde_json::from_str(&std::fs::read_to_string(claude.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(s["model"], "x");
+    assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
+    assert!(s["hooks"]["Notification"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap()
+        .ends_with(" hook claude"));
+    assert_eq!(s["hooks"]["PreToolUse"][0]["matcher"], "AskUserQuestion");
+    assert!(claude.join("settings.json.docket-backup").exists());
+    // Again: nothing changes.
+    let out = setup(&["setup", "--yes"], "");
+    assert!(stdout(&out).contains("already installed"));
+    let s: Value =
+        serde_json::from_str(&std::fs::read_to_string(claude.join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn handlers_in_the_user_config_run_too() {
+    let env = Env::new();
+    let base = env.base();
+    let cfg = base.join("cfg/config.toml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        format!(
+            "{text}\n[[on]]\nevent = \"goal.created\"\nrun = \"cat > {}/global.json\"\n",
+            base.display()
+        ),
+    )
+    .unwrap();
+    goal(&env);
+    assert!(wait_for(10, || std::fs::read_to_string(
+        base.join("global.json")
+    )
+    .map(|t| t.contains("goal.created"))
+    .unwrap_or(false)));
+}

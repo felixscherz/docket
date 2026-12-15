@@ -1,0 +1,30 @@
+[package]
+name = "docket"
+version = "0.1.0"
+edition = "2021"
+description = "Track goals, not sessions: goals, their worktrees, and the agent sessions working on them"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "docket"
+path = "src/bin/docket.rs"
+
+[[bin]]
+name = "dk"
+path = "src/bin/dk.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

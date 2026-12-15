@@ -1,0 +1,262 @@
+//! A project, its goals, and the session records in each goal's `.goal/` folder.
+
+use crate::config::ProjectConfig;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub root: PathBuf,
+    pub config: ProjectConfig,
+}
+
+impl Project {
+    /// The project whose `docket.toml` is in `start` or the nearest folder above it.
+    pub fn find(start: &Path) -> Result<Self> {
+        let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+        let mut dir = Some(start.as_path());
+        while let Some(d) = dir {
+            if d.join("docket.toml").is_file() {
+                return Self::open(d);
+            }
+            dir = d.parent();
+        }
+        bail!("not in a docket project: no docket.toml here or above (run `dk init` in the project root)")
+    }
+
+    pub fn open(root: &Path) -> Result<Self> {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let config = ProjectConfig::load(&root)?;
+        Ok(Self { root, config })
+    }
+
+    pub fn find_cwd() -> Result<Self> {
+        Self::find(&std::env::current_dir()?)
+    }
+
+    pub fn goals_dir(&self) -> PathBuf {
+        self.root.join(&self.config.goals)
+    }
+
+    pub fn archive_dir(&self) -> PathBuf {
+        self.goals_dir().join(".archive")
+    }
+
+    pub fn repo_dir(&self, repo: &str) -> PathBuf {
+        self.root.join(&self.config.repositories).join(repo)
+    }
+
+    pub fn goal_dir(&self, slug: &str) -> PathBuf {
+        self.goals_dir().join(slug)
+    }
+
+    /// Every goal folder with a `.goal/goal.toml`, sorted by slug.
+    pub fn goals(&self) -> Vec<Goal> {
+        let mut goals = Vec::new();
+        let Ok(entries) = std::fs::read_dir(self.goals_dir()) else {
+            return goals;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || !e.path().is_dir() {
+                continue;
+            }
+            if let Ok(g) = Goal::load(&e.path()) {
+                goals.push(g);
+            }
+        }
+        goals.sort_by(|a, b| a.file.slug.cmp(&b.file.slug));
+        goals
+    }
+
+    pub fn goal(&self, slug: &str) -> Result<Goal> {
+        let dir = self.goal_dir(slug);
+        if !dir.join(".goal/goal.toml").is_file() {
+            bail!("no goal {slug:?} in {}", self.goals_dir().display());
+        }
+        Goal::load(&dir)
+    }
+
+    /// The goal whose folder contains `path`, if any.
+    pub fn goal_containing(&self, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(self.goals_dir()).ok()?;
+        let first = rel
+            .components()
+            .next()?
+            .as_os_str()
+            .to_string_lossy()
+            .to_string();
+        if first.starts_with('.') {
+            return None;
+        }
+        Some(first)
+    }
+}
+
+pub fn valid_slug(slug: &str) -> Result<()> {
+    if slug.is_empty()
+        || slug.starts_with('.')
+        || slug.starts_with('-')
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        bail!("invalid goal slug {slug:?}: use letters, digits, '-', '_' and '.', not starting with '.' or '-'");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum GoalState {
+    Creating,
+    Active,
+    Closing,
+}
+
+/// `.goal/goal.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoalFile {
+    pub slug: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub repos: Vec<String>,
+    pub state: GoalState,
+    pub created: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Goal {
+    pub dir: PathBuf,
+    pub file: GoalFile,
+}
+
+impl Goal {
+    pub fn load(dir: &Path) -> Result<Self> {
+        let path = dir.join(".goal/goal.toml");
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let file = toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            file,
+        })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        write_toml(&self.dir.join(".goal/goal.toml"), &self.file)
+    }
+
+    pub fn set_state(&mut self, state: GoalState) -> Result<()> {
+        self.file.state = state;
+        self.save()
+    }
+
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.dir.join(".goal/sessions")
+    }
+
+    pub fn records(&self) -> Vec<SessionRecord> {
+        records_in(&self.dir)
+    }
+}
+
+pub fn records_in(goal_dir: &Path) -> Vec<SessionRecord> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(goal_dir.join(".goal/sessions")) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        if e.path().extension().and_then(|x| x.to_str()) != Some("toml") {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(e.path()) {
+            if let Ok(r) = toml::from_str::<SessionRecord>(&text) {
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
+/// An open permission request or question, as docket shows it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Request {
+    /// `permission` or `question`.
+    pub kind: String,
+    pub message: String,
+    #[serde(default)]
+    pub options: Vec<RequestOption>,
+    /// Whether free text is accepted (a question's "Other" field).
+    #[serde(default)]
+    pub free_text: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RequestOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// `.goal/sessions/<id>.toml`: one per session docket has seen.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionRecord {
+    pub id: String,
+    pub harness: String,
+    /// Started or taken over by docket over ACP.
+    pub hosted: bool,
+    pub created: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_ended_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<i64>,
+    /// For hosted sessions: the activity when last written, so a restart can tell what was cut off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<Request>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl SessionRecord {
+    pub fn path(goal_dir: &Path, id: &str) -> PathBuf {
+        goal_dir.join(".goal/sessions").join(format!("{id}.toml"))
+    }
+
+    pub fn load(goal_dir: &Path, id: &str) -> Option<Self> {
+        let text = std::fs::read_to_string(Self::path(goal_dir, id)).ok()?;
+        toml::from_str(&text).ok()
+    }
+
+    pub fn save(&self, goal_dir: &Path) -> Result<()> {
+        write_toml(&Self::path(goal_dir, &self.id), self)
+    }
+
+    pub fn unread(&self) -> bool {
+        match self.turn_ended_at {
+            Some(t) => t > self.last_seen.unwrap_or(0),
+            None => false,
+        }
+    }
+}
+
+/// Write atomically: to a temporary file, then rename.
+pub fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let text = toml::to_string_pretty(value)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
