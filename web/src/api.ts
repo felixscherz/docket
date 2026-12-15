@@ -1,0 +1,171 @@
+// Types mirror src/view.rs and src/hosted.rs; requests go to dk serve's /api/request.
+
+export type Option_ = { id: string; label: string };
+
+export type AgentRequest = {
+  kind: "permission" | "question";
+  message: string;
+  options: Option_[];
+  free_text: boolean;
+};
+
+export type Step =
+  | { kind: "text"; text: string }
+  | { kind: "tool"; id: string; title: string; status: string };
+
+export type Session = {
+  id: string;
+  handle: string;
+  harness: string;
+  goal: string;
+  place: string;
+  pane: string | null;
+  pid: number | null;
+  cwd: string | null;
+  activity: string;
+  hosted: boolean;
+  last_message: string | null;
+  waiting_message: string | null;
+  request: AgentRequest | null;
+  queued: string[];
+  error: string | null;
+  closed: boolean;
+  progress?: Step[];
+};
+
+export type Pr = {
+  number: number;
+  state: "open" | "merged" | "closed";
+  url: string;
+  head_sha: string;
+  ci: "passing" | "failing" | "pending" | "none";
+};
+
+export type Repo = {
+  repo: string;
+  branch: string | null;
+  pr: Pr | null;
+  forge_error: string | null;
+};
+
+export type Goal = {
+  slug: string;
+  title: string;
+  dir: string;
+  state: string;
+  status: string;
+  sessions: Session[];
+  repos: Repo[];
+};
+
+export type Project = { root: string; name: string };
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status = 200,
+  ) {
+    super(message);
+  }
+  get stale() {
+    return this.message.startsWith("STALE: ");
+  }
+  get unauthorized() {
+    return this.status === 401;
+  }
+}
+
+export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  let r: Response;
+  try {
+    r = await fetch("/api/request", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ cmd, ...args }),
+    });
+  } catch {
+    throw new ApiError("dk serve is not reachable", 0);
+  }
+  const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
+  if (!j.ok) throw new ApiError(j.error ?? "request failed", r.status);
+  return j.data as T;
+}
+
+/** Calls `onChange` whenever dk serve says something may have changed. */
+export function subscribe(onChange: () => void, onState: (up: boolean) => void): () => void {
+  let es: EventSource | null = null;
+  let closed = false;
+  let retry: number | undefined;
+  const open = () => {
+    es = new EventSource("/api/events");
+    es.addEventListener("open", () => {
+      onState(true);
+      onChange();
+    });
+    es.addEventListener("change", onChange);
+    es.onerror = () => {
+      onState(false);
+      es?.close();
+      if (!closed) retry = window.setTimeout(open, 2000);
+    };
+  };
+  open();
+  return () => {
+    closed = true;
+    window.clearTimeout(retry);
+    es?.close();
+  };
+}
+
+/** What a reply answers, so dk serve can refuse it if that changed (see the spec). */
+export function requestKey(r: AgentRequest | null): string {
+  return r ? `${r.kind}:${r.message}` : "none";
+}
+
+export const activityLabel: Record<string, string> = {
+  waiting: "Waiting on you",
+  unread: "Done, unread",
+  working: "Working",
+  idle: "Idle",
+  interrupted: "Interrupted",
+  error: "Error",
+  unknown: "Unknown",
+};
+
+export const statusLabel: Record<string, string> = {
+  "needs-you": "Needs you",
+  working: "Working",
+  idle: "Idle",
+  merged: "Merged",
+  incomplete: "Incomplete",
+  closing: "Closing",
+};
+
+export function placeLabel(s: Session): string {
+  switch (s.place) {
+    case "hosted":
+      return "Hosted by docket";
+    case "pane":
+      return `TUI in tmux pane ${s.pane ?? ""}`.trim();
+    case "terminal":
+      return "TUI in a terminal";
+    case "background":
+      return "Claude Code background";
+    case "opencode":
+      return "opencode service";
+    case "ended":
+      return s.hosted ? "Not running · replying loads it" : "Not running";
+    default:
+      return "Unknown";
+  }
+}
+
+/** Sessions docket cannot reply to: they run in a TUI or another harness process. */
+export function readOnly(s: Session): boolean {
+  return !(s.place === "hosted" || (s.place === "ended" && s.hosted));
+}
+
+export const harnessLabel: Record<string, string> = {
+  claude: "Claude Code",
+  opencode: "opencode",
+};

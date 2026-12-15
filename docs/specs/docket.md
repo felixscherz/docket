@@ -184,6 +184,7 @@ dk open <session> [--cancel]               # go to where the session is, or brin
 dk host <session>                          # move a session that runs nowhere into dk serve
 dk done <slug> [--force]                   # check, stop sessions, remove worktrees, archive
 dk serve [status|stop]                     # the background process; normally started by dk
+dk web                                     # open the web UI in the browser
 ```
 
 - `dk run` without `<prompt>` tells the agent to read `GOAL.md` and work toward it.
@@ -338,6 +339,55 @@ run = "my-notifier --title docket"
 - A built-in handler sends a macOS notification for `session.waiting`, `session.done`, and `ci.failed`.
   It is on by default and can be turned off in the configuration.
 
+### Web UI
+
+`dk serve` also serves a web UI, for reading what agents say and answering them
+in a cleaner way than the terminal allows.
+The CLI stays complete; the web UI uses the same requests.
+
+#### What it shows and does (NORMATIVE)
+
+- Goals of every project `dk serve` knows, those needing me first, with their status, PRs, and CI.
+- A goal's sessions, closed ones behind a count.
+- A session's last message, rendered as Markdown.
+- Progress of a hosted session while its turn runs:
+  the agent's text and tool calls of the running turn, updated as they stream.
+- An open question or permission request, with its options as buttons and, for questions, a text answer.
+- A reply box for hosted sessions, ended ones included (replying loads them again).
+- Sessions running in a TUI or in opencode's service are read-only:
+  the page shows their place, activity, and last message, and names `dk open <session>`,
+  but offers no reply.
+- Actions: start a session (`dk run`), reply or answer, cancel a turn, close a session,
+  create a goal (`dk new`, with the project's repositories to choose from),
+  and finish a goal (`dk done`): the page shows why `dk done` refuses and offers to close anyway.
+- The page updates by itself when anything it shows changes, without reloading.
+- Opening a session marks it read; showing a goal's list does not.
+
+#### A reply to something that changed (NORMATIVE)
+
+- The page sends, with every reply, what it was answering:
+  the open request it showed, or none.
+- If the session's open request is no longer that one, `dk serve` refuses the reply and sends nothing.
+  The page keeps the text as a draft, shows what changed, and lets me send it again.
+- Drafts are kept in the browser per session until sent, across reloads.
+
+#### Access (NORMATIVE)
+
+- It listens on `127.0.0.1` only; the port is set by `web_port` in `config.toml`, by default 7766.
+  If the port is taken, `dk serve` runs without the web UI and logs why.
+- A secret token in the state directory, readable only by me, guards it.
+  `dk web` opens `/login?token=…`, which sets an `HttpOnly`, `SameSite=Strict` cookie.
+  Every `/api` request without the cookie is refused with 401.
+- Requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` are refused with 403,
+  and so are state-changing requests whose `Origin`, when present, is not that host.
+
+#### Building it
+
+- The frontend is a TypeScript app built with Vite, in `web/`.
+  `cargo build` builds it and embeds the result in the binary, so `dk` stays one file to install;
+  building docket needs Node, which the Claude Code adapter needs anyway.
+- `dk new` and `dk done` move into `dk serve`, so the web UI and the CLI share one implementation.
+
 ### Forge
 
 - PR and CI state per repository come from `gh` (GitHub) or `glab` (GitLab),
@@ -373,7 +423,8 @@ Node is required on the machine for the Claude Code adapter.
 
 ### Not in this build
 
-A dashboard (`dk` without arguments), a web frontend and phone access,
+A terminal dashboard (`dk` without arguments), phone or network access to the web UI,
+progress for sessions docket does not host, notifications that open the web UI,
 headless runs started by webhooks or CI, fetching tickets,
 pi (through `pi-acp`; nothing here may rule it out),
 a launchd service for `dk serve`, remote agents,
@@ -410,3 +461,10 @@ and stopping idle hosted adapters without `dk close`.
   and every idle hosted one kept its adapter process running.
   `dk close` hides a session I am finished with and stops its adapter.
   Stopping idle adapters automatically was considered and left out.
+- 2026-12-15: web UI.
+  Using docket from the CLI showed that the model works
+  but reading agents' Markdown in the terminal and typing answers as shell strings do not,
+  and that nothing showed what a running turn was doing.
+  A web UI served by `dk serve` replaces the planned terminal dashboard;
+  progress is shown for hosted sessions first.
+  `dk new` and `dk done` move into `dk serve` so the web UI can run them.

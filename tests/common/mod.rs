@@ -84,6 +84,7 @@ impl Env {
             .env("DOCKET_STATE_DIR", base.join("st"))
             .env("DOCKET_CONFIG_DIR", base.join("cfg"))
             .env("DOCKET_NO_NOTIFY", "1")
+            .env("DOCKET_WEB_PORT", "0")
             .env("DOCKET_FAKE_FORGE", base.join("forge.json"))
             .env("DOCKET_CLAUDE", base.join("fake-claude"))
             .env("DOCKET_OPENCODE", "/nonexistent/opencode")

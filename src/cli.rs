@@ -1,11 +1,9 @@
 //! The `dk` command line.
 
 use crate::client::request;
-use crate::events::Event;
 use crate::project::{GoalState, Project};
 use crate::view::{self, GoalView, SessionView};
-use crate::workspace;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use std::os::unix::process::CommandExt;
@@ -91,6 +89,12 @@ enum Cmd {
     },
     /// Cancel a hosted session's running turn
     Cancel { session: String },
+    /// Open the web UI in the browser
+    Web {
+        /// Print the login link instead of opening it
+        #[arg(long)]
+        print: bool,
+    },
     /// Close a session you are finished with: docket stops hosting it and hides it from `dk show`
     Close {
         session: String,
@@ -142,13 +146,6 @@ fn project_req(project: &Project, cmd: &str, extra: Value) -> Result<Value> {
         }
     }
     request(req)
-}
-
-fn emit(project: &Project, name: &str, goal: &str, data: Value) {
-    let ev = Event::new(name, &project.root, Some(goal), None, data);
-    if let Err(e) = project_req(project, "emit", json!({"event": ev})) {
-        eprintln!("warning: could not emit {name}: {e:#}");
-    }
 }
 
 pub fn run(cli: Cli) -> Result<i32> {
@@ -218,6 +215,7 @@ pub fn run(cli: Cli) -> Result<i32> {
             println!("cancelled the running turn");
             Ok(0)
         }
+        Cmd::Web { print } => web(print),
         Cmd::Close { session, cancel } => {
             let p = Project::find_cwd()?;
             let r = project_req(&p, "close", json!({"session": session, "cancel": cancel}))?;
@@ -307,30 +305,12 @@ fn init() -> Result<i32> {
 
 fn new(slug: &str, text: &str, repos: &[String], source: Option<&str>) -> Result<i32> {
     let project = Project::find_cwd()?;
-    let goal = workspace::create_goal(
+    let r = project_req(
         &project,
-        &workspace::NewGoal {
-            slug,
-            text,
-            repos,
-            source,
-        },
+        "new",
+        json!({"slug": slug, "text": text, "repos": repos, "source": source}),
     )?;
-    for r in repos {
-        emit(
-            &project,
-            "worktree.created",
-            slug,
-            json!({"repo": r, "path": goal.dir.join(r), "branch": slug}),
-        );
-    }
-    emit(
-        &project,
-        "goal.created",
-        slug,
-        json!({"title": goal.file.title, "repos": repos}),
-    );
-    println!("Created goal {slug} in {}", goal.dir.display());
+    println!("Created goal {slug} in {}", r["dir"].as_str().unwrap_or(""));
     for r in repos {
         println!("  {r}/  worktree on branch {slug}");
     }
@@ -499,115 +479,70 @@ fn open(handle: &str, cancel: bool) -> Result<i32> {
 
 fn done(slug: &str, force: bool) -> Result<i32> {
     let project = Project::find_cwd()?;
-    let mut goal = match project.goal(slug) {
-        Ok(g) => g,
-        Err(e) => {
-            // A close that stopped after archiving: only the folder is left.
-            let dir = project.goal_dir(slug);
-            if dir.exists() && project.archive_dir().join(slug).join(".goal").exists() {
-                std::fs::remove_dir_all(&dir)?;
-                println!("Finished closing {slug}.");
-                return Ok(0);
-            }
-            return Err(e);
+    let r = project_req(&project, "done", json!({"slug": slug, "force": force}))?;
+    let reasons: Vec<String> = r["reasons"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !r["closed"].as_bool().unwrap_or(false) {
+        eprintln!("Not closing {slug}:");
+        for x in &reasons {
+            eprintln!("  - {x}");
         }
-    };
-    let check: GoalView =
-        serde_json::from_value(project_req(&project, "goal_check", json!({"slug": slug}))?)?;
-    let mut reasons = Vec::new();
-    let mut checks = Vec::new();
-    let mut delete_remote = Vec::new();
-    for r in &goal.file.repos.clone() {
-        let rv = check.repos.iter().find(|x| &x.repo == r);
-        let pr = rv.and_then(|x| x.pr.clone());
-        let merged_head = pr
-            .as_ref()
-            .filter(|p| p.state == "merged")
-            .map(|p| p.head_sha.clone());
-        let c = workspace::check_repo(&project, &goal, r, merged_head.as_deref());
-        if c.uncommitted {
-            reasons.push(format!(
-                "{r}: uncommitted changes in {}",
-                c.worktree.display()
-            ));
-        }
-        if c.unpushed {
-            reasons.push(format!(
-                "{r}: commits on {} that are not pushed",
-                c.branch.clone().unwrap_or_else(|| "HEAD".into())
-            ));
-        }
-        if let Some(p) = &pr {
-            if p.state == "open" {
-                reasons.push(format!("{r}: PR #{} is open ({})", p.number, p.url));
-            }
-            if p.state == "merged" {
-                if let Some(b) = &c.branch {
-                    delete_remote.push(b.clone());
-                }
-            }
-        }
-        if let Some(e) = rv.and_then(|x| x.forge_error.clone()) {
-            if pr.is_none() {
-                reasons.push(format!(
-                    "{r}: the forge did not answer, so open PRs could not be checked ({e})"
-                ));
-            }
-        }
-        checks.push(c);
-    }
-    for s in &check.sessions {
-        if s.activity == "working" || s.activity == "waiting" {
-            reasons.push(format!(
-                "session {} ({}) is {}",
-                s.handle, s.harness, s.activity
-            ));
-        } else if matches!(s.place.as_str(), "pane" | "terminal" | "background") {
-            let at = s
-                .pane
-                .clone()
-                .map(|p| format!("tmux pane {p}"))
-                .unwrap_or_else(|| s.place.clone());
-            reasons.push(format!(
-                "session {} ({}) still runs in {at}",
-                s.handle, s.harness
-            ));
-        }
+        eprintln!("Run `dk done {slug} --force` to close it anyway.");
+        return Ok(1);
     }
     if !reasons.is_empty() {
-        let head = if force {
-            "warning: closing anyway, although"
-        } else {
-            "Not closing"
-        };
-        eprintln!("{head} {slug}:");
-        for r in &reasons {
-            eprintln!("  - {r}");
-        }
-        if !force {
-            eprintln!("Run `dk done {slug} --force` to close it anyway.");
-            return Ok(1);
+        eprintln!("warning: closing anyway, although:");
+        for x in &reasons {
+            eprintln!("  - {x}");
         }
     }
-    goal.set_state(GoalState::Closing)?;
-    let r = project_req(
-        &project,
-        "close_goal",
-        json!({"slug": slug, "force": force}),
-    )?;
     for n in r["notes"].as_array().cloned().unwrap_or_default() {
         println!("{}", n.as_str().unwrap_or(""));
     }
-    let notes = workspace::remove_goal(&project, &goal, &checks, &delete_remote, force)
-        .context("removing the goal's worktrees")?;
-    for n in notes {
-        println!("{n}");
+    if let Some(a) = r["archive"].as_str() {
+        println!("Closed {slug}; its GOAL.md and records are in {a}.");
     }
-    emit(&project, "goal.done", slug, json!({"forced": force}));
-    println!(
-        "Closed {slug}; its GOAL.md and records are in {}.",
-        project.archive_dir().join(slug).display()
+    Ok(0)
+}
+
+fn web(print: bool) -> Result<i32> {
+    request(json!({"cmd": "ping"}))?;
+    let file = crate::paths::web_file();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let info: Value = loop {
+        if let Some(v) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+        {
+            break v;
+        }
+        if std::time::Instant::now() > deadline {
+            bail!(
+                "dk serve has no web UI; see {}",
+                crate::paths::server_log().display()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let url = format!(
+        "{}/login?token={}",
+        info["url"].as_str().unwrap_or(""),
+        crate::web::token()?
     );
+    if print {
+        println!("{url}");
+        return Ok(0);
+    }
+    let status = std::process::Command::new("open").arg(&url).status();
+    if !matches!(status, Ok(s) if s.success()) {
+        println!("Open {url}");
+    }
     Ok(0)
 }
 

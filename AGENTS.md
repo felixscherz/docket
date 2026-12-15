@@ -14,10 +14,18 @@ docket tracks a project's goals, their workspaces, and the agent sessions workin
 ## Build and test
 
 - `cargo build`, `cargo test`, `cargo clippy --all-targets`.
+  `build.rs` runs `npm ci` (first time) and `npm run build` in `web/`, and `src/web.rs` embeds `web/dist`;
+  `DOCKET_SKIP_WEB_BUILD=1` builds without the web UI.
+- The web UI is a React and TypeScript app in `web/`, built with Vite.
+  `cd web && npm run dev` serves it with hot reload against the `dk serve` on port 7766
+  (open `dk web --print`'s link once so the browser has the login cookie).
+  `npm run typecheck` checks it.
 - The tests run the real `dk` binary in a throwaway environment (`tests/common/mod.rs`):
   temporary state and config folders, repositories with bare remotes,
   the fake ACP agent (`dk __fake-agent`, `src/fake_agent.rs`) as adapter,
   a fake forge (`DOCKET_FAKE_FORGE`), and a fake `claude agents` (`DOCKET_CLAUDE`).
+- `tests/web.rs` covers the web UI's HTTP side: access rules, progress, stale replies, read marks, live changes.
+  The page itself has no automated tests yet; check changes to it in a browser.
 - `cargo test --test e2e -- --ignored` runs against the real adapters; it spends tokens.
 - Every `NORMATIVE` requirement in the spec has a test; keep it that way.
 

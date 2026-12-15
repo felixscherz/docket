@@ -9,7 +9,7 @@ It shows which goal waits on me,
 takes me to a goal's sessions and code,
 and cleans up when the goal is done.
 It hosts agents (Claude Code, opencode) over ACP (the Agent Client Protocol),
-so I can follow and answer them from the command line,
+so I can follow and answer them in a web UI or from the command line,
 finds any session running in a goal's folder, including the TUIs in my own panes,
 and hands a session over to its harness's TUI when I want to go deep.
 
@@ -21,7 +21,8 @@ and [docs/specs/docket.md](docs/specs/docket.md) for the design.
 
 ## Try it
 
-You need Rust to build it, `git`, and `gh` or `glab` for PR and CI state.
+You need Rust and Node (npm) to build it, `git`, and `gh` or `glab` for PR and CI state.
+`cargo build` builds the web UI in `web/` and embeds it in the binary.
 Hosting Claude Code sessions needs Node (`npx`) for its ACP adapter;
 hosting opencode sessions needs `opencode`.
 
@@ -41,6 +42,7 @@ dk ls                                     # goals, those needing you first
 dk show ACME-7042                          # sessions, last messages, open questions, PRs and CI
 dk reply <session> 2                      # answer a question or permission request by number, or with text
 dk reply <session> "make the mock faster" # prompt it; queued if it is working
+dk web                                    # open the web UI: read, answer, start and close sessions and goals
 dk open <session>                         # take the session over in this pane (waits for a running turn)
 dk close <session>                        # finished with it: stop hosting it, hide it from dk show (--all lists it)
 dk done ACME-7042                          # refuses while work could be lost; --force to close anyway
@@ -71,3 +73,15 @@ opencode = ["env", "XDG_DATA_HOME=/Users/me/.local/share/opencode-work", "/Users
 
 If an adapter fails to start, `dk run` shows the last lines it wrote to stderr;
 everything it writes is in `~/.local/state/docket/adapters/<harness>.log`.
+
+## Web UI
+
+`dk web` opens the web UI that `dk serve` serves on `http://127.0.0.1:7766`
+(`web_port` in `~/.config/docket/config.toml` changes the port).
+It shows every project's goals, renders what agents wrote as Markdown,
+shows what a hosted session is doing while its turn runs,
+and lets you answer questions and permission requests with a click.
+Sessions running in a TUI are read-only there: `dk open` takes you to them.
+
+It listens on 127.0.0.1 only, and only a browser that opened the login link from `dk web`
+(which sets a cookie) can use it.

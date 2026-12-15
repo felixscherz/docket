@@ -315,3 +315,79 @@ fn archive(project: &Project, goal: &Goal) -> Result<()> {
     }
     Ok(())
 }
+
+/// What `dk done` found: why it would refuse, and what it needs to remove the goal.
+pub struct DonePlan {
+    pub reasons: Vec<String>,
+    pub checks: Vec<RepoCheck>,
+    pub delete_remote: Vec<String>,
+}
+
+/// Check a goal before closing it: work that would be lost, open PRs, sessions still running.
+pub fn done_plan(project: &Project, goal: &Goal, check: &crate::view::GoalView) -> DonePlan {
+    let mut reasons = Vec::new();
+    let mut checks = Vec::new();
+    let mut delete_remote = Vec::new();
+    for r in &goal.file.repos {
+        let rv = check.repos.iter().find(|x| &x.repo == r);
+        let pr = rv.and_then(|x| x.pr.clone());
+        let merged_head = pr
+            .as_ref()
+            .filter(|p| p.state == "merged")
+            .map(|p| p.head_sha.clone());
+        let c = check_repo(project, goal, r, merged_head.as_deref());
+        if c.uncommitted {
+            reasons.push(format!(
+                "{r}: uncommitted changes in {}",
+                c.worktree.display()
+            ));
+        }
+        if c.unpushed {
+            reasons.push(format!(
+                "{r}: commits on {} that are not pushed",
+                c.branch.clone().unwrap_or_else(|| "HEAD".into())
+            ));
+        }
+        if let Some(p) = &pr {
+            if p.state == "open" {
+                reasons.push(format!("{r}: PR #{} is open ({})", p.number, p.url));
+            }
+            if p.state == "merged" {
+                if let Some(b) = &c.branch {
+                    delete_remote.push(b.clone());
+                }
+            }
+        }
+        if let Some(e) = rv.and_then(|x| x.forge_error.clone()) {
+            if pr.is_none() {
+                reasons.push(format!(
+                    "{r}: the forge did not answer, so open PRs could not be checked ({e})"
+                ));
+            }
+        }
+        checks.push(c);
+    }
+    for s in &check.sessions {
+        if s.activity == "working" || s.activity == "waiting" {
+            reasons.push(format!(
+                "session {} ({}) is {}",
+                s.handle, s.harness, s.activity
+            ));
+        } else if matches!(s.place.as_str(), "pane" | "terminal" | "background") {
+            let at = s
+                .pane
+                .clone()
+                .map(|p| format!("tmux pane {p}"))
+                .unwrap_or_else(|| s.place.clone());
+            reasons.push(format!(
+                "session {} ({}) still runs in {at}",
+                s.handle, s.harness
+            ));
+        }
+    }
+    DonePlan {
+        reasons,
+        checks,
+        delete_remote,
+    }
+}

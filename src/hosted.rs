@@ -32,7 +32,25 @@ struct State {
     alive: bool,
     loading: bool,
     closing: bool,
+    /// What the running (or last) turn did: the agent's text and tool calls, in order.
+    turn: Vec<Step>,
 }
+
+/// One entry of a turn's progress.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Step {
+    Text {
+        text: String,
+    },
+    Tool {
+        id: String,
+        title: String,
+        status: String,
+    },
+}
+
+const MAX_STEPS: usize = 400;
 
 pub enum Start {
     New,
@@ -93,6 +111,7 @@ impl Hosted {
                 alive: true,
                 loading: matches!(start, Start::Load(_)),
                 closing: false,
+                turn: Vec::new(),
             }),
         });
 
@@ -232,6 +251,12 @@ impl Hosted {
         if !rec.id.is_empty() {
             let _ = rec.save(&self.goal_dir);
         }
+        crate::changes::notify();
+    }
+
+    /// The running or last turn's text and tool calls.
+    pub fn progress(&self) -> Vec<Step> {
+        self.st.lock().unwrap().turn.clone()
     }
 
     pub fn record(&self) -> SessionRecord {
@@ -281,24 +306,72 @@ impl Hosted {
     }
 
     fn update(&self, u: &Value) {
-        let mut st = self.st.lock().unwrap();
-        match u["sessionUpdate"].as_str().unwrap_or("") {
-            "agent_message_chunk" => {
-                if let Some(t) = u["content"]["text"].as_str() {
-                    if st.after_tool {
-                        st.segment.clear();
-                        st.after_tool = false;
+        {
+            let mut st = self.st.lock().unwrap();
+            let live = !st.loading;
+            match u["sessionUpdate"].as_str().unwrap_or("") {
+                "agent_message_chunk" => {
+                    if let Some(t) = u["content"]["text"].as_str() {
+                        if st.after_tool {
+                            st.segment.clear();
+                            st.after_tool = false;
+                        }
+                        st.segment.push_str(t);
+                        if live {
+                            match st.turn.last_mut() {
+                                Some(Step::Text { text }) => text.push_str(t),
+                                _ => st.turn.push(Step::Text {
+                                    text: t.to_string(),
+                                }),
+                            }
+                        }
                     }
-                    st.segment.push_str(t);
                 }
+                "user_message_chunk" if st.loading => {
+                    st.segment.clear();
+                    st.after_tool = false;
+                }
+                "tool_call" => {
+                    st.after_tool = true;
+                    if live {
+                        st.turn.push(Step::Tool {
+                            id: u["toolCallId"].as_str().unwrap_or("").to_string(),
+                            title: tool_title(u),
+                            status: u["status"].as_str().unwrap_or("pending").to_string(),
+                        });
+                    }
+                }
+                "tool_call_update" if live => {
+                    let id = u["toolCallId"].as_str().unwrap_or("");
+                    let new_title = u["title"].as_str().map(|_| tool_title(u));
+                    let new_status = u["status"].as_str().map(str::to_string);
+                    for step in st.turn.iter_mut().rev() {
+                        if let Step::Tool {
+                            id: sid,
+                            title,
+                            status,
+                        } = step
+                        {
+                            if sid == id {
+                                if let Some(t) = new_title {
+                                    *title = t;
+                                }
+                                if let Some(s) = new_status {
+                                    *status = s;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
-            "user_message_chunk" if st.loading => {
-                st.segment.clear();
-                st.after_tool = false;
+            let n = st.turn.len();
+            if n > MAX_STEPS {
+                st.turn.drain(..n - MAX_STEPS);
             }
-            "tool_call" => st.after_tool = true,
-            _ => {}
         }
+        crate::changes::notify();
     }
 
     fn ask(&self, rpc_id: Value, params: Value, kind: &str) {
@@ -329,6 +402,7 @@ impl Hosted {
             let mut st = me.st.lock().unwrap();
             st.segment.clear();
             st.after_tool = false;
+            st.turn.clear();
             st.record.activity = Some("working".into());
             st.record.error = None;
         }
@@ -661,4 +735,11 @@ fn stderr_since(path: &std::path::Path, start: u64) -> String {
         .map(|l| format!("  {l}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// A short title for a tool call: its title, else its kind.
+fn tool_title(u: &Value) -> String {
+    let t = u["title"].as_str().or(u["kind"].as_str()).unwrap_or("tool");
+    let t: String = t.chars().take(200).collect();
+    t
 }

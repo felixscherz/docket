@@ -3,6 +3,7 @@
 //! The design is in `docs/specs/docket.md`.
 
 pub mod acp;
+pub mod changes;
 pub mod cli;
 pub mod client;
 pub mod config;
@@ -17,6 +18,7 @@ pub mod paths;
 pub mod project;
 pub mod server;
 pub mod view;
+pub mod web;
 pub mod workspace;
 
 use clap::Parser;

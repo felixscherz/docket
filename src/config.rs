@@ -34,6 +34,8 @@ pub struct GlobalConfig {
     pub notify: Option<bool>,
     /// The command `dk edit` runs; else `$VISUAL`, `$EDITOR`.
     pub editor: Option<String>,
+    /// The port of the web UI on 127.0.0.1; 7766 unless set.
+    pub web_port: Option<u16>,
     /// Override the command that starts a harness's ACP adapter, e.g. `claude = ["npx", ...]`.
     pub adapters: BTreeMap<String, Vec<String>>,
     pub on: Vec<Handler>,
