@@ -24,6 +24,9 @@ pub struct SessionView {
     pub request: Option<Request>,
     pub queued: Vec<String>,
     pub error: Option<String>,
+    /// Closed with `dk close`: hidden from `dk show` and left out of the goal's status.
+    #[serde(default)]
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,9 +67,10 @@ impl GoalView {
                         .unwrap_or(false)
                 });
                 let prs: Vec<&Pr> = self.repos.iter().filter_map(|r| r.pr.as_ref()).collect();
-                if ci_red || self.sessions.iter().any(|s| needs_you(&s.activity)) {
+                let open: Vec<&SessionView> = self.sessions.iter().filter(|s| !s.closed).collect();
+                if ci_red || open.iter().any(|s| needs_you(&s.activity)) {
                     "needs-you".into()
-                } else if self.sessions.iter().any(|s| s.activity == "working") {
+                } else if open.iter().any(|s| s.activity == "working") {
                     "working".into()
                 } else if !prs.is_empty() && prs.iter().all(|p| p.state == "merged") {
                     "merged".into()
@@ -135,7 +139,7 @@ fn pr_cell(r: &RepoView) -> (String, String) {
 }
 
 fn session_summary(g: &GoalView) -> String {
-    if g.sessions.is_empty() {
+    if g.sessions.iter().all(|s| s.closed) {
         return "–".into();
     }
     let order = [
@@ -152,7 +156,7 @@ fn session_summary(g: &GoalView) -> String {
         let n = g
             .sessions
             .iter()
-            .filter(|s| s.activity == a && !(a == "idle" && s.place == "ended"))
+            .filter(|s| !s.closed && s.activity == a && !(a == "idle" && s.place == "ended"))
             .count();
         if n > 0 {
             let label = activity_label(a);
@@ -247,11 +251,12 @@ fn indent(text: &str, max_lines: usize) -> String {
 
 pub fn render_session(s: &SessionView) -> String {
     let mut out = format!(
-        "{:<9} {:<10} {:<18} {}\n",
+        "{:<9} {:<10} {:<18} {}{}\n",
         s.harness,
         s.handle,
         activity_label(&s.activity),
-        place_label(s)
+        place_label(s),
+        if s.closed { "  (closed)" } else { "" }
     );
     if let Some(r) = &s.request {
         out.push_str(&format!(
@@ -292,7 +297,8 @@ pub fn render_session(s: &SessionView) -> String {
     out
 }
 
-pub fn render_goal(g: &GoalView) -> String {
+/// A goal and its sessions; closed sessions only with `all`, else as a count.
+pub fn render_goal(g: &GoalView, all: bool) -> String {
     let mut out = format!(
         "{}  {}  {}\n{}\n",
         g.slug,
@@ -318,9 +324,18 @@ pub fn render_goal(g: &GoalView) -> String {
         out.push_str(&g.slug);
         out.push_str("`.\n");
     }
-    for s in &g.sessions {
+    for s in g.sessions.iter().filter(|s| all || !s.closed) {
         out.push_str(&render_session(s));
         out.push('\n');
+    }
+    let closed = g.sessions.iter().filter(|s| s.closed).count();
+    if closed > 0 && !all {
+        out.push_str(&format!(
+            "{closed} closed session{}; `dk show {} --all` lists {}.\n",
+            if closed == 1 { "" } else { "s" },
+            g.slug,
+            if closed == 1 { "it" } else { "them" }
+        ));
     }
     out
 }

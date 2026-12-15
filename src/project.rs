@@ -225,6 +225,9 @@ pub struct SessionRecord {
     pub queued: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// When `dk close` closed it (ms); cleared when the session is used again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<i64>,
 }
 
 impl SessionRecord {

@@ -614,3 +614,101 @@ fn an_adapter_that_fails_to_start_shows_what_it_said() {
     assert!(err.contains("broken-adapter"), "{err}");
     assert!(env.sessions("G").is_empty(), "{:?}", env.sessions("G"));
 }
+
+#[test]
+fn close_stops_a_hosted_session_hides_it_and_reply_brings_it_back() {
+    let env = Env::new();
+    goal(&env);
+    // Full IDs: with two sessions, the short handles `dk run` printed may stop being unique.
+    let h = run(&env, "first");
+    let h = env.wait_activity("G", &h, &["unread"], 20)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = run(&env, "second");
+    let other = env.wait_activity("G", &other, &["unread"], 20)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let out = env.dk_ok(&["close", &h]);
+    assert!(out.contains("stopped its adapter"), "{out}");
+    let s = env.session("G", &h);
+    assert_eq!(s["closed"], true, "{s}");
+    assert_eq!(s["place"], "ended", "{s}");
+    let rec = std::fs::read_to_string(env.root.join(format!(
+        "goals/G/.goal/sessions/{}.toml",
+        s["id"].as_str().unwrap()
+    )))
+    .unwrap();
+    assert!(rec.contains("closed = "), "{rec}");
+
+    // Hidden behind a count; listed with --all; left out of the goal's status.
+    let handle = |id: &str| env.session("G", id)["handle"].as_str().unwrap().to_string();
+    let (hh, oh) = (handle(&h), handle(&other));
+    let shown = env.dk_ok(&["show", "G"]);
+    assert!(!shown.contains(&hh), "{shown}");
+    assert!(shown.contains(&oh), "{shown}");
+    assert!(
+        shown.contains("1 closed session; `dk show G --all` lists it."),
+        "{shown}"
+    );
+    let all = env.dk_ok(&["show", "G", "--all"]);
+    assert!(all.contains(&hh) && all.contains("(closed)"), "{all}");
+    env.dk_ok(&["close", &other]);
+    assert_eq!(env.ls_json()[0]["status"], "idle");
+    assert!(env.dk_ok(&["ls"]).contains('–'));
+
+    // Replying loads it again and it is no longer closed.
+    env.dk_ok(&["reply", &h, "again"]);
+    let s = env.wait_activity("G", &h, &["unread"], 20);
+    assert_eq!(s["closed"], false, "{s}");
+    assert_eq!(s["place"], "hosted", "{s}");
+    assert_eq!(s["last_message"], "echo: again");
+}
+
+#[test]
+fn close_refuses_a_running_turn_unless_cancelled() {
+    let env = Env::new();
+    goal(&env);
+    let h = run(&env, "sleep 60");
+    env.wait_activity("G", &h, &["working"], 10);
+    let out = env.dk(&["close", &h]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--cancel"), "{}", stderr(&out));
+    assert_eq!(env.session("G", &h)["closed"], false);
+
+    env.dk_ok(&["close", &h, "--cancel"]);
+    let s = env.session("G", &h);
+    assert_eq!(s["closed"], true, "{s}");
+    assert_eq!(s["place"], "ended", "{s}");
+}
+
+#[test]
+fn a_closed_tui_session_reappears_when_it_works_again() {
+    let env = Env::new();
+    goal(&env);
+    tui_session(&env, "44444444-dddd", true);
+    env.wait_activity("G", "44444444", &["working"], 10);
+    // Working in a TUI: docket cannot stop it, so it refuses.
+    let out = env.dk(&["close", "44444444"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("once its turn ends"),
+        "{}",
+        stderr(&out)
+    );
+
+    tui_session(&env, "44444444-dddd", false);
+    env.wait_activity("G", "44444444", &["idle", "unread"], 10);
+    let out = env.dk_ok(&["close", "44444444"]);
+    assert!(!out.contains("stopped"), "{out}");
+    assert_eq!(env.session("G", "44444444")["closed"], true);
+    assert!(!env.dk_ok(&["show", "G"]).contains("444444"));
+
+    // You type in the TUI again: it is back.
+    tui_session(&env, "44444444-dddd", true);
+    let s = env.wait_activity("G", "44444444", &["working"], 10);
+    assert_eq!(s["closed"], false, "{s}");
+    assert!(env.dk_ok(&["show", "G"]).contains("444444"));
+}
