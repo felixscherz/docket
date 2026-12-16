@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { Goal, Project, Session } from "./api";
-import { activityLabel, harnessLabel, statusLabel } from "./api";
+import { activityLabel, harnessLabel, readOnly, statusLabel } from "./api";
 import { SessionDetail } from "./SessionDetail";
 import { StartSession } from "./StartSession";
 import { DoneDialog } from "./DoneDialog";
@@ -116,7 +116,7 @@ export function GoalPanel({
                 <span className={`act act-${s.activity}`}>{activityLabel[s.activity] ?? s.activity}</span>
                 {s.closed && <span className="muted"> · closed</span>}
                 {!s.closed && s.stale && <span className="muted"> · last known</span>}
-                {!s.closed && !s.hosted && <span className="muted"> · read-only</span>}
+                {!s.closed && readOnly(s) && <span className="muted"> · read-only</span>}
               </div>
               <div className="session-item-preview">{preview(s)}</div>
             </button>

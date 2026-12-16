@@ -775,6 +775,55 @@ fn opencode_sessions_are_read_with_the_harness_command_in_the_project_root() {
 }
 
 #[test]
+fn a_session_docket_hosted_takes_a_reply_from_opencodes_service_list_unless_it_runs_there() {
+    let env = Env::new();
+    goal(&env);
+    let fake = fake_opencode_api(&env, "ses_none");
+    set_opencode(&env, &format!("api = [\"{}\", \"api\"]", fake.display()));
+    let h = run(&env, "hi");
+    let s = env.wait_activity("G", &h, &["unread"], 20);
+    assert_eq!(s["replyable"], true, "{s}");
+    let id = s["id"].as_str().unwrap().to_string();
+    // opencode's service lists every stored session, the one docket hosted included.
+    let list = |busy: bool| {
+        let time = if busy { r#"{"idle": 1, "busy": 2}"# } else { r#"{"idle": 2, "busy": 1}"# };
+        std::fs::write(
+            env.base().join("sessions.json"),
+            format!(
+                r#"{{"data": [{{"id": "{id}", "location": {{"directory": "{}"}}, "time": {time}}}]}}"#,
+                env.root.join("goals/G").display()
+            ),
+        )
+        .unwrap();
+    };
+    list(false);
+    env.dk_ok(&["serve", "stop"]);
+    assert!(wait_for(5, || env.server_pid().is_none()));
+
+    // After the restart, nothing hosts it and the service shows it idle: it takes a reply.
+    assert!(wait_for(10, || env.session("G", &h)["place"] == "opencode"));
+    let s = env.session("G", &h);
+    assert_eq!(s["hosted"], true, "{s}");
+    assert_eq!(s["replyable"], true, "{s}");
+
+    // Working in the service, it runs there: no reply.
+    list(true);
+    let s = env.wait_activity("G", &h, &["working"], 10);
+    assert_eq!(s["replyable"], false, "{s}");
+    let out = env.dk(&["reply", &h, "no"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("runs in opencode's service"), "{}", stderr(&out));
+
+    // Idle again, a reply loads it back into docket.
+    list(false);
+    assert!(wait_for(10, || env.session("G", &h)["replyable"] == true));
+    env.dk_ok(&["reply", &h, "carry on"]);
+    let s = env.wait_activity("G", &h, &["unread"], 20);
+    assert_eq!(s["place"], "hosted");
+    assert_eq!(s["last_message"], "echo: carry on");
+}
+
+#[test]
 fn a_failing_api_command_is_shown_and_its_sessions_keep_their_last_known_state() {
     let env = Env::new();
     goal(&env);
