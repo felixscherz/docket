@@ -163,6 +163,11 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
   a prompt running is `working`,
   an open `session/request_permission` or `elicitation/create` is `waiting`,
   the end of a turn is `unread` until I look.
+  NORMATIVE. A hosted session keeps the commands its adapter last announced
+  (ACP `available_commands_update`: name, description, input hint), replacing them on each announcement,
+  and `dk serve` reports them with the session.
+  docket shows them as the adapter sends them, built-in ones such as `compact` included;
+  a prompt `/<name> <input>` reaches the agent unchanged, which is how ACP invokes a command.
 - **Sessions docket does not host** are discovered and followed by `dk serve`:
   - Each is read with its harness's `api` command, in the project root (see Harness commands).
   - Claude Code: `claude agents --json` (session ID, directory, pid, busy or idle), polled every few seconds,
@@ -412,6 +417,22 @@ The CLI stays complete; the web UI uses the same requests.
 - Actions: start a session (`dk run`), reply or answer, cancel a turn, close a session,
   create a goal (`dk new`, with the project's repositories to choose from),
   and finish a goal (`dk done`): the page shows why `dk done` refuses and offers to close anyway.
+- **Starting a session connects first, then asks for the prompt**,
+  so the harness's commands (skills among them) are known while I write it:
+  - Opening the start dialog starts the session without a prompt:
+    the adapter starts, `session/new` runs, `session.started` is emitted,
+    and the session is hosted and `idle`, with no turn and no other event.
+  - The dialog then shows a prompt box. Sending it is a reply to the session;
+    an empty prompt sends what `dk run` sends without one.
+  - Cancelling the dialog before sending closes the session as `dk close` does:
+    its adapter stops and the session is hidden.
+    Closing the browser instead leaves it hosted and idle until I close it.
+  - When the adapter fails to start, the dialog shows the error `dk run` would show, and no session is left.
+- **`/` offers the session's commands** in the start dialog's prompt box
+  and in a hosted session's reply box, but not while the session waits on a question or permission request.
+  Typing `/` at the start of the box lists the commands, filtered as I type,
+  each with its description and input hint; choosing one inserts `/<name> `.
+  With no commands announced, nothing is listed and the text is sent as typed.
 - The page updates by itself when anything it shows changes, without reloading.
 - Opening a session marks it read; showing a goal's list does not.
 
@@ -457,7 +478,7 @@ Node is required on the machine for the Claude Code adapter.
 ### How it is verified
 
 - NORMATIVE. Every normative requirement has an automated check.
-- A fake ACP agent, part of the test suite, that starts sessions, asks for permission,
+- A fake ACP agent, part of the test suite, that starts sessions, announces commands, asks for permission,
   asks questions, runs long turns, fails prompts, and exits on cue.
   It drives `dk reply` (including queueing), `dk cancel`, `dk open`, `dk host`,
   and the failure paths of hosted sessions without spending tokens.
@@ -501,6 +522,16 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-16: harness commands in the web UI's prompts.
+  I want to invoke a skill from a prompt, but nothing showed which skills a project's harness has.
+  Both adapters announce their commands, skills included, with ACP's `available_commands_update`
+  right after `session/new`, before any prompt.
+  So a hosted session keeps that list, and the web UI's start dialog connects before I write the prompt,
+  offering the list on `/`.
+  Rejected: saving the list per project from earlier sessions, which is stale or missing for the first session,
+  and reading each harness's skill folders, which is harness-specific and misses built-in commands.
+  The CLI is unchanged: `dk run` still starts and prompts in one step.
 
 - 2026-12-16: one harness per project.
   docket watched and offered every harness in every project,

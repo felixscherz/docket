@@ -5,6 +5,9 @@
 //! - `sleep N`: work for N seconds, or until cancelled
 //! - `permission`: ask for permission, then report the chosen option
 //! - `question`: ask a question (elicitation form), then report the answer
+//! - `commands`: announce another list of commands (`deploy` only)
+//!
+//! After `session/new` and `session/load` it announces two commands, `review` (with an input hint) and `init`.
 //! - anything else: a tool call, then `echo: <text>`
 
 use serde_json::{json, Value};
@@ -33,6 +36,20 @@ fn update(session: &str, update: Value) {
     send(
         &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": update}}),
     );
+}
+
+fn announce(session: &str, commands: Value) {
+    update(
+        session,
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}),
+    );
+}
+
+fn first_commands() -> Value {
+    json!([
+        {"name": "review", "description": "Review the change", "input": {"hint": "what to review"}},
+        {"name": "init", "description": "Write AGENTS.md", "input": null}
+    ])
 }
 
 fn chunk(session: &str, text: &str) {
@@ -101,6 +118,15 @@ impl Agent {
                 json!({"sessionUpdate": "tool_call_update", "toolCallId": "s1", "status": "completed"}),
             );
             chunk(session, &format!("slept {}", n.trim()));
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
+        if text == "commands" {
+            announce(
+                session,
+                json!([{"name": "deploy", "description": "Deploy it", "input": null}]),
+            );
+            chunk(session, "announced deploy");
             respond(id, json!({"stopReason": "end_turn"}));
             return;
         }
@@ -195,6 +221,7 @@ pub fn run() -> i32 {
                 counter += 1;
                 let sid = format!("fake{}{counter:04}", std::process::id());
                 respond(&id, json!({"sessionId": sid}));
+                announce(&sid, first_commands());
             }
             "session/load" => {
                 chunk(
@@ -202,6 +229,10 @@ pub fn run() -> i32 {
                     "(history replayed)",
                 );
                 respond(&id, json!({}));
+                announce(
+                    m["params"]["sessionId"].as_str().unwrap_or(""),
+                    first_commands(),
+                );
             }
             "session/close" => respond(&id, json!({})),
             "session/prompt" => {

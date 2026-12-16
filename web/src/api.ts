@@ -13,6 +13,9 @@ export type Step =
   | { kind: "text"; text: string }
   | { kind: "tool"; id: string; title: string; status: string };
 
+/** A command the agent offers; a prompt `/<name> <input>` invokes it. */
+export type AgentCommand = { name: string; description: string; hint: string | null };
+
 export type Session = {
   id: string;
   handle: string;
@@ -31,6 +34,8 @@ export type Session = {
   error: string | null;
   closed: boolean;
   progress?: Step[];
+  /** A hosted session's commands, as its adapter last announced them. */
+  commands?: AgentCommand[];
   /** Its harness could not be read just now: this is its last known state. */
   stale?: boolean;
 };

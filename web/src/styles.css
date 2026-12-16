@@ -954,3 +954,60 @@ textarea {
     border-bottom: 1px solid var(--line);
   }
 }
+
+/* The `/` command menu */
+.cmd-wrap {
+  position: relative;
+  max-width: 860px;
+}
+.cmd-menu {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  z-index: 20;
+}
+.cmd-above .cmd-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+}
+.cmd-below .cmd-menu {
+  margin-top: 4px;
+}
+.cmd-menu li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 10px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.cmd-menu li.active {
+  background: var(--accent-soft);
+}
+.cmd-name {
+  font-weight: 600;
+}
+.cmd-hint {
+  color: var(--muted);
+  font-size: 12px;
+  align-self: center;
+}
+.cmd-desc {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notice.pre {
+  white-space: pre-wrap;
+}
