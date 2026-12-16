@@ -13,6 +13,19 @@ export type Step =
   | { kind: "text"; text: string }
   | { kind: "tool"; id: string; title: string; status: string };
 
+/** One message of a session's conversation, read from its harness's store (src/harness/mod.rs). */
+export type Message = {
+  id: string;
+  role: "you" | "agent" | "notice";
+  time: number | null;
+  text: string;
+  /** The agent's tool calls before this text. */
+  tools: { name: string; title: string }[];
+};
+
+/** One page of a conversation, oldest first; `before` reads the older page. */
+export type HistoryPage = { messages: Message[]; before: string | null; error?: string };
+
 /** A command the agent offers; a prompt `/<name> <input>` invokes it. */
 export type AgentCommand = { name: string; description: string; hint: string | null };
 

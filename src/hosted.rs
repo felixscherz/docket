@@ -36,6 +36,10 @@ struct State {
     turn: Vec<Step>,
     /// The commands the adapter last announced.
     commands: Vec<AgentCommand>,
+    /// A prompt is open: its turn's updates are its progress.
+    in_prompt: bool,
+    /// When the agent last sent an update with no prompt open: a turn it started itself.
+    outside_at: Option<std::time::Instant>,
 }
 
 /// A command the agent offers, invoked by a prompt `/<name> <input>` (ACP `available_commands_update`).
@@ -144,6 +148,8 @@ impl Hosted {
                 closing: false,
                 turn: Vec::new(),
                 commands: Vec::new(),
+                in_prompt: false,
+                outside_at: None,
             }),
         });
 
@@ -314,6 +320,40 @@ impl Hosted {
             .unwrap_or_else(|| "idle".into())
     }
 
+    /// Whether a turn the agent started itself has sent nothing for `quiet`; clears it when so.
+    pub fn outside_turn_quiet(&self, quiet: Duration) -> bool {
+        let mut st = self.st.lock().unwrap();
+        match st.outside_at {
+            Some(at) if !st.in_prompt && at.elapsed() >= quiet => {
+                st.outside_at = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A turn the agent started itself ended with `message`: record it and the turn's end,
+    /// so the session is unread, and emit `session.done`. Nothing when the message is not new.
+    pub fn outside_turn_ended(&self, message: String) {
+        {
+            let mut st = self.st.lock().unwrap();
+            if st.in_prompt || st.record.last_message.as_deref() == Some(message.as_str()) {
+                return;
+            }
+            st.record.last_message = Some(message.clone());
+            st.record.turn_ended_at = Some(crate::paths::now_ms());
+            if !matches!(st.record.activity.as_deref(), Some("waiting")) {
+                st.record.activity = Some("idle".into());
+            }
+        }
+        self.save();
+        self.emit(
+            "session.done",
+            "unread",
+            json!({"message": message, "stopReason": "end_turn"}),
+        );
+    }
+
     pub fn mark_seen(&self) {
         self.st.lock().unwrap().record.last_seen = Some(crate::paths::now_ms());
         self.save();
@@ -345,8 +385,24 @@ impl Hosted {
     fn update(&self, u: &Value) {
         {
             let mut st = self.st.lock().unwrap();
+            let kind = u["sessionUpdate"].as_str().unwrap_or("");
+            // A turn the agent started itself: not the last turn's progress.
+            // Its message is read from the store once it goes quiet (see `outside_turn_quiet`).
+            if !st.loading
+                && !st.in_prompt
+                && matches!(
+                    kind,
+                    "agent_message_chunk"
+                        | "tool_call"
+                        | "tool_call_update"
+                        | "agent_thought_chunk"
+                )
+            {
+                st.outside_at = Some(std::time::Instant::now());
+                return;
+            }
             let live = !st.loading;
-            match u["sessionUpdate"].as_str().unwrap_or("") {
+            match kind {
                 "agent_message_chunk" => {
                     if let Some(t) = u["content"]["text"].as_str() {
                         if st.after_tool {
@@ -441,6 +497,8 @@ impl Hosted {
             st.segment.clear();
             st.after_tool = false;
             st.turn.clear();
+            st.in_prompt = true;
+            st.outside_at = None;
             st.record.activity = Some("working".into());
             st.record.error = None;
         }
@@ -454,6 +512,7 @@ impl Hosted {
                     json!({"sessionId": me.id(), "prompt": [{"type": "text", "text": text}]}),
                 )
                 .await;
+            me.st.lock().unwrap().in_prompt = false;
             if !me.alive() {
                 return; // `exited` reports it.
             }

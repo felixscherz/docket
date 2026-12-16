@@ -30,7 +30,8 @@ pub const DEFAULT_PORT: u16 = 7766;
 
 /// The requests the web UI may make; everything else stays CLI-only.
 const ALLOWED: &[&str] = &[
-    "projects", "ls", "show", "seen", "repos", "run", "start", "reply", "cancel", "close", "new", "done",
+    "history", "projects", "ls", "show", "seen", "repos", "run", "start", "reply", "cancel",
+    "close", "new", "done",
 ];
 
 #[derive(Clone)]

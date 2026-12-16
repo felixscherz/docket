@@ -406,7 +406,7 @@ The CLI stays complete; the web UI uses the same requests.
 
 - Goals of every project `dk serve` knows, those needing me first, with their status, PRs, and CI.
 - A goal's sessions, closed ones behind a count.
-- A session's last message, rendered as Markdown.
+- A session's conversation, rendered as Markdown (see below); the CLI keeps showing the last message.
 - Progress of a hosted session while its turn runs:
   the agent's text and tool calls of the running turn, updated as they stream.
 - An open question or permission request, with its options as buttons and, for questions, a text answer.
@@ -441,6 +441,40 @@ The CLI stays complete; the web UI uses the same requests.
   With no commands announced, nothing is listed and the text is sent as typed.
 - The page updates by itself when anything it shows changes, without reloading.
 - Opening a session marks it read; showing a goal's list does not.
+
+#### A session's conversation
+
+The session view shows the whole conversation, read from the harness's own store,
+so it is the same wherever the session runs (hosted, a TUI, Claude Code's background, opencode's service).
+
+- NORMATIVE. It shows, oldest at the top:
+  my prompts;
+  the agent's text, merged between two prompts or notices;
+  the agent's tool calls, collapsed with that text into a count that opens to each call's name and title;
+  and notices: a background task finished (Claude Code's `task-notification` summary, opencode's `synthetic` message)
+  and the conversation was compacted.
+  It leaves out thinking, tool output, system reminders, hook output, and subagents' own conversations.
+- The newest messages come first; older ones load on request.
+- Claude Code: the transcript (`~/.claude/projects/<folder>/<id>.jsonl`) is read along the branch
+  that ends at its newest entry, across compactions.
+  opencode: `GET /api/session/<id>/message`, paged with its cursor, through the project's `api` command.
+- Each harness turns its store into the same messages behind one harness method;
+  nothing else in docket reads a store's format.
+- NORMATIVE. A running hosted turn is not shown twice:
+  while a hosted session works or waits, its conversation ends with that turn's prompt,
+  and the turn's live progress follows it.
+- While a session docket does not host works, an open session view reads its conversation again every few seconds.
+- NORMATIVE. When the store cannot be read (no transcript, the `api` command fails or times out, nothing in it parses),
+  the view shows the last message and progress as before, and one line `conversation unavailable: <reason>`.
+  Lines that do not parse are skipped. A session whose store has nothing yet shows an empty conversation.
+  Reading one session's store never delays any other request.
+- NORMATIVE. **A hosted turn the agent starts itself**, without a prompt
+  (Claude Code does when a background task finishes):
+  its updates do not go into the last turn's progress.
+  Once they stop for a moment, docket reads the session's last message from the store;
+  when it differs from the recorded one, docket records it and the turn's end, so the session is `unread`,
+  and emits `session.done`. `dk show` and `dk ls` see the same.
+  The session does not show `working` during such a turn.
 
 #### A reply to something that changed (NORMATIVE)
 
@@ -497,13 +531,17 @@ Node is required on the machine for the Claude Code adapter.
   and `dk done` resumed after stopping partway.
 - The forge and the harness discovery behind interfaces,
   tested with recorded output of `gh`, `glab`, `claude agents --json`, and opencode's API.
+- Conversations: recorded stores (a Claude Code transcript with a background-task notification, a branch,
+  a compaction, and a subagent; opencode pages with a cursor and a `synthetic` message),
+  and the fake agent writing a transcript, including a turn it starts itself.
 - Event handlers: a handler that hangs is killed, one that fails is logged, neither blocks docket.
 - End-to-end tests against the pinned real adapters, run on demand because they cost tokens.
 
 ### Not in this build
 
 A terminal dashboard (`dk` without arguments), phone or network access to the web UI,
-progress for sessions docket does not host, notifications that open the web UI,
+live progress for sessions docket does not host (their conversation refreshes instead),
+`working` during a hosted turn the agent starts itself, tool output and subagents' conversations in the web UI, notifications that open the web UI,
 headless runs started by webhooks or CI, fetching tickets,
 pi (through `pi-acp`; nothing here may rule it out),
 a launchd service for `dk serve`, remote agents,
@@ -528,6 +566,20 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-16: the whole conversation in the web UI.
+  Showing only the last message hid whether an agent was still working:
+  a turn could end with "I started the tests in the background" and the result come later.
+  For hosted Claude Code sessions it was worse: the turn Claude Code starts when a background task finishes
+  arrived with no prompt open, so docket showed no new message and emitted no event,
+  and its text was merged into the last turn's progress.
+  The web UI now shows the conversation from the harness's store, with notices for finished background tasks,
+  and such a turn now updates the last message and the read state.
+  The CLI is unchanged.
+  Rejected: following background tasks through the Claude Code adapter's JetBrains-only extension and opencode's
+  jobs endpoint (dependencies beyond the scope); agents reporting their state with `dk` (awkward in a TUI);
+  an ACP client library for the browser (acp-components), which makes the browser the ACP client,
+  where `dk serve` must stay the one client, and cannot show sessions docket does not host.
 
 - 2026-12-16: replying to an opencode session docket hosted before `dk serve` restarted.
   After a restart, such a session had no reply box in the web UI.

@@ -643,6 +643,36 @@ textarea {
   border-top: none;
 }
 
+/* Conversation */
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.msg-you {
+  align-self: flex-end;
+  max-width: min(680px, 85%);
+  background: var(--info-soft);
+  border-radius: var(--radius);
+  padding: 8px 14px;
+}
+.session-scroll > .msg-you {
+  width: auto;
+}
+.msg-you-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.msg-notice {
+  text-align: center;
+  padding: 2px 0;
+}
+.tool-name {
+  font-weight: 600;
+  font-size: 12px;
+  flex: none;
+}
+
 /* Timeline */
 .timeline {
   display: flex;

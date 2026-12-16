@@ -152,6 +152,9 @@ Where a decision was revised, the revision says what changed and why.
   No chat interface and no dashboard in the first build;
   diving deep is the harness's concern.
 - **The goal view shows each session's last message** and any open request.
+  Revised 2026-12-16 for the web UI, which I now prefer for working:
+  it shows each session's whole conversation, read from the harness's store; the CLI keeps the last message.
+  An agent's last message alone did not say whether it was still working in the background.
 - **One writer per session.**
   A session runs in one place at a time:
   moving it means it stops in one place before it continues in another,

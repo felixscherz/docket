@@ -1,5 +1,5 @@
 //! The web UI's HTTP side: access rules, progress, stale replies, read marks, live changes,
-//! and creating and finishing goals (docs/specs/docket.md, Web UI).
+//! creating and finishing goals, and sessions' conversations (docs/specs/docket.md, Web UI).
 
 mod common;
 use common::*;
@@ -569,4 +569,248 @@ fn cancelling_the_start_dialog_closes_the_session_for_good() {
     assert_eq!(s["place"], "ended", "{s:#}");
     let text = std::fs::read_to_string(&rec).unwrap();
     assert!(text.contains("closed = "), "{text}");
+}
+
+// ---------- a session's conversation ----------
+
+impl Web {
+    fn history(&self, env: &Env, id: &str, before: Option<&str>, limit: u64) -> Value {
+        let mut req = json!({"cmd": "history", "session": id, "limit": limit});
+        if let Some(b) = before {
+            req["before"] = json!(b);
+        }
+        self.ok(env, req)
+    }
+}
+
+/// (role, text, tool count) of each message.
+fn said(h: &Value) -> Vec<(String, String, usize)> {
+    h["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["role"].as_str().unwrap().to_string(),
+                m["text"].as_str().unwrap().to_string(),
+                m["tools"].as_array().unwrap().len(),
+            )
+        })
+        .collect()
+}
+
+fn msg(role: &str, text: &str, tools: usize) -> (String, String, usize) {
+    (role.into(), text.into(), tools)
+}
+
+#[test]
+fn a_session_shows_its_conversation_from_the_harness_store_in_pages() {
+    let env = Env::new();
+    goal(&env);
+    let w = web(&env);
+    let h = run(&env, "first");
+    env.wait_activity("G", &h, &["unread"], 15);
+    w.ok(
+        &env,
+        json!({"cmd": "reply", "session": h, "text": "second"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while w.session(&env, "G", &h)["last_message"] != "echo: second" {
+        assert!(Instant::now() < deadline, "the reply never ended");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let all = w.history(&env, &h, None, 50);
+    assert_eq!(
+        said(&all),
+        vec![
+            msg("you", "first", 0),
+            msg("agent", "Looking at it.\n\necho: first", 1),
+            msg("you", "second", 0),
+            msg("agent", "Looking at it.\n\necho: second", 1),
+        ]
+    );
+    assert_eq!(
+        all["messages"][1]["tools"][0],
+        json!({"name": "Read", "title": "GOAL.md"})
+    );
+    assert!(all["before"].is_null());
+
+    // Newest first, then older pages on request.
+    let p1 = w.history(&env, &h, None, 3);
+    assert_eq!(
+        said(&p1)[0],
+        msg("agent", "Looking at it.\n\necho: first", 1)
+    );
+    let p2 = w.history(&env, &h, p1["before"].as_str(), 3);
+    assert_eq!(said(&p2), vec![msg("you", "first", 0)]);
+    assert!(p2["before"].is_null());
+}
+
+#[test]
+fn a_running_hosted_turn_is_not_shown_twice() {
+    let env = Env::new();
+    goal(&env);
+    let w = web(&env);
+    let h = run(&env, "first");
+    env.wait_activity("G", &h, &["unread"], 15);
+    w.ok(
+        &env,
+        json!({"cmd": "reply", "session": h, "text": "sleep 3"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while w.session(&env, "G", &h)["progress"]
+        .as_array()
+        .map(|p| p.len())
+        != Some(2)
+    {
+        assert!(Instant::now() < deadline, "no progress");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The store already has the running turn's text; the conversation stops at its prompt.
+    let during = w.history(&env, &h, None, 50);
+    assert_eq!(
+        said(&during).last().unwrap(),
+        &msg("you", "sleep 3", 0),
+        "{during:#}"
+    );
+
+    env.wait_activity("G", &h, &["unread"], 15);
+    let after = w.history(&env, &h, None, 50);
+    assert_eq!(
+        said(&after).last().unwrap(),
+        &msg("agent", "I will sleep on it.\n\nslept 3", 0)
+    );
+}
+
+#[test]
+fn a_hosted_turn_the_agent_starts_itself_updates_the_last_message_and_is_unread() {
+    let env = Env::new();
+    goal(&env);
+    let w = web(&env);
+    let h = run(&env, "later 1");
+    let s = env.wait_activity("G", &h, &["unread"], 15);
+    assert_eq!(s["last_message"], "started in the background");
+    w.ok(&env, json!({"cmd": "seen", "session": h}));
+    assert_eq!(w.session(&env, "G", &h)["activity"], "idle");
+
+    // The turn it starts itself, a second later, ends with a new message: unread again.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let s = loop {
+        let s = w.session(&env, "G", &h);
+        if s["last_message"] == "later: done" {
+            break s;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the turn it started never landed: {s:#}"
+        );
+        std::thread::sleep(Duration::from_millis(150));
+    };
+    assert_eq!(s["activity"], "unread");
+    // Its updates are not the last turn's progress.
+    let progress = s["progress"].to_string();
+    assert!(!progress.contains("later"), "{progress}");
+    // session.done for it, with its message.
+    assert!(
+        wait_for(5, || env
+            .events()
+            .lines()
+            .any(|l| l.contains("session.done") && l.contains("later: done"))),
+        "{}",
+        env.events()
+    );
+    // The conversation shows the background task finishing, then what the agent said.
+    let conv = said(&w.history(&env, &h, None, 50));
+    assert_eq!(
+        conv[2..],
+        [
+            msg(
+                "notice",
+                "Background command \"sleep\" completed (exit code 0)",
+                0
+            ),
+            msg("agent", "later: done", 0),
+        ]
+    );
+}
+
+/// Where the fake agent writes the transcript of session `id`.
+fn transcript(env: &Env, id: &str) -> std::path::PathBuf {
+    let base = env.base().join("claude-projects");
+    for d in std::fs::read_dir(&base).unwrap().flatten() {
+        let p = d.path().join(format!("{id}.jsonl"));
+        if p.exists() {
+            return p;
+        }
+    }
+    panic!("no transcript for {id}");
+}
+
+#[test]
+fn a_store_that_cannot_be_read_says_why() {
+    let env = Env::new();
+    goal(&env);
+    let w = web(&env);
+    let h = run(&env, "first");
+    let s = env.wait_activity("G", &h, &["unread"], 15);
+    let id = s["id"].as_str().unwrap().to_string();
+    let path = transcript(&env, &id);
+
+    // Nothing in it parses.
+    let kept = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "not json\nnor this\n").unwrap();
+    let h1 = w.history(&env, &id, None, 50);
+    assert_eq!(h1["messages"], json!([]));
+    assert!(h1["error"].as_str().unwrap().contains("parses"), "{h1:#}");
+
+    // A line that does not parse among good ones is skipped.
+    std::fs::write(&path, format!("garbage\n{kept}")).unwrap();
+    let h2 = w.history(&env, &id, None, 50);
+    assert!(h2["error"].is_null(), "{h2:#}");
+    assert_eq!(said(&h2)[0], msg("you", "first", 0));
+
+    // No transcript, though the session said something.
+    std::fs::remove_file(&path).unwrap();
+    let h3 = w.history(&env, &id, None, 50);
+    assert!(
+        h3["error"]
+            .as_str()
+            .unwrap()
+            .contains("no conversation stored"),
+        "{h3:#}"
+    );
+    // The rest of the session still shows.
+    assert_eq!(w.session(&env, "G", &id)["last_message"], "echo: first");
+}
+
+#[test]
+fn a_session_docket_does_not_host_shows_its_conversation_too() {
+    let env = Env::new();
+    goal(&env);
+    let w = web(&env);
+    let dir = env.root.join("goals/G");
+    let folder = env.base().join("claude-projects").join(
+        dir.to_string_lossy()
+            .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-"),
+    );
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("tui-1.jsonl"),
+        format!(
+            "{}\n{}\n{}\n",
+            json!({"type": "permission-mode", "cwd": dir}),
+            json!({"type": "user", "uuid": "1", "parentUuid": null, "origin": {"kind": "human"}, "message": {"role": "user", "content": "from the TUI"}}),
+            json!({"type": "assistant", "uuid": "2", "parentUuid": "1", "message": {"role": "assistant", "content": [{"type": "text", "text": "answered in the TUI"}]}}),
+        ),
+    )
+    .unwrap();
+    let h = w.history(&env, "tui-1", None, 50);
+    assert_eq!(
+        said(&h),
+        vec![
+            msg("you", "from the TUI", 0),
+            msg("agent", "answered in the TUI", 0)
+        ]
+    );
 }

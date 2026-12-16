@@ -1,13 +1,18 @@
 //! Claude Code: `claude agents --json` for running sessions, transcripts under
 //! `~/.claude/projects/` for ended ones, and a hook for "waiting on me".
 
-use super::{command, Ended, Harness, HookReport, Kind, Observed};
+use super::{
+    command, tool_title, Builder, Ended, Harness, History, HookReport, Kind, Message, Observed,
+    Role,
+};
 use crate::config::Commands;
 use crate::observe::{pid_alive, run_api, Source};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 pub struct ClaudeCode {
     pub(super) commands: Commands,
@@ -83,6 +88,20 @@ impl Harness for ClaudeCode {
         true
     }
 
+    fn history(
+        &self,
+        id: &str,
+        goal_dir: &Path,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<History, String> {
+        let Some((_, path)) = transcripts(goal_dir).into_iter().find(|(i, _)| i == id) else {
+            return Ok(History::default());
+        };
+        let all = conversation_cached(&path)?;
+        Ok(page(&all, before, limit))
+    }
+
     fn hook_report(&self, req: &Value) -> Option<HookReport> {
         match req["event"].as_str().unwrap_or("") {
             "Notification" => {
@@ -139,7 +158,7 @@ impl Harness for ClaudeCode {
 }
 
 /// Claude Code names a project's transcript folder after its path, with every other character as `-`.
-fn folder_name(path: &Path) -> String {
+pub(crate) fn folder_name(path: &Path) -> String {
     path.to_string_lossy()
         .chars()
         .map(|c| {
@@ -234,6 +253,188 @@ fn last_message(path: &Path) -> Option<String> {
     None
 }
 
+/// A page of `all` by index: the cursor is the index of the first message of the page after it.
+pub(crate) fn page(all: &[Message], before: Option<&str>, limit: usize) -> History {
+    let end = before
+        .and_then(|b| b.parse::<usize>().ok())
+        .unwrap_or(all.len())
+        .min(all.len());
+    let start = end.saturating_sub(limit.max(1));
+    History {
+        messages: all[start..end].to_vec(),
+        before: (start > 0).then(|| start.to_string()),
+    }
+}
+
+type Cache = HashMap<PathBuf, (u64, std::time::SystemTime, std::sync::Arc<Vec<Message>>)>;
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+/// The conversation of a transcript, read again only when the file changed.
+fn conversation_cached(path: &Path) -> Result<std::sync::Arc<Vec<Message>>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let key = (meta.len(), meta.modified().map_err(|e| e.to_string())?);
+    if let Some((len, at, msgs)) = CACHE
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .get(path)
+    {
+        if (*len, *at) == key {
+            return Ok(msgs.clone());
+        }
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let msgs = std::sync::Arc::new(conversation(&text)?);
+    let mut cache = CACHE.lock().unwrap();
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if cache.len() > 32 {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (key.0, key.1, msgs.clone()));
+    Ok(msgs)
+}
+
+fn time_of(e: &Value) -> Option<i64> {
+    let t = e["timestamp"].as_str()?;
+    chrono::DateTime::parse_from_rfc3339(t)
+        .ok()
+        .map(|d| d.timestamp_millis())
+}
+
+/// The text between `<tag>` and `</tag>`.
+fn tag<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let start = text.find(&format!("<{tag}>"))? + tag.len() + 2;
+    let end = text[start..].find(&format!("</{tag}>"))? + start;
+    Some(text[start..end].trim())
+}
+
+/// The messages of a Claude Code transcript, along the branch that ends at its newest entry.
+/// Lines that do not parse are skipped; a transcript with lines but none that parse is an error.
+pub(crate) fn conversation(text: &str) -> Result<Vec<Message>, String> {
+    let mut entries: Vec<Value> = Vec::new();
+    let mut lines = 0;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        lines += 1;
+        if let Ok(v) = serde_json::from_str::<Value>(line) {
+            entries.push(v);
+        }
+    }
+    if lines > 0 && entries.is_empty() {
+        return Err("no line of the transcript parses".into());
+    }
+    let chain = branch(&entries);
+    let mut b = Builder::default();
+    for e in chain {
+        let id = e["uuid"].as_str().unwrap_or("");
+        let time = time_of(e);
+        let t = e["type"].as_str().unwrap_or("");
+        if e["isSidechain"].as_bool() == Some(true) {
+            continue;
+        }
+        if e["isCompactSummary"].as_bool() == Some(true)
+            || (t == "system" && e["subtype"].as_str() == Some("compact_boundary"))
+        {
+            if b.last_text() != Some(COMPACTED) {
+                b.push(id, time, Role::Notice, COMPACTED);
+            }
+            continue;
+        }
+        match t {
+            "user" => {
+                if e["isMeta"].as_bool() == Some(true) {
+                    continue;
+                }
+                let content = &e["message"]["content"];
+                let text = match content {
+                    Value::String(s) => s.clone(),
+                    Value::Array(a) => {
+                        if a.iter().any(|c| c["type"] == "tool_result") {
+                            continue;
+                        }
+                        a.iter()
+                            .filter(|c| c["type"] == "text")
+                            .filter_map(|c| c["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                    _ => continue,
+                };
+                match e["origin"]["kind"].as_str() {
+                    Some("task-notification") => {
+                        let summary = tag(&text, "summary").unwrap_or("A background task finished");
+                        b.push(id, time, Role::Notice, summary);
+                    }
+                    Some("peer" | "coordinator" | "observer" | "observer-activity") => {}
+                    _ => {
+                        if let Some(cmd) = tag(&text, "command-name") {
+                            let args = tag(&text, "command-args").unwrap_or("");
+                            b.push(id, time, Role::You, &format!("{cmd} {args}"));
+                        } else if text.trim_start().starts_with("<local-command")
+                            || text.trim_start().starts_with("<system-reminder>")
+                        {
+                        } else {
+                            b.push(id, time, Role::You, &text);
+                        }
+                    }
+                }
+            }
+            "assistant" => {
+                for c in e["message"]["content"].as_array().into_iter().flatten() {
+                    match c["type"].as_str() {
+                        Some("text") => b.text(id, time, c["text"].as_str().unwrap_or("")),
+                        Some("tool_use") => b.tool(
+                            id,
+                            time,
+                            c["name"].as_str().unwrap_or("tool"),
+                            tool_title(&c["input"]),
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(b.done())
+}
+
+const COMPACTED: &str = "Conversation compacted";
+
+/// The entries along the branch that ends at the newest conversation entry, oldest first.
+/// A compaction starts a new root that names the old branch as its logical parent;
+/// the walk goes on through it. Without parent links it is the file's order.
+fn branch(entries: &[Value]) -> Vec<&Value> {
+    let by_id: HashMap<&str, &Value> = entries
+        .iter()
+        .filter_map(|e| Some((e["uuid"].as_str()?, e)))
+        .collect();
+    let Some(last) = entries.iter().rev().find(|e| {
+        matches!(e["type"].as_str(), Some("user" | "assistant"))
+            && e["isSidechain"].as_bool() != Some(true)
+            && e["uuid"].is_string()
+    }) else {
+        return Vec::new();
+    };
+    let mut out = vec![last];
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut cur = last;
+    loop {
+        let parent = cur["parentUuid"]
+            .as_str()
+            .or_else(|| cur["logicalParentUuid"].as_str());
+        let Some(next) = parent.and_then(|p| by_id.get(p)) else {
+            break;
+        };
+        if !seen.insert(next["uuid"].as_str().unwrap_or("")) {
+            break;
+        }
+        out.push(next);
+        cur = next;
+    }
+    out.reverse();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +449,79 @@ mod tests {
             },
             commands,
         }
+    }
+
+    /// Shaped like Claude Code 2.1.348's transcripts: a prompt, a background command whose
+    /// notification starts a turn of its own, a rewound branch, a compaction, a subagent's sidechain,
+    /// a slash command, meta entries, and a line that does not parse.
+    const TRANSCRIPT: &str = r#"{"type":"permission-mode","cwd":"/p/goals/g"}
+{"type":"user","uuid":"a1","parentUuid":null,"timestamp":"2026-12-16T13:00:00Z","origin":{"kind":"human"},"message":{"role":"user","content":"Run the tests in the background"}}
+{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"}]}}
+{"type":"assistant","uuid":"a3","parentUuid":"a2","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cargo test","description":"Run the tests","run_in_background":true}}]}}
+{"type":"user","uuid":"a4","parentUuid":"a3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"Command running in background"}]}}
+{"type":"assistant","uuid":"a5","parentUuid":"a4","message":{"role":"assistant","content":[{"type":"text","text":"Started the tests."}]}}
+{"type":"system","uuid":"a6","parentUuid":"a5","subtype":"stop_hook_summary"}
+{"type":"user","uuid":"a7","parentUuid":"a6","isMeta":true,"message":{"role":"user","content":"<system-reminder>x</system-reminder>"}}
+{"type":"user","uuid":"a8","parentUuid":"a7","origin":{"kind":"task-notification"},"message":{"role":"user","content":"<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Run the tests\" completed (exit code 0)</summary>\n</task-notification>"}}
+{"type":"assistant","uuid":"a9","parentUuid":"a8","message":{"role":"assistant","content":[{"type":"text","text":"All tests pass."}]}}
+{"type":"user","uuid":"s1","parentUuid":"a9","isSidechain":true,"message":{"role":"user","content":"subagent prompt"}}
+not json
+{"type":"user","uuid":"b1","parentUuid":"a9","origin":{"kind":"human"},"message":{"role":"user","content":"Old branch, rewound"}}
+{"type":"system","uuid":"c0","parentUuid":null,"logicalParentUuid":"a9","subtype":"compact_boundary"}
+{"type":"user","uuid":"c1","parentUuid":"c0","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued..."}}
+{"type":"user","uuid":"c2","parentUuid":"c1","message":{"role":"user","content":"<command-name>/review</command-name>\n<command-args>the diff</command-args>"}}
+{"type":"user","uuid":"c3","parentUuid":"c2","message":{"role":"user","content":"<local-command-stdout>ok</local-command-stdout>"}}
+{"type":"assistant","uuid":"c4","parentUuid":"c3","message":{"role":"assistant","content":[{"type":"text","text":"Looks good."},{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"src/lib.rs"}}]}}
+{"type":"assistant","uuid":"c5","parentUuid":"c4","message":{"role":"assistant","content":[{"type":"text","text":"One nit."}]}}
+"#;
+
+    fn summary(msgs: &[Message]) -> Vec<(Role, String, usize)> {
+        msgs.iter()
+            .map(|m| (m.role, m.text.clone(), m.tools.len()))
+            .collect()
+    }
+
+    #[test]
+    fn a_transcript_reads_as_the_conversation_on_its_newest_branch() {
+        let msgs = conversation(TRANSCRIPT).unwrap();
+        assert_eq!(
+            summary(&msgs),
+            vec![
+                (Role::You, "Run the tests in the background".into(), 0),
+                (Role::Agent, "Started the tests.".into(), 1),
+                (
+                    Role::Notice,
+                    "Background command \"Run the tests\" completed (exit code 0)".into(),
+                    0
+                ),
+                (Role::Agent, "All tests pass.".into(), 0),
+                (Role::Notice, "Conversation compacted".into(), 0),
+                (Role::You, "/review the diff".into(), 0),
+                (Role::Agent, "Looks good.\n\nOne nit.".into(), 1),
+            ]
+        );
+        assert_eq!(msgs[1].tools[0].title, "Run the tests");
+        assert_eq!(msgs[6].tools[0].title, "src/lib.rs");
+        assert_eq!(msgs[0].id, "a1");
+        assert!(msgs[0].time.is_some());
+    }
+
+    #[test]
+    fn a_transcript_that_does_not_parse_is_an_error_and_an_empty_one_is_empty() {
+        assert!(conversation("garbage\nmore garbage\n").is_err());
+        assert_eq!(conversation("").unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn pages_go_back_from_the_newest() {
+        let msgs = conversation(TRANSCRIPT).unwrap();
+        let p1 = page(&msgs, None, 3);
+        assert_eq!(p1.messages, msgs[4..].to_vec());
+        let p2 = page(&msgs, p1.before.as_deref(), 3);
+        assert_eq!(p2.messages, msgs[1..4].to_vec());
+        let p3 = page(&msgs, p2.before.as_deref(), 3);
+        assert_eq!(p3.messages, msgs[..1].to_vec());
+        assert_eq!(p3.before, None);
     }
 
     #[test]
