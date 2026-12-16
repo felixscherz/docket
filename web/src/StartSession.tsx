@@ -21,8 +21,8 @@ export function StartSession({
 
   useEffect(() => {
     call<{ harness: string }>("repos", { project: project.root })
-      .then((r) => setHarness((h) => h || r.harness))
-      .catch(() => setHarness((h) => h || "claude"));
+      .then((r) => setHarness(r.harness))
+      .catch((e) => setError((e as Error).message));
   }, [project.root]);
 
   async function start() {
@@ -32,7 +32,6 @@ export function StartSession({
       const r = await call<{ id: string }>("run", {
         project: project.root,
         slug: goal.slug,
-        harness,
         prompt,
       });
       onStarted(r.id);
@@ -45,14 +44,9 @@ export function StartSession({
   return (
     <Dialog title={`Start a session on ${goal.slug}`} onClose={onClose}>
       <div className="form">
-        <label>Harness</label>
-        <div className="segmented">
-          {["claude", "opencode"].map((h) => (
-            <button key={h} className={harness === h ? "on" : ""} onClick={() => setHarness(h)} disabled={busy}>
-              {harnessLabel[h]}
-            </button>
-          ))}
-        </div>
+        <p className="muted small">
+          In {harness ? harnessLabel[harness] ?? harness : "…"}, this project's harness.
+        </p>
         <label htmlFor="prompt">Prompt</label>
         <textarea
           id="prompt"

@@ -37,7 +37,7 @@ In a project (a folder with your repositories in `repositories/`):
 ```sh
 dk init                                   # writes docket.toml, ignores goals/ if the project is a git repository
 dk new RCT-7042 "Retry uploads on 503" --repo rct-api
-dk run RCT-7042                           # a hosted Claude Code session; --opencode for opencode, --tui for a TUI here
+dk run RCT-7042                           # a hosted session in the project's harness; --tui for a TUI here
 dk ls                                     # goals, those needing you first
 dk show RCT-7042                          # sessions, last messages, open questions, PRs and CI
 dk reply <session> 2                      # answer a question or permission request by number, or with text
@@ -47,6 +47,37 @@ dk open <session>                         # take the session over in this pane (
 dk close <session>                        # finished with it: stop hosting it, hide it from dk show (--all lists it)
 dk done RCT-7042                          # refuses while work could be lost; --force to close anyway
 ```
+
+## What docket assumes about your project
+
+docket makes a few assumptions it does not check up front. When one does not hold,
+you usually find out from the command that needs it.
+
+- **The project is the folder with `docket.toml`.** `dk` looks for it in the current folder and above it.
+- **Repositories are checkouts in `repositories/`.** Change the folder with `repositories` in `docket.toml`.
+  Each repository is a folder there that contains a git checkout, and its remote is `origin`.
+- **docket does not discover repositories.** You name them with `--repo <folder name>` in each `dk new`.
+  docket only notices a wrong name when `dk new` runs.
+- **`dk new` needs the forge.** It fetches `origin` and asks for its default branch.
+  If that fails, it stops instead of starting from a stale branch.
+  Set `[repos.<name>] base = "develop"` to use a different base branch.
+  The goal's branch takes the goal's slug as its name, and a branch with that name must not exist yet.
+- **PRs and CI come from `gh` or `glab`.** docket uses `glab` when the remote URL contains "gitlab",
+  and `gh` otherwise.
+- **A session belongs to the goal whose folder it runs in**, however it was started.
+  Sessions outside goal folders are not shown.
+- **Sessions start in the goal folder, not in a repository.** A repository's own `AGENTS.md`
+  or `CLAUDE.md` is not loaded, but the project root's is.
+- **Claude Code must trust the project root.** Open `claude` there once.
+  In a folder it does not trust, Claude Code skips the project's `CLAUDE.md` without saying so.
+- **`GOAL.md` is read when a session starts.** Edit it in your editor (`dk edit <slug>`).
+  Sessions that are already running do not see the change, so tell them with `dk reply`.
+  The title in `dk ls` is the first line of the text you gave `dk new`, and editing `GOAL.md` does not change it.
+- **A project commits to one harness**: `harness` in `docket.toml`, `claude` (Claude Code) unless you set `opencode`.
+  docket starts, reads, and lists only that harness's sessions in the project.
+  A session you start in another harness in a goal folder is invisible to docket,
+  and `dk done` neither waits for it nor stops it.
+  Changing a project's harness later hides the old harness's sessions; moving them over is not supported.
 
 `dk serve` starts by itself on first use and logs to `~/.local/state/docket/serve.log`.
 Events (`session.waiting`, `ci.failed`, …) are logged to `events.log` next to it
@@ -61,10 +92,10 @@ run = "jq -r .data.message | say"
 
 Set `notify = false` in `~/.config/docket/config.toml` to turn the built-in notification off.
 
-docket runs each harness in three ways: its ACP adapter for hosted sessions (`adapter`),
+docket runs the project's harness in three ways: its ACP adapter for hosted sessions (`adapter`),
 its API to read sessions it does not host (`api`, run in the project root), and its TUI (`tui`).
 To run a harness through a wrapper, set `[harnesses.<name>]` in `~/.config/docket/config.toml`,
-or in `docket.toml` for one project (the project's entry wins). `command` sets all three;
+or in `docket.toml` for one project (the project's entry wins; a project uses only its own harness's entry). `command` sets all three;
 `adapter`, `api`, and `tui` override one. Commands are not run through a shell, so give absolute paths:
 
 ```toml

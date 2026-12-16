@@ -1,11 +1,11 @@
 //! `dk serve`: hosts sessions over ACP, keeps every session's state current, polls the forge,
 //! and emits events. One per user, on a Unix socket; the CLI talks to it in JSON lines.
 
-use crate::config::GlobalConfig;
 use crate::events::{emit, Event, SessionRef};
 use crate::forge::{self, Pr};
+use crate::harness::{self, Harness, HookReport, Kind, Observed};
 use crate::hosted::{Hosted, Start};
-use crate::observe::{self, ClaudeAgent, OcSession, Pane, Source};
+use crate::observe::{self, Pane, Source};
 use crate::project::{Goal, GoalState, Project, SessionRecord};
 use crate::view::{GoalView, RepoView, SessionView};
 use anyhow::{anyhow, bail, Context, Result};
@@ -24,8 +24,7 @@ const FORGE_POLL: Duration = Duration::from_secs(60);
 /// What the harnesses report, gathered once per poll or request.
 #[derive(Default, Clone)]
 struct Ext {
-    claude: Vec<ClaudeAgent>,
-    oc: Vec<OcSession>,
+    observed: Vec<Observed>,
     panes: Vec<Pane>,
     parents: HashMap<i64, i64>,
     sources: Vec<SourceState>,
@@ -57,30 +56,24 @@ fn harness_errors(root: &Path, ext: &Ext) -> Vec<String> {
         .collect()
 }
 
-/// The api command of every harness in every registered project, each once,
-/// and whether it was configured (a default command that does not exist is a harness not installed).
-fn sources() -> Vec<(String, Source, bool)> {
-    let global = GlobalConfig::load().unwrap_or_default();
-    let mut out: Vec<(String, Source, bool)> = Vec::new();
+/// The harness of every registered project, each source once, and whether its api command was
+/// configured (a default command that does not exist is a harness not installed).
+/// Projects whose harness docket does not know are left out.
+fn sources() -> Vec<(Arc<dyn Harness>, bool)> {
+    let mut out: Vec<(Arc<dyn Harness>, bool)> = Vec::new();
     for root in projects() {
-        let Ok(cfg) = crate::config::ProjectConfig::load(&root) else {
+        let Ok(project) = Project::open(&root) else {
             continue;
         };
-        for harness in ["claude", "opencode"] {
-            if let Ok(c) = global.commands(harness, Some(&cfg)) {
-                let configured = c.api != GlobalConfig::default_commands(harness).api;
-                let s = (
-                    harness.to_string(),
-                    Source {
-                        api: c.api,
-                        root: root.clone(),
-                    },
-                    configured,
-                );
-                if !out.contains(&s) {
-                    out.push(s);
-                }
-            }
+        let Ok(h) = harness::for_project(&project) else {
+            continue;
+        };
+        if !out
+            .iter()
+            .any(|(o, _)| o.name() == h.name() && o.source() == h.source())
+        {
+            let configured = harness::configured(&*h);
+            out.push((h, configured));
         }
     }
     out
@@ -94,8 +87,7 @@ fn gather(prev: Option<Ext>) -> Ext {
         parents: observe::parents(),
         ..Default::default()
     };
-    let mut claude_ids = HashSet::new();
-    let mut oc_ids = HashSet::new();
+    let mut ids = HashSet::new();
     // Not installed and not asked for: no sessions, and nothing to report.
     let quiet = |configured: bool, e: String| -> Option<String> {
         match e.strip_prefix(observe::NOT_FOUND) {
@@ -104,52 +96,34 @@ fn gather(prev: Option<Ext>) -> Ext {
             None => Some(e),
         }
     };
-    for (harness, source, configured) in sources() {
+    for (h, configured) in sources() {
+        let name = h.name();
+        let source = h.source().clone();
         let before = prev
             .sources
             .iter()
-            .find(|s| s.harness == harness && s.source == source);
+            .find(|s| s.harness == name && s.source == source);
         let now = Some(std::time::Instant::now());
-        let error = if harness == "claude" {
-            let read = observe::claude_agents(&source).map_err(|e| {
-                let kept = prev.claude.iter().filter(|a| a.source == source);
-                let kept = kept.filter(|a| a.pid == 0 || observe::pid_alive(a.pid));
-                (
-                    e,
-                    kept.cloned()
-                        .map(|a| ClaudeAgent { stale: true, ..a })
-                        .collect(),
-                )
-            });
-            let (error, list) = match read {
-                Ok(list) => (None, list),
-                Err((e, kept)) => (quiet(configured, e), kept),
-            };
-            ext.claude.extend(
-                list.into_iter()
-                    .filter(|a| claude_ids.insert(a.session_id.clone())),
-            );
-            error
-        } else {
-            let read = observe::opencode_sessions(&source).map_err(|e| {
-                let kept = prev.oc.iter().filter(|s| s.source == source);
-                (
-                    e,
-                    kept.cloned()
-                        .map(|s| OcSession { stale: true, ..s })
-                        .collect(),
-                )
-            });
-            let (error, list) = match read {
-                Ok(list) => (None, list),
-                Err((e, kept)) => (quiet(configured, e), kept),
-            };
-            ext.oc
-                .extend(list.into_iter().filter(|s| oc_ids.insert(s.id.clone())));
-            error
+        let (error, list) = match h.read() {
+            Ok(list) => (None, list),
+            Err(e) => {
+                let kept = prev
+                    .observed
+                    .iter()
+                    .filter(|o| o.harness == name && o.source == source)
+                    .filter(|o| o.pid.is_none_or(observe::pid_alive))
+                    .cloned()
+                    .map(|o| Observed { stale: true, ..o })
+                    .collect();
+                (quiet(configured, e), kept)
+            }
         };
+        ext.observed.extend(
+            list.into_iter()
+                .filter(|o| ids.insert((o.harness, o.id.clone()))),
+        );
         ext.sources.push(SourceState {
-            harness,
+            harness: name.to_string(),
             source,
             ok_at: if error.is_none() {
                 now
@@ -186,7 +160,7 @@ pub struct Server {
     hosted: Mutex<HashMap<String, Arc<Hosted>>>,
     /// Last activity seen per session, to detect changes for events.
     seen: Mutex<HashMap<String, String>>,
-    /// Whether each Claude Code session was busy when last read, to detect turns ending.
+    /// Whether each session docket does not host was busy when last read, to detect turns ending.
     busy: Mutex<HashMap<String, bool>>,
     hooks: Mutex<HashMap<String, Hook>>,
     forge: Mutex<HashMap<(PathBuf, String), ForgeEntry>>,
@@ -240,6 +214,11 @@ impl Server {
         ext: &Ext,
         detail: bool,
     ) -> Vec<SessionView> {
+        // A project whose harness docket does not know shows nothing; its requests fail.
+        let Ok(h) = harness::for_project(project) else {
+            return Vec::new();
+        };
+        let name = h.name();
         let dir = &goal.dir;
         let mut ids: BTreeMap<String, String> = BTreeMap::new(); // id -> harness
         let records: HashMap<String, SessionRecord> = goal
@@ -247,28 +226,29 @@ impl Server {
             .into_iter()
             .map(|r| (r.id.clone(), r))
             .collect();
-        for r in records.values() {
+        // Sessions of other harnesses are foreign and ignored,
+        // except one docket hosts, which stays listed until it is closed.
+        for r in records.values().filter(|r| r.harness == name) {
             ids.insert(r.id.clone(), r.harness.clone());
         }
-        for (id, h) in self.hosted.lock().unwrap().iter() {
-            if &h.goal_dir == dir {
-                ids.insert(id.clone(), h.harness.clone());
+        for (id, hs) in self.hosted.lock().unwrap().iter() {
+            if &hs.goal_dir == dir && (hs.harness == name || hs.alive()) {
+                ids.insert(id.clone(), hs.harness.clone());
             }
         }
-        for a in &ext.claude {
-            if a.cwd.starts_with(dir) {
-                ids.insert(a.session_id.clone(), "claude".into());
-            }
+        let observed: HashMap<&str, &Observed> = ext
+            .observed
+            .iter()
+            .filter(|o| o.harness == name && o.cwd.starts_with(dir))
+            .map(|o| (o.id.as_str(), o))
+            .collect();
+        for id in observed.keys() {
+            ids.insert(id.to_string(), name.into());
         }
-        let transcripts: HashMap<String, PathBuf> =
-            observe::claude_transcripts(dir).into_iter().collect();
-        for id in transcripts.keys() {
-            ids.entry(id.clone()).or_insert_with(|| "claude".into());
-        }
-        for s in &ext.oc {
-            if s.dir.starts_with(dir) {
-                ids.insert(s.id.clone(), "opencode".into());
-            }
+        let ended: HashMap<String, Option<PathBuf>> =
+            h.ended_in(dir).into_iter().map(|e| (e.id, e.cwd)).collect();
+        for id in ended.keys() {
+            ids.entry(id.clone()).or_insert_with(|| name.into());
         }
 
         let mut out = Vec::new();
@@ -303,11 +283,11 @@ impl Server {
                 progress: Vec::new(),
                 stale: false,
             };
-            if let Some(h) = hosted.filter(|h| h.alive()) {
-                let r = h.record();
+            if let Some(hs) = hosted.filter(|hs| hs.alive()) {
+                let r = hs.record();
                 v.place = "hosted".into();
                 v.hosted = true;
-                v.cwd = Some(h.goal_dir.to_string_lossy().into());
+                v.cwd = Some(hs.goal_dir.to_string_lossy().into());
                 v.activity = match r.activity.as_deref().unwrap_or("idle") {
                     "idle" if r.unread() => "unread".into(),
                     a => a.into(),
@@ -316,97 +296,62 @@ impl Server {
                 v.queued = r.queued.clone();
                 v.error = r.error.clone();
                 v.last_message = r.last_message.clone();
-                v.progress = h.progress();
-            } else if harness == "claude" {
-                v.cwd = transcripts
-                    .get(&id)
-                    .and_then(|p| observe::transcript_cwd(p))
-                    .map(|c| c.to_string_lossy().into());
-                if let Some(a) = ext.claude.iter().find(|a| a.session_id == id) {
-                    v.stale = a.stale;
-                    v.pid = Some(a.pid);
-                    v.cwd = Some(a.cwd.to_string_lossy().into());
-                    let pane = observe::pane_of(a.pid, &ext.panes, &ext.parents);
-                    v.place = if a.kind != "interactive" {
-                        "background".into()
-                    } else if pane.is_some() {
-                        "pane".into()
-                    } else {
-                        "terminal".into()
+                v.progress = hs.progress();
+            } else if harness != name {
+                // A foreign hosted session that ended: no longer listed.
+                continue;
+            } else {
+                if let Some(o) = observed.get(id.as_str()) {
+                    v.stale = o.stale;
+                    v.pid = o.pid;
+                    v.cwd = Some(o.cwd.to_string_lossy().into());
+                    v.place = match o.kind {
+                        Kind::Tui => {
+                            let pane = o
+                                .pid
+                                .and_then(|p| observe::pane_of(p, &ext.panes, &ext.parents));
+                            let place = if pane.is_some() { "pane" } else { "terminal" };
+                            v.pane = pane.map(|p| p.target);
+                            place.into()
+                        }
+                        Kind::Background => "background".into(),
+                        Kind::Service => name.into(),
                     };
-                    v.pane = pane.map(|p| p.target);
-                    let waiting = self
+                    let hooked = self
                         .hooks
                         .lock()
                         .unwrap()
                         .get(&id)
-                        .and_then(|h| h.waiting.clone());
+                        .and_then(|hk| hk.waiting.clone());
+                    let waiting =
+                        hooked.or_else(|| if detail || o.busy { h.waiting(o) } else { None });
+                    let seen = rec.last_seen.unwrap_or(0).max(o.viewed_at.unwrap_or(0));
+                    let turn_ended = o.turn_ended_at.or(rec.turn_ended_at);
                     v.activity = if let Some(w) = waiting {
                         v.waiting_message = Some(w);
                         "waiting".into()
-                    } else if a.busy {
+                    } else if o.busy {
                         "working".into()
-                    } else if rec.unread() {
+                    } else if turn_ended.is_some_and(|t| t > seen) {
                         "unread".into()
                     } else {
                         "idle".into()
                     };
-                } else {
-                    v.activity = ended_activity(&rec);
-                    v.error = rec.error.clone();
-                }
-                if detail || v.activity == "unread" {
-                    v.last_message = transcripts
+                } else if h.lists_all() || rec.hosted {
+                    v.cwd = ended
                         .get(&id)
-                        .and_then(|p| observe::claude_last_message(p))
-                        .or(rec.last_message.clone());
-                }
-            } else if harness == "opencode" {
-                if let Some(s) = ext.oc.iter().find(|s| s.id == id) {
-                    v.stale = s.stale;
-                    v.place = "opencode".into();
-                    v.cwd = Some(s.dir.to_string_lossy().into());
-                    let seen = rec.last_seen.unwrap_or(0).max(s.viewed_at.unwrap_or(0));
-                    let waiting = if detail || s.busy {
-                        observe::opencode_waiting(s)
-                    } else {
-                        None
-                    };
-                    v.activity = if let Some(w) = waiting {
-                        v.waiting_message = Some(w);
-                        "waiting".into()
-                    } else if s.busy {
-                        "working".into()
-                    } else if s.idle_at.map(|t| t > seen).unwrap_or(false) {
-                        "unread".into()
-                    } else {
-                        "idle".into()
-                    };
-                } else if rec.hosted {
+                        .cloned()
+                        .flatten()
+                        .map(|c| c.to_string_lossy().into());
                     v.activity = ended_activity(&rec);
                     v.error = rec.error.clone();
                 } else {
                     v.place = "unknown".into();
                     v.activity = "unknown".into();
                 }
-                if detail {
-                    let source = match ext.oc.iter().find(|s| s.id == id) {
-                        Some(s) => Some(s.source.clone()),
-                        None => GlobalConfig::load()
-                            .unwrap_or_default()
-                            .commands("opencode", Some(&project.config))
-                            .ok()
-                            .map(|c| Source {
-                                api: c.api,
-                                root: project.root.clone(),
-                            }),
-                    };
-                    v.last_message = source
-                        .and_then(|s| observe::opencode_last_message(&s, &id))
-                        .or(rec.last_message.clone());
+                if detail || (v.activity == "unread" && h.last_message_is_cheap()) {
+                    v.last_message = h.last_message(&id, dir).or(rec.last_message.clone());
                 }
-            } else {
-                v.activity = ended_activity(&rec);
             }
             if v.last_message.is_none() && detail {
                 v.last_message = rec.last_message.clone();
@@ -419,21 +364,23 @@ impl Server {
                     v.closed = true;
                 }
             }
-            let _ = project;
             out.push(v);
         }
         out
     }
 
+    /// Every session ID handles must tell apart in the project, foreign records included,
+    /// so a handle does not change when the harness does.
     fn all_ids(&self, project: &Project, ext: &Ext) -> Vec<String> {
+        let name = harness::for_project(project).map(|h| h.name()).ok();
         let mut all = Vec::new();
         for g in project.goals() {
             for r in g.records() {
                 all.push(r.id);
             }
-            for a in &ext.claude {
-                if a.cwd.starts_with(&g.dir) {
-                    all.push(a.session_id.clone());
+            for o in &ext.observed {
+                if Some(o.harness) == name && o.cwd.starts_with(&g.dir) {
+                    all.push(o.id.clone());
                 }
             }
         }
@@ -669,26 +616,22 @@ impl Server {
         }
     }
 
-    /// A Claude Code session that went from busy to idle ended a turn: record when.
+    /// A session docket does not host that went from busy to idle ended a turn:
+    /// record when, unless its harness keeps that itself.
     fn note_turns(&self, ext: &Ext) {
-        for a in &ext.claude {
-            let prev = self
-                .busy
-                .lock()
-                .unwrap()
-                .insert(a.session_id.clone(), a.busy);
-            if prev != Some(true)
-                || a.busy
-                || self.hosted.lock().unwrap().contains_key(&a.session_id)
-            {
+        for o in &ext.observed {
+            let prev = self.busy.lock().unwrap().insert(o.id.clone(), o.busy);
+            if prev != Some(true) || o.busy || self.hosted.lock().unwrap().contains_key(&o.id) {
                 continue;
             }
-            if let Some((dir, mut rec)) = record_for(&a.cwd, &a.session_id) {
-                rec.turn_ended_at = Some(crate::paths::now_ms());
-                let _ = rec.save(&dir);
+            if o.turn_ended_at.is_none() {
+                if let Some((dir, mut rec)) = record_for(&o.cwd, &o.id, o.harness) {
+                    rec.turn_ended_at = Some(crate::paths::now_ms());
+                    let _ = rec.save(&dir);
+                }
             }
-            if let Some(h) = self.hooks.lock().unwrap().get_mut(&a.session_id) {
-                h.waiting = None;
+            if let Some(hk) = self.hooks.lock().unwrap().get_mut(&o.id) {
+                hk.waiting = None;
             }
         }
     }
@@ -760,6 +703,20 @@ impl Server {
                 }
             }
         }
+        if found.is_empty() {
+            let own = &project.config.harness;
+            for goal in project.goals() {
+                for r in goal.records() {
+                    let bare = r.id.strip_prefix("ses_").unwrap_or(&r.id);
+                    if &r.harness != own && (r.id.starts_with(handle) || bare.starts_with(handle)) {
+                        bail!(
+                            "session {handle} belongs to {}; this project uses {own}",
+                            r.harness
+                        );
+                    }
+                }
+            }
+        }
         match found.len() {
             0 => bail!("no session {handle:?} in this project"),
             1 => Ok(found.pop().unwrap()),
@@ -794,8 +751,14 @@ impl Server {
         harness: &str,
         start: Start,
     ) -> Result<Arc<Hosted>> {
-        let cfg = crate::config::ProjectConfig::load(&project.root)?;
-        let adapter = GlobalConfig::load()?.adapter(harness, Some(&cfg))?;
+        let h = harness::for_project(project)?;
+        if harness != h.name() {
+            bail!(
+                "this session belongs to {harness}; this project uses {}",
+                h.name()
+            );
+        }
+        let adapter = h.commands().adapter.clone();
         let h = Hosted::start(
             adapter,
             harness,
@@ -817,10 +780,14 @@ impl Server {
                 v.pane.clone().unwrap_or_default()
             )),
             "terminal" => Some(format!("a TUI outside tmux (pid {})", v.pid.unwrap_or(0))),
-            "background" => Some("Claude Code's background process".into()),
-            "opencode" if v.activity == "working" || v.activity == "waiting" => {
-                Some("opencode's service, running a turn".into())
-            }
+            "background" => Some(format!(
+                "{}'s background process",
+                harness::label(&v.harness)
+            )),
+            // A session in its harness's shared service has the harness's name as its place.
+            p if p == v.harness && (v.activity == "working" || v.activity == "waiting") => Some(
+                format!("{}'s service, running a turn", harness::label(&v.harness)),
+            ),
             _ => {
                 let _ = ext;
                 None
@@ -864,6 +831,7 @@ impl Server {
                 .ok_or_else(|| anyhow!("missing project"))?,
         );
         let project = Project::open(&root)?;
+        harness::for_project(&project)?;
         register(&project.root)?;
         if cmd == "emit" {
             let ev: Event = serde_json::from_value(req["event"].clone())?;
@@ -927,10 +895,14 @@ impl Server {
                 if goal.file.state != GoalState::Active {
                     bail!("goal {slug} is not active");
                 }
-                let harness = req["harness"]
-                    .as_str()
-                    .unwrap_or(&project.config.harness)
-                    .to_string();
+                let harness = project.config.harness.clone();
+                if let Some(asked) = req["harness"].as_str().filter(|h| !h.is_empty()) {
+                    if asked != harness {
+                        bail!(
+                            "the harness is set per project: harness = {harness:?} in docket.toml"
+                        );
+                    }
+                }
                 let prompt = match req["prompt"].as_str().map(str::trim) {
                     Some(p) if !p.is_empty() => p.to_string(),
                     _ => crate::cli::DEFAULT_PROMPT.to_string(),
@@ -1238,7 +1210,7 @@ impl Server {
         }
         goal.set_state(GoalState::Closing)?;
         crate::changes::notify();
-        let mut notes = self.close_goal_sessions(&goal, ext, force).await?;
+        let mut notes = self.close_goal_sessions(project, &goal, ext, force).await?;
         let (p2, g2) = (project.clone(), goal.clone());
         let removed = tokio::task::spawn_blocking(move || {
             crate::workspace::remove_goal(&p2, &g2, &plan.checks, &plan.delete_remote, force)
@@ -1264,6 +1236,7 @@ impl Server {
     /// Close a goal's hosted sessions; with `force`, cancel running turns and stop its TUIs.
     async fn close_goal_sessions(
         self: &Arc<Self>,
+        project: &Project,
         goal: &Goal,
         ext: &Ext,
         force: bool,
@@ -1291,22 +1264,17 @@ impl Server {
                 notes.push(format!("closed hosted session {}", h.id()));
             }
             if force {
-                for a in ext.claude.iter().filter(|a| a.cwd.starts_with(&goal.dir)) {
-                    if a.kind == "interactive" {
-                        unsafe { libc::kill(a.pid as i32, libc::SIGTERM) };
-                        notes.push(format!(
-                            "stopped Claude Code session {} (pid {})",
-                            a.session_id, a.pid
-                        ));
-                    } else {
-                        let _ = tokio::process::Command::new("claude")
-                            .args(["stop", &a.session_id])
-                            .output()
-                            .await;
-                        notes.push(format!(
-                            "stopped Claude Code background session {}",
-                            a.session_id
-                        ));
+                let h = harness::for_project(project)?;
+                let running: Vec<Observed> = ext
+                    .observed
+                    .iter()
+                    .filter(|o| o.harness == h.name() && o.cwd.starts_with(&goal.dir))
+                    .cloned()
+                    .collect();
+                for o in running {
+                    let h = h.clone();
+                    if let Ok(Some(note)) = tokio::task::spawn_blocking(move || h.stop(&o)).await {
+                        notes.push(note);
                     }
                 }
             }
@@ -1314,39 +1282,36 @@ impl Server {
         }
     }
 
-    /// A report from a Claude Code hook.
+    /// A report from a harness's hook. Reports from a harness other than the project's are ignored.
     fn hook(&self, req: &Value) {
         let id = req["session_id"].as_str().unwrap_or("").to_string();
         if id.is_empty() || self.hosted.lock().unwrap().contains_key(&id) {
             return;
         }
         let cwd = PathBuf::from(req["cwd"].as_str().unwrap_or(""));
-        let event = req["event"].as_str().unwrap_or("");
+        let Ok(project) = Project::find(&cwd) else {
+            return;
+        };
+        let Ok(h) = harness::for_project(&project) else {
+            return;
+        };
+        if req["harness"].as_str() != Some(h.name()) {
+            return;
+        }
+        let Some(report) = h.hook_report(req) else {
+            return;
+        };
         let mut hooks = self.hooks.lock().unwrap();
-        let h = hooks.entry(id.clone()).or_default();
-        match event {
-            "Notification" => {
-                let kind = req["notification_type"].as_str().unwrap_or("");
-                let msg = req["message"].as_str().unwrap_or("").to_string();
-                if matches!(kind, "permission_prompt" | "elicitation_dialog")
-                    || (kind.is_empty() && msg.to_lowercase().contains("permission"))
-                {
-                    h.waiting = Some(msg);
-                }
-            }
-            "PreToolUse" if req["tool_name"].as_str() == Some("AskUserQuestion") => {
-                let q = req["tool_input"]["questions"][0]["question"]
-                    .as_str()
-                    .unwrap_or("The agent asks a question");
-                h.waiting = Some(q.to_string());
-            }
-            "PostToolUse" => h.waiting = None,
-            "UserPromptSubmit" | "Stop" => {
-                h.waiting = None;
+        let hk = hooks.entry(id.clone()).or_default();
+        match report {
+            HookReport::Waiting(msg) => hk.waiting = Some(msg),
+            HookReport::Cleared => hk.waiting = None,
+            HookReport::Prompted | HookReport::TurnEnded => {
+                hk.waiting = None;
                 drop(hooks);
-                if let Some((goal_dir, mut rec)) = record_for(&cwd, &id) {
+                if let Some((goal_dir, mut rec)) = record_for(&cwd, &id, h.name()) {
                     let now = crate::paths::now_ms();
-                    if event == "Stop" {
+                    if report == HookReport::TurnEnded {
                         rec.turn_ended_at = Some(now);
                     } else {
                         rec.last_seen = Some(now);
@@ -1354,7 +1319,6 @@ impl Server {
                     let _ = rec.save(&goal_dir);
                 }
             }
-            _ => {}
         }
     }
 }
@@ -1368,14 +1332,18 @@ fn ended_activity(rec: &SessionRecord) -> String {
     }
 }
 
-/// The goal folder containing `cwd` and the session's record there.
-fn record_for(cwd: &Path, id: &str) -> Option<(PathBuf, SessionRecord)> {
+/// The goal folder containing `cwd` and the session's record there,
+/// when `harness` is the project's harness: docket keeps no records of foreign sessions.
+fn record_for(cwd: &Path, id: &str, harness: &str) -> Option<(PathBuf, SessionRecord)> {
     let project = Project::find(cwd).ok()?;
+    if project.config.harness != harness {
+        return None;
+    }
     let slug = project.goal_containing(cwd)?;
     let dir = project.goal_dir(&slug);
     let rec = SessionRecord::load(&dir, id).unwrap_or_else(|| SessionRecord {
         id: id.into(),
-        harness: "claude".into(),
+        harness: harness.into(),
         created: crate::paths::now_ms(),
         ..Default::default()
     });

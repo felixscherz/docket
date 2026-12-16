@@ -156,7 +156,7 @@ impl GlobalConfig {
     /// this file, and a file's own key for the use wins over its `command`; else the default.
     pub fn commands(&self, harness: &str, project: Option<&ProjectConfig>) -> Result<Commands> {
         anyhow::ensure!(
-            matches!(harness, "claude" | "opencode"),
+            crate::harness::KNOWN.contains(&harness),
             "no harness {harness:?} known"
         );
         let pick = |use_: Use| -> Result<Vec<String>> {

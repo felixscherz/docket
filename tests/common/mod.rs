@@ -137,6 +137,26 @@ impl Env {
         self.base().join(format!("remotes/{name}.git"))
     }
 
+    /// Commit the project to `harness`, as `harness = "..."` in its docket.toml.
+    pub fn set_harness(&self, harness: &str) {
+        let toml = self.root.join("docket.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let mut found = false;
+        let text: Vec<String> = text
+            .lines()
+            .map(|l| {
+                if l.starts_with("harness = ") {
+                    found = true;
+                    format!("harness = \"{harness}\"")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect();
+        assert!(found, "no harness line in docket.toml");
+        std::fs::write(&toml, text.join("\n") + "\n").unwrap();
+    }
+
     pub fn set_forge(&self, json: &str) {
         std::fs::write(self.base().join("forge.json"), json).unwrap();
     }

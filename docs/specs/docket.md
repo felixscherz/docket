@@ -82,6 +82,9 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 ### Terms
 
 - **Project**: a directory with `docket.toml` at its root.
+- **Harness**: an agent tool docket runs sessions in: Claude Code (`claude`) or opencode (`opencode`).
+  A project commits to one, its **project's harness**;
+  a session of any other harness is **foreign** to it.
 - **Goal**: a folder `goals/<slug>/` in a project.
 - **Session**: one harness session, identified by its harness and the harness's session ID.
 - **Place** of a session: `hosted` (by `dk serve` over ACP), `pane` (a TUI in a tmux pane),
@@ -113,7 +116,7 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 - The format of each file is the builder's, as long as it is TOML and documented.
 - `dk init` writes `docket.toml` and, when the project root is a git repository,
   adds `/goals/` to its `.gitignore`.
-- `docket.toml` names the repositories folder, the default harness,
+- `docket.toml` names the repositories folder, the project's harness,
   per-repository base-branch overrides, adapter commands (see Sessions), and event handlers (see Events).
 
 ### Processes
@@ -132,6 +135,24 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 - NORMATIVE. A session belongs to the goal whose folder contains its working directory,
   however it was started.
   Sessions outside goal folders are not shown.
+- **One harness per project** (NORMATIVE).
+  - `harness` in `docket.toml` is the project's harness; `claude` when it is not set.
+    `dk run`, `dk host`, `dk open`, and the web UI start and resume sessions only with it,
+    and there is no way to pick another harness for one session.
+  - Foreign sessions are ignored:
+    `dk ls`, `dk show`, and the web UI do not list them, they do not count toward a goal's status,
+    `dk done` neither refuses because of them nor stops them,
+    `dk serve` writes no records and emits no events for them, and does not read other harnesses for the project.
+    The one exception is a session `dk serve` hosts: it stays listed until it is closed,
+    so no adapter runs unseen.
+  - A handle that names only a foreign session's record fails with
+    `session <handle> belongs to <harness>; this project uses <harness>`.
+  - A `harness` that docket does not know makes every request in that project fail with
+    `unknown harness "<name>" in docket.toml; docket knows claude, opencode`.
+    `dk serve` leaves the project out of its polls; other projects are not affected.
+  - Changing a project's harness is not supported:
+    the old harness's sessions stay in the harness and their records stay in `.goal/`,
+    hidden. Moving goals or sessions to another harness is out of scope.
 - **Hosted sessions** run through one ACP adapter process each, started by `dk serve`:
   `opencode acp`, and `@agentclientprotocol/claude-agent-acp` for Claude Code.
   NORMATIVE. Adapter versions are pinned in docket's configuration.
@@ -166,6 +187,8 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 
   - They are set in `[harnesses.<name>]` of `~/.config/docket/config.toml` and of the project's `docket.toml`:
     `command` is the harness itself, and `adapter`, `api`, and `tui` override one use.
+    Only the project's harness's entry is used for a project;
+    the user's file may hold an entry for every harness, as defaults for the projects that pick it.
   - From `command`, opencode's adapter is `command` + `acp`, its api `command` + `api`, its tui `command`;
     Claude Code's api is `command` + `agents`, its tui `command`, and its adapter is not derived.
   - For each use, the project's file wins over the user's;
@@ -198,7 +221,7 @@ dk setup                                   # install the Claude Code hook, after
 dk new <slug> <text> [--repo <repo>]…      # goal folder, GOAL.md with <text>, a worktree per repo
 dk cd <slug>                               # shell function: cd into the goal folder
 dk edit <slug>                             # open the goal folder in my editor
-dk run <slug> [<prompt>] [--claude|--opencode] [--tui]
+dk run <slug> [<prompt>] [--tui]           
                                            # start a session: hosted by default, in this pane with --tui
 dk ls                                      # the project's goals, those needing me first
 dk show <slug|session> [--all]             # sessions, last messages, open requests; PRs and CI
@@ -213,6 +236,10 @@ dk web                                     # open the web UI in the browser
 ```
 
 - `dk run` without `<prompt>` tells the agent to read `GOAL.md` and work toward it.
+  It starts the project's harness.
+  NORMATIVE. `--claude` and `--opencode` fail with
+  `the harness is set per project: harness = "<name>" in docket.toml`,
+  and a request to `dk serve` that names a harness other than the project's is refused.
   Hosted, it returns at once and prints the session's handle.
   With `--tui` it replaces itself with the harness's TUI in this pane, in the goal folder.
 - `dk ls` shows, per goal:
@@ -474,6 +501,18 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-16: one harness per project.
+  docket watched and offered every harness in every project,
+  and claude-or-opencode branches ran through `dk serve` and the CLI.
+  A project now commits to one harness and ignores sessions of others,
+  and the code reaches a harness only through one interface (`src/harness/`),
+  implemented for Claude Code and opencode, so another harness is one more implementation.
+  Rejected after review: watching every installed harness read-only while hosting only the project's one.
+  It keeps sessions started by hand in another harness visible and `dk done` safe around them,
+  but I want a project to commit to one harness; the cost is that such sessions are invisible to docket.
+  Also rejected: renaming the `opencode` place to a generic `service`,
+  because places are part of the events contract.
 
 - 2026-12-16: harness commands.
   In an ocenv workspace, sessions live on the workspace's own opencode server and data,
