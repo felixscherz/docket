@@ -258,8 +258,57 @@ pub fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("toml.tmp");
+    // A temporary file of its own per write: writers of the same file run concurrently
+    // (a hosted session and a request in `dk serve`), and a shared one would be renamed away
+    // under the other writer.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("toml.{}.{n}.tmp", std::process::id()));
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_saves_of_one_record_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rec.toml");
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut errors = Vec::new();
+                    for n in 0..200 {
+                        let rec = SessionRecord {
+                            id: format!("s{i}-{n}"),
+                            ..Default::default()
+                        };
+                        if let Err(e) = write_toml(&path, &rec) {
+                            errors.push(format!("{e:#}"));
+                        }
+                    }
+                    errors
+                })
+            })
+            .collect();
+        let errors: Vec<String> = threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect();
+        assert!(
+            errors.is_empty(),
+            "{} failed saves, e.g. {:?}",
+            errors.len(),
+            errors.first()
+        );
+        let back: SessionRecord = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(back.id.starts_with('s'));
+    }
 }
