@@ -281,6 +281,7 @@ impl Server {
                 error: None,
                 closed: false,
                 progress: Vec::new(),
+                commands: Vec::new(),
                 stale: false,
             };
             if let Some(hs) = hosted.filter(|hs| hs.alive()) {
@@ -297,6 +298,7 @@ impl Server {
                 v.error = r.error.clone();
                 v.last_message = r.last_message.clone();
                 v.progress = hs.progress();
+                v.commands = hs.commands();
             } else if harness != name {
                 // A foreign hosted session that ended: no longer listed.
                 continue;
@@ -889,7 +891,9 @@ impl Server {
                 }
                 Ok(json!({"session": v}))
             }
-            "run" => {
+            // `start` connects a session without a prompt; `run` also sends one.
+            "run" | "start" => {
+                let prompting = cmd == "run";
                 let slug = req["slug"].as_str().unwrap_or("");
                 let goal = project.goal(slug)?;
                 if goal.file.state != GoalState::Active {
@@ -914,7 +918,7 @@ impl Server {
                     id: h.id(),
                     harness: harness.clone(),
                     place: "hosted".into(),
-                    activity: "working".into(),
+                    activity: if prompting { "working" } else { "idle" }.into(),
                 };
                 emit(Event::new(
                     "session.started",
@@ -923,9 +927,16 @@ impl Server {
                     Some(sref),
                     json!({}),
                 ));
-                h.prompt(prompt);
+                if prompting {
+                    h.prompt(prompt);
+                }
                 let all = self.all_ids(&project, &ext);
-                Ok(json!({"id": h.id(), "handle": handle_of(&h.id(), &all)}))
+                Ok(json!({
+                    "id": h.id(),
+                    "handle": handle_of(&h.id(), &all),
+                    // What to send when the first prompt is left empty.
+                    "default_prompt": crate::cli::DEFAULT_PROMPT,
+                }))
             }
             "reply" => {
                 let (goal, v) =
@@ -1076,7 +1087,7 @@ impl Server {
                         h.cancel().await?;
                         h.wait_idle().await;
                     }
-                    h.close().await;
+                    h.close(true).await;
                     self.hosted.lock().unwrap().remove(&v.id);
                     stopped = true;
                 } else if busy {
@@ -1127,7 +1138,7 @@ impl Server {
                         h.cancel().await?;
                     }
                     h.wait_idle().await;
-                    h.close().await;
+                    h.close(false).await;
                     self.hosted.lock().unwrap().remove(&v.id);
                 }
                 Ok(json!({}))
@@ -1259,7 +1270,7 @@ impl Server {
                 if busy {
                     let _ = h.cancel().await;
                 }
-                h.close().await;
+                h.close(false).await;
                 self.hosted.lock().unwrap().remove(&h.id());
                 notes.push(format!("closed hosted session {}", h.id()));
             }

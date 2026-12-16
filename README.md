@@ -121,5 +121,9 @@ shows what a hosted session is doing while its turn runs,
 and lets you answer questions and permission requests with a click.
 Sessions running in a TUI are read-only there: `dk open` takes you to them.
 
+Starting a session there connects to the harness before you write the prompt,
+so typing `/` in the prompt, or in a hosted session's reply box, lists the commands and skills the harness offers.
+Cancelling the start dialog closes the session it connected.
+
 It listens on 127.0.0.1 only, and only a browser that opened the login link from `dk web`
 (which sets a cookie) can use it.

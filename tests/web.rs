@@ -484,3 +484,89 @@ fn dk_web_prints_a_login_link() {
         format!("http://127.0.0.1:{}/login?token={}", w.port, w.token)
     );
 }
+
+/// The page's start dialog: a session without a prompt, whose commands are known before I write one.
+fn start(env: &Env, w: &Web) -> (String, Value) {
+    let r = w.ok(env, json!({"cmd": "start", "slug": "G"}));
+    let id = r["id"].as_str().unwrap().to_string();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let s = w.session(env, "G", &id);
+        if s["commands"].is_array() {
+            return (id, r);
+        }
+        assert!(Instant::now() < deadline, "no commands announced: {s:#}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_session_started_without_a_prompt_offers_its_commands_and_takes_a_reply_as_its_first_prompt() {
+    let env = Env::new();
+    goal(&env);
+    let w = web(&env);
+    let (id, r) = start(&env, &w);
+    assert!(
+        r["default_prompt"].as_str().unwrap().contains("GOAL.md"),
+        "{r}"
+    );
+
+    // Hosted and idle, with the commands as the adapter announced them, and no turn.
+    let s = w.session(&env, "G", &id);
+    assert_eq!(s["place"], "hosted", "{s:#}");
+    assert_eq!(s["activity"], "idle", "{s:#}");
+    assert_eq!(
+        s["commands"],
+        json!([
+            {"name": "review", "description": "Review the change", "hint": "what to review"},
+            {"name": "init", "description": "Write AGENTS.md", "hint": null}
+        ])
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let ev = env.events();
+    let mine: Vec<&str> = ev.lines().filter(|l| l.contains(&id)).collect();
+    assert_eq!(mine.len(), 1, "{ev}");
+    assert!(
+        mine[0].contains("\"event\":\"session.started\"")
+            && mine[0].contains("\"activity\":\"idle\""),
+        "{ev}"
+    );
+
+    // The first prompt is a reply; a command reaches the agent as typed.
+    w.ok(
+        &env,
+        json!({"cmd": "reply", "session": id, "text": "/review the retry", "expect": "none"}),
+    );
+    let s = env.wait_activity("G", &id, &["unread"], 20);
+    assert_eq!(s["last_message"], "echo: /review the retry");
+
+    // A new announcement replaces the list.
+    w.ok(
+        &env,
+        json!({"cmd": "reply", "session": id, "text": "commands", "expect": "none"}),
+    );
+    env.wait_activity("G", &id, &["unread"], 20);
+    let s = w.session(&env, "G", &id);
+    assert_eq!(
+        s["commands"],
+        json!([{"name": "deploy", "description": "Deploy it", "hint": null}]),
+        "{s:#}"
+    );
+}
+
+#[test]
+fn cancelling_the_start_dialog_closes_the_session_for_good() {
+    let env = Env::new();
+    goal(&env);
+    let w = web(&env);
+    let (id, _) = start(&env, &w);
+    w.ok(&env, json!({"cmd": "close", "session": id}));
+    let rec = env.root.join(format!("goals/G/.goal/sessions/{id}.toml"));
+    // The adapter's exit, after the close, must not save the record without its mark.
+    std::thread::sleep(Duration::from_millis(1500));
+    let s = w.session(&env, "G", &id);
+    assert_eq!(s["closed"], true, "{s:#}");
+    assert_eq!(s["place"], "ended", "{s:#}");
+    let text = std::fs::read_to_string(&rec).unwrap();
+    assert!(text.contains("closed = "), "{text}");
+}

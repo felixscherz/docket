@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentRequest, Project, Session, Step } from "./api";
 import { ApiError, activityLabel, call, harnessLabel, placeLabel, readOnly, requestKey } from "./api";
 import { Markdown } from "./Markdown";
+import { useCommandMenu } from "./CommandMenu";
 
 /** A draft kept in the browser per session until it is sent (survives reloads). */
 function useDraft(key: string): [string, (v: string) => void] {
@@ -342,25 +343,33 @@ function RequestCard({ s, disabled, onAnswer }: { s: Session; disabled: boolean;
 function Composer({ s, disabled, onSend }: { s: Session; disabled: boolean; onSend: (t: string) => Promise<boolean> }) {
   const [text, setText] = useDraft(`docket:draft:${s.id}`);
   const working = s.activity === "working";
+  const commands = s.commands ?? [];
+  const menu = useCommandMenu(text, setText, commands, "above");
   const send = () => {
     if (!text.trim()) return;
     onSend(text).then((ok) => ok && setText(""));
   };
+  const hint = commands.length > 0 ? "  / for commands" : "";
   return (
     <div className="composer">
-      <textarea
-        value={text}
-        rows={Math.min(12, Math.max(3, text.split("\n").length + 1))}
-        placeholder={working ? "Reply… it is queued until the turn ends" : "Reply to the agent…  (⌘↵ to send)"}
-        disabled={disabled}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            send();
+      {menu.wrap(
+        <textarea
+          value={text}
+          rows={Math.min(12, Math.max(3, text.split("\n").length + 1))}
+          placeholder={
+            working ? "Reply… it is queued until the turn ends" : `Reply to the agent…  (⌘↵ to send)${hint}`
           }
-        }}
-      />
+          disabled={disabled}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (menu.onKeyDown(e)) return;
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />,
+      )}
       <div className="composer-bar">
         <span className="muted small">
           {s.place === "ended" ? "Sending loads the session again first." : "Markdown is fine. Drafts are kept until sent."}

@@ -34,6 +34,37 @@ struct State {
     closing: bool,
     /// What the running (or last) turn did: the agent's text and tool calls, in order.
     turn: Vec<Step>,
+    /// The commands the adapter last announced.
+    commands: Vec<AgentCommand>,
+}
+
+/// A command the agent offers, invoked by a prompt `/<name> <input>` (ACP `available_commands_update`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct AgentCommand {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// What to write after the name, when the command takes input.
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+fn agent_commands(u: &Value) -> Vec<AgentCommand> {
+    u["availableCommands"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    let name = c["name"].as_str()?.trim_start_matches('/').to_string();
+                    (!name.is_empty()).then(|| AgentCommand {
+                        name,
+                        description: c["description"].as_str().unwrap_or("").to_string(),
+                        hint: c["input"]["hint"].as_str().map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One entry of a turn's progress.
@@ -112,6 +143,7 @@ impl Hosted {
                 loading: matches!(start, Start::Load(_)),
                 closing: false,
                 turn: Vec::new(),
+                commands: Vec::new(),
             }),
         });
 
@@ -259,6 +291,11 @@ impl Hosted {
         self.st.lock().unwrap().turn.clone()
     }
 
+    /// The commands the adapter last announced.
+    pub fn commands(&self) -> Vec<AgentCommand> {
+        self.st.lock().unwrap().commands.clone()
+    }
+
     pub fn record(&self) -> SessionRecord {
         self.st.lock().unwrap().record.clone()
     }
@@ -327,6 +364,7 @@ impl Hosted {
                         }
                     }
                 }
+                "available_commands_update" => st.commands = agent_commands(u),
                 "user_message_chunk" if st.loading => {
                     st.segment.clear();
                     st.after_tool = false;
@@ -533,9 +571,20 @@ impl Hosted {
         }
     }
 
-    /// Close the session and stop the adapter. The conversation stays in the harness's store.
-    pub async fn close(&self) {
-        self.st.lock().unwrap().closing = true;
+    /// Close the session and stop the adapter; with `hide`, also mark its record closed (`dk close`).
+    /// The conversation stays in the harness's store.
+    pub async fn close(&self, hide: bool) {
+        {
+            // Marked here, not only by the caller: the save when the adapter's output ends
+            // writes this record and must not drop the mark.
+            let mut st = self.st.lock().unwrap();
+            st.closing = true;
+            if hide {
+                let now = crate::paths::now_ms();
+                st.record.closed = Some(now);
+                st.record.last_seen = Some(now);
+            }
+        }
         let _ = tokio::time::timeout(
             Duration::from_secs(5),
             self.conn
