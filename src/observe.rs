@@ -5,18 +5,105 @@ use std::collections::HashMap;
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-fn run_json(cmd: &str, args: &[&str]) -> Option<Value> {
-    let out = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+/// Where sessions docket does not host are read from: a harness's api command, run in a project root.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Source {
+    pub api: Vec<String>,
+    pub root: PathBuf,
+}
+
+impl Source {
+    /// How the command is named in messages.
+    pub fn name(&self) -> String {
+        format!("`{}`", self.api.join(" "))
     }
-    serde_json::from_slice(&out.stdout).ok()
+}
+
+/// Starts the reason when an api command does not exist.
+pub const NOT_FOUND: &str = "not found: ";
+
+/// How long an api command may take before it counts as failed.
+pub const API_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Run `source`'s api command with `args` appended, in its project root, and read JSON from its stdout.
+/// Fails with a one-line reason when it cannot start, runs past `API_TIMEOUT`, exits non-zero,
+/// or prints no JSON.
+/// A reason that starts with `NOT_FOUND` means the command does not exist.
+pub fn run_api(source: &Source, args: &[&str]) -> Result<Value, String> {
+    let name = source.name();
+    let (cmd, pre) = source
+        .api
+        .split_first()
+        .ok_or_else(|| format!("{name} is empty"))?;
+    let mut child = Command::new(cmd)
+        .args(pre)
+        .args(args)
+        .current_dir(&source.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => format!("{NOT_FOUND}{name} could not start: {e}"),
+            _ => format!("{name} could not start: {e}"),
+        })?;
+    let deadline = Instant::now() + API_TIMEOUT;
+    // Read both pipes on threads: a large answer would otherwise fill the pipe and stall the command.
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        });
+        rx
+    };
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let timed_out = || format!("{name} did not answer within {}s", API_TIMEOUT.as_secs());
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(timed_out());
+            }
+            Err(e) => return Err(format!("{name}: {e}")),
+        }
+    };
+    // A child the command left running may hold the pipes open: wait only until the deadline.
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let stdout = out.recv_timeout(left()).map_err(|_| timed_out())?;
+    if !status.success() {
+        let stderr = err.recv_timeout(left()).unwrap_or_default();
+        let text = String::from_utf8_lossy(&stderr);
+        let line = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .find(|l| !l.starts_with("at "))
+            .map(str::to_string)
+            .unwrap_or_else(|| status.to_string());
+        return Err(format!("{name} failed: {line}"));
+    }
+    serde_json::from_slice(&stdout).map_err(|_| format!("{name} printed no JSON"))
 }
 
 pub fn pid_alive(pid: i64) -> bool {
@@ -32,15 +119,20 @@ pub struct ClaudeAgent {
     pub kind: String,
     pub session_id: String,
     pub busy: bool,
+    /// Where it was read from.
+    pub source: Source,
+    /// Kept from an earlier read because the last one failed.
+    pub stale: bool,
 }
 
 /// Running Claude Code sessions, from `claude agents --json`.
-pub fn claude_agents() -> Vec<ClaudeAgent> {
-    let cmd = std::env::var("DOCKET_CLAUDE").unwrap_or_else(|_| "claude".into());
-    let Some(Value::Array(list)) = run_json(&cmd, &["agents", "--json"]) else {
-        return Vec::new();
+pub fn claude_agents(source: &Source) -> Result<Vec<ClaudeAgent>, String> {
+    let list = match run_api(source, &["--json"])? {
+        Value::Array(list) => list,
+        _ => return Err(format!("{} printed no list", source.name())),
     };
-    list.iter()
+    Ok(list
+        .iter()
         .filter_map(|a| {
             Some(ClaudeAgent {
                 pid: a["pid"].as_i64().unwrap_or(0),
@@ -48,10 +140,12 @@ pub fn claude_agents() -> Vec<ClaudeAgent> {
                 kind: a["kind"].as_str().unwrap_or("interactive").into(),
                 session_id: a["sessionId"].as_str()?.into(),
                 busy: a["status"].as_str() == Some("busy"),
+                source: source.clone(),
+                stale: false,
             })
             .filter(|a| a.pid == 0 || pid_alive(a.pid))
         })
-        .collect()
+        .collect())
 }
 
 /// Claude Code names a project's transcript folder after its path, with every other character as `-`.
@@ -160,20 +254,22 @@ pub struct OcSession {
     /// When its last turn ended, in milliseconds.
     pub idle_at: Option<i64>,
     pub viewed_at: Option<i64>,
+    /// Where it was read from, to ask about it again.
+    pub source: Source,
+    /// Kept from an earlier read because the last one failed.
+    pub stale: bool,
 }
 
-fn opencode_api(path: &str) -> Option<Value> {
-    let cmd = std::env::var("DOCKET_OPENCODE").unwrap_or_else(|_| "opencode".into());
-    run_json(&cmd, &["api", "GET", path])
+fn opencode_api(source: &Source, path: &str) -> Result<Value, String> {
+    run_api(source, &["GET", path])
 }
 
-/// Recent opencode sessions known to its background service.
-pub fn opencode_sessions() -> Vec<OcSession> {
-    let Some(v) = opencode_api("/api/session?limit=200") else {
-        return Vec::new();
-    };
+/// Recent opencode sessions known to the server `source` talks to.
+pub fn opencode_sessions(source: &Source) -> Result<Vec<OcSession>, String> {
+    let v = opencode_api(source, "/api/session?limit=200")?;
     let list = v["data"].as_array().cloned().unwrap_or_default();
-    list.iter()
+    Ok(list
+        .iter()
         .filter_map(|s| {
             let t = &s["time"];
             let busy_at = t["busy"].as_i64();
@@ -185,15 +281,20 @@ pub fn opencode_sessions() -> Vec<OcSession> {
                     || (busy_at.is_some() && idle_at.is_none()),
                 idle_at,
                 viewed_at: t["viewed"].as_i64(),
+                source: source.clone(),
+                stale: false,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// An open permission request or question for an opencode session.
 pub fn opencode_waiting(session: &OcSession) -> Option<String> {
     let loc = session.dir.to_string_lossy();
-    if let Some(v) = opencode_api(&format!("/api/permission/request?location={loc}")) {
+    if let Ok(v) = opencode_api(
+        &session.source,
+        &format!("/api/permission/request?location={loc}"),
+    ) {
         for r in v["data"].as_array().cloned().unwrap_or_default() {
             if r["sessionID"].as_str() == Some(&session.id) {
                 let msg = r["title"]
@@ -204,7 +305,10 @@ pub fn opencode_waiting(session: &OcSession) -> Option<String> {
             }
         }
     }
-    if let Some(v) = opencode_api(&format!("/api/session/{}/form", session.id)) {
+    if let Ok(v) = opencode_api(
+        &session.source,
+        &format!("/api/session/{}/form", session.id),
+    ) {
         for f in v["data"].as_array().cloned().unwrap_or_default() {
             let open = f["status"]
                 .as_str()
@@ -222,8 +326,12 @@ pub fn opencode_waiting(session: &OcSession) -> Option<String> {
     None
 }
 
-pub fn opencode_last_message(id: &str) -> Option<String> {
-    let v = opencode_api(&format!("/api/session/{id}/message?order=desc&limit=30"))?;
+pub fn opencode_last_message(source: &Source, id: &str) -> Option<String> {
+    let v = opencode_api(
+        source,
+        &format!("/api/session/{id}/message?order=desc&limit=30"),
+    )
+    .ok()?;
     for m in v["data"].as_array()? {
         if m["type"].as_str() != Some("assistant") {
             continue;

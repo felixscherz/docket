@@ -261,7 +261,7 @@ fn init() -> Result<i32> {
              # repositories: folder with the source checkouts; goals: folder for goal workspaces\n\
              # harness: what `dk run` starts without --claude or --opencode\n\
              # [repos.<name>] base = \"develop\"   to override a repository's base branch\n\
-             # [adapters] opencode = [\"opencode\", \"acp\"]   to start a harness's ACP adapter differently here\n\
+             # [harnesses.opencode] command = [\"ocenv\"]   to run a harness through a wrapper here (also: adapter, api, tui)\n\
              # [[on]] event = \"session.waiting\" run = \"...\"   to handle events\n{}",
             toml::to_string_pretty(&cfg)?
         );
@@ -352,7 +352,7 @@ fn run_session(
     let prompt = prompt.unwrap_or(DEFAULT_PROMPT);
     if in_tui {
         project_req(&project, "register", json!({}))?;
-        let mut cmd = tui(&harness)?;
+        let mut cmd = tui(&harness, &project)?;
         match harness.as_str() {
             "claude" => cmd.arg(prompt),
             _ => cmd.args(["--prompt", prompt]),
@@ -401,20 +401,19 @@ fn show(target: &str, as_json: bool, all: bool) -> Result<i32> {
     Ok(0)
 }
 
-/// The harness's TUI command (`DOCKET_CLAUDE_TUI` / `DOCKET_OPENCODE_TUI` override it, for tests).
-fn tui(harness: &str) -> Result<Command> {
-    let var = match harness {
-        "claude" => "DOCKET_CLAUDE_TUI",
-        "opencode" => "DOCKET_OPENCODE_TUI",
-        other => bail!("unknown harness {other:?}"),
-    };
-    Ok(Command::new(
-        std::env::var(var).unwrap_or_else(|_| harness.to_string()),
-    ))
+/// The harness's TUI command in `project`: `[harnesses.<name>] tui` or `command`, else the harness
+/// (`DOCKET_CLAUDE_TUI` / `DOCKET_OPENCODE_TUI` replace it, for tests).
+fn tui(harness: &str, project: &Project) -> Result<Command> {
+    let cmd = crate::config::GlobalConfig::load()?
+        .commands(harness, Some(&project.config))?
+        .tui;
+    let mut c = Command::new(&cmd[0]);
+    c.args(&cmd[1..]);
+    Ok(c)
 }
 
-fn resume_command(s: &SessionView) -> Result<Command> {
-    let mut c = tui(&s.harness)?;
+fn resume_command(s: &SessionView, project: &Project) -> Result<Command> {
+    let mut c = tui(&s.harness, project)?;
     match s.harness.as_str() {
         "claude" => c.args(["--resume", &s.id]),
         _ => c.args(["-s", &s.id]),
@@ -452,7 +451,7 @@ fn open(handle: &str, cancel: bool) -> Result<i32> {
             Ok(0)
         }
         "background" => {
-            let err = tui("claude")?
+            let err = tui("claude", &p)?
                 .args(["attach", &s.id])
                 .current_dir(&cwd)
                 .exec();
@@ -467,11 +466,11 @@ fn open(handle: &str, cancel: bool) -> Result<i32> {
                 }
             }
             project_req(&p, "release", json!({"session": handle, "cancel": cancel}))?;
-            let err = resume_command(&s)?.current_dir(&cwd).exec();
+            let err = resume_command(&s, &p)?.current_dir(&cwd).exec();
             bail!("resuming the session: {err}")
         }
         _ => {
-            let err = resume_command(&s)?.current_dir(&cwd).exec();
+            let err = resume_command(&s, &p)?.current_dir(&cwd).exec();
             bail!("resuming the session: {err}")
         }
     }

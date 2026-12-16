@@ -61,15 +61,22 @@ run = "jq -r .data.message | say"
 
 Set `notify = false` in `~/.config/docket/config.toml` to turn the built-in notification off.
 
-Hosted sessions start the harness's ACP adapter: `opencode acp`, or a pinned
-`@agentclientprotocol/claude-agent-acp` for Claude Code. To start it differently,
-set `[adapters]` in `~/.config/docket/config.toml`, or in `docket.toml` for one project
-(the project's entry wins). The command is not run through a shell, so give absolute paths:
+docket runs each harness in three ways: its ACP adapter for hosted sessions (`adapter`),
+its API to read sessions it does not host (`api`, run in the project root), and its TUI (`tui`).
+To run a harness through a wrapper, set `[harnesses.<name>]` in `~/.config/docket/config.toml`,
+or in `docket.toml` for one project (the project's entry wins). `command` sets all three;
+`adapter`, `api`, and `tui` override one. Commands are not run through a shell, so give absolute paths:
 
 ```toml
-[adapters]
-opencode = ["env", "XDG_DATA_HOME=/Users/me/.local/share/opencode-work", "/Users/me/.opencode/bin/opencode", "acp"]
+[harnesses.opencode]
+command = ["ocenv"]        # adapter: ocenv acp, api: ocenv api, tui: ocenv
+adapter = ["env", "XDG_DATA_HOME=/Users/me/.local/share/opencode-work", "/Users/me/.opencode/bin/opencode", "acp"]
 ```
+
+Without configuration, the adapters are `opencode acp` and a pinned
+`@agentclientprotocol/claude-agent-acp`. `[adapters]` still works as another name for `adapter`.
+When an `api` command fails or takes longer than 5 seconds, `dk ls`, `dk show`, and the web UI say so,
+and its sessions show their last known state.
 
 If an adapter fails to start, `dk run` shows the last lines it wrote to stderr;
 everything it writes is in `~/.local/state/docket/adapters/<harness>.log`.

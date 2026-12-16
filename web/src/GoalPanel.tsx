@@ -80,6 +80,11 @@ export function GoalPanel({
               </span>
             ))}
           </div>
+          {goal.harness_errors?.map((e) => (
+            <p key={e} className="error-text small">
+              {e}
+            </p>
+          ))}
         </div>
         <div className="goal-actions">
           <button className="primary" onClick={() => setStarting(true)} disabled={goal.state !== "active"}>
@@ -110,6 +115,7 @@ export function GoalPanel({
               <div className="session-item-sub">
                 <span className={`act act-${s.activity}`}>{activityLabel[s.activity] ?? s.activity}</span>
                 {s.closed && <span className="muted"> · closed</span>}
+                {!s.closed && s.stale && <span className="muted"> · last known</span>}
                 {!s.closed && !s.hosted && <span className="muted"> · read-only</span>}
               </div>
               <div className="session-item-preview">{preview(s)}</div>

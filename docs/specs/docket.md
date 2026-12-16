@@ -135,8 +135,7 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 - **Hosted sessions** run through one ACP adapter process each, started by `dk serve`:
   `opencode acp`, and `@agentclientprotocol/claude-agent-acp` for Claude Code.
   NORMATIVE. Adapter versions are pinned in docket's configuration.
-  NORMATIVE. A harness's adapter command can be set in `[adapters]` of `~/.config/docket/config.toml`
-  and of the project's `docket.toml`; the project's entry wins, then the user's, then the pinned default.
+  NORMATIVE. The adapter command is the harness's `adapter` command (see Harness commands).
   When an adapter fails before its session starts, `dk run` fails with the adapter's last stderr lines.
   `dk serve` advertises elicitation support, so Claude Code's questions arrive as `elicitation/create` forms.
   Activity comes from the protocol:
@@ -144,6 +143,7 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
   an open `session/request_permission` or `elicitation/create` is `waiting`,
   the end of a turn is `unread` until I look.
 - **Sessions docket does not host** are discovered and followed by `dk serve`:
+  - Each is read with its harness's `api` command, in the project root (see Harness commands).
   - Claude Code: `claude agents --json` (session ID, directory, pid, busy or idle), polled every few seconds,
     and a check that the pid is alive.
     "Waiting" comes from a hook (`Notification`, cleared by `UserPromptSubmit`) that reports to `dk serve`.
@@ -155,6 +155,31 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
     until `permission.replied`, `form.replied`, or `form.cancelled`.
     `GET /api/session/active` and the session endpoints fill in state when `dk serve` starts.
   - The pane of a session is found by matching its pid, or an ancestor's, against `tmux list-panes`.
+- **Harness commands** (NORMATIVE).
+  docket runs a harness in three ways, each a command it starts without a shell:
+
+  | Use | docket appends | Runs in | Must |
+  |---|---|---|---|
+  | `adapter` | nothing | the goal folder | speak ACP over stdio |
+  | `api` | `GET <path>` (opencode), `--json` (Claude Code) | the project root | print the answer as JSON on stdout and exit 0, or exit non-zero |
+  | `tui` | `-s <id>` or `--prompt <text>` (opencode), `--resume <id>` or the prompt (Claude Code) | the session's or goal's folder | start the harness's TUI |
+
+  - They are set in `[harnesses.<name>]` of `~/.config/docket/config.toml` and of the project's `docket.toml`:
+    `command` is the harness itself, and `adapter`, `api`, and `tui` override one use.
+  - From `command`, opencode's adapter is `command` + `acp`, its api `command` + `api`, its tui `command`;
+    Claude Code's api is `command` + `agents`, its tui `command`, and its adapter is not derived.
+  - For each use, the project's file wins over the user's;
+    within a file, the use's own key wins over `[adapters]`, which wins over `command`.
+    Without any, the defaults: the pinned adapters, `opencode api`, `claude agents`, `opencode`, `claude`.
+    An empty command is an error.
+  - `[adapters]` stays as another name for `adapter`.
+  - How a command reaches the right data, server, or credentials is the command's business, not docket's:
+    a wrapper such as ocenv owns that.
+  - When an `api` command fails, runs longer than 5 seconds, or prints no JSON,
+    its sessions keep the state of its last good read, marked as last known,
+    and `dk ls`, `dk show`, and the web UI show one line naming the harness, the command, and the reason.
+    A request waits for it at most those 5 seconds.
+    A default `api` command that does not exist is a harness not installed: no sessions, and no line.
 - NORMATIVE. The Claude Code hook is installed into `~/.claude/settings.json` by `dk setup`,
   only after I confirm.
   The hook exits quickly and successfully in every case:
@@ -450,6 +475,17 @@ and stopping idle hosted adapters without `dk close`.
 
 ## Changes
 
+- 2026-12-16: harness commands.
+  In an ocenv workspace, sessions live on the workspace's own opencode server and data,
+  but discovery ran plain `opencode`, which reads the default ones,
+  so `dk host` said there was no such session, and `dk open` would have created an empty one.
+  Deriving the read command from the adapter (dropping `acp`) was tried and failed:
+  plain `opencode api` on the workspace's data never reaches ocenv's server.
+  docket now names the three commands it runs per harness (adapter, api, tui) and their contract,
+  and leaves reaching the right server to the command.
+  A server URL and password in docket's configuration, and reading ocenv's state file, were rejected:
+  both make docket learn what the wrapper already knows.
+  A failing or hanging `api` command used to be silent and could stall the poll; it now times out and is shown.
 - 2026-12-15: adapter commands per project.
   In a project whose `opencode` is a wrapper with its own server and data
   (ocenv workspaces), `opencode acp` from `PATH` refused to start,

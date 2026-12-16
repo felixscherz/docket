@@ -5,7 +5,7 @@ use crate::config::GlobalConfig;
 use crate::events::{emit, Event, SessionRef};
 use crate::forge::{self, Pr};
 use crate::hosted::{Hosted, Start};
-use crate::observe::{self, ClaudeAgent, OcSession, Pane};
+use crate::observe::{self, ClaudeAgent, OcSession, Pane, Source};
 use crate::project::{Goal, GoalState, Project, SessionRecord};
 use crate::view::{GoalView, RepoView, SessionView};
 use anyhow::{anyhow, bail, Context, Result};
@@ -28,19 +28,142 @@ struct Ext {
     oc: Vec<OcSession>,
     panes: Vec<Pane>,
     parents: HashMap<i64, i64>,
+    sources: Vec<SourceState>,
 }
 
-fn gather() -> Ext {
-    Ext {
-        claude: observe::claude_agents(),
-        oc: observe::opencode_sessions(),
+/// The last read of one harness's api command in one project.
+#[derive(Clone)]
+struct SourceState {
+    harness: String,
+    source: Source,
+    /// Why the last read failed; its sessions are then those of the last good read.
+    error: Option<String>,
+    ok_at: Option<std::time::Instant>,
+}
+
+/// Why a harness's sessions in the project at `root` could not be read, one line each.
+fn harness_errors(root: &Path, ext: &Ext) -> Vec<String> {
+    ext.sources
+        .iter()
+        .filter(|s| s.source.root == root)
+        .filter_map(|s| {
+            let e = s.error.as_ref()?;
+            let shown = match s.ok_at {
+                Some(at) => format!("its sessions as of {}s ago", at.elapsed().as_secs()),
+                None => "none of its sessions".into(),
+            };
+            Some(format!("{}: {e}; showing {shown}", s.harness))
+        })
+        .collect()
+}
+
+/// The api command of every harness in every registered project, each once,
+/// and whether it was configured (a default command that does not exist is a harness not installed).
+fn sources() -> Vec<(String, Source, bool)> {
+    let global = GlobalConfig::load().unwrap_or_default();
+    let mut out: Vec<(String, Source, bool)> = Vec::new();
+    for root in projects() {
+        let Ok(cfg) = crate::config::ProjectConfig::load(&root) else {
+            continue;
+        };
+        for harness in ["claude", "opencode"] {
+            if let Ok(c) = global.commands(harness, Some(&cfg)) {
+                let configured = c.api != GlobalConfig::default_commands(harness).api;
+                let s = (
+                    harness.to_string(),
+                    Source {
+                        api: c.api,
+                        root: root.clone(),
+                    },
+                    configured,
+                );
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Read every source. A source that fails keeps the sessions of its last good read, marked stale.
+fn gather(prev: Option<Ext>) -> Ext {
+    let prev = prev.unwrap_or_default();
+    let mut ext = Ext {
         panes: observe::tmux_panes(),
         parents: observe::parents(),
+        ..Default::default()
+    };
+    let mut claude_ids = HashSet::new();
+    let mut oc_ids = HashSet::new();
+    // Not installed and not asked for: no sessions, and nothing to report.
+    let quiet = |configured: bool, e: String| -> Option<String> {
+        match e.strip_prefix(observe::NOT_FOUND) {
+            Some(_) if !configured => None,
+            Some(rest) => Some(rest.to_string()),
+            None => Some(e),
+        }
+    };
+    for (harness, source, configured) in sources() {
+        let before = prev
+            .sources
+            .iter()
+            .find(|s| s.harness == harness && s.source == source);
+        let now = Some(std::time::Instant::now());
+        let error = if harness == "claude" {
+            let read = observe::claude_agents(&source).map_err(|e| {
+                let kept = prev.claude.iter().filter(|a| a.source == source);
+                let kept = kept.filter(|a| a.pid == 0 || observe::pid_alive(a.pid));
+                (
+                    e,
+                    kept.cloned()
+                        .map(|a| ClaudeAgent { stale: true, ..a })
+                        .collect(),
+                )
+            });
+            let (error, list) = match read {
+                Ok(list) => (None, list),
+                Err((e, kept)) => (quiet(configured, e), kept),
+            };
+            ext.claude.extend(
+                list.into_iter()
+                    .filter(|a| claude_ids.insert(a.session_id.clone())),
+            );
+            error
+        } else {
+            let read = observe::opencode_sessions(&source).map_err(|e| {
+                let kept = prev.oc.iter().filter(|s| s.source == source);
+                (
+                    e,
+                    kept.cloned()
+                        .map(|s| OcSession { stale: true, ..s })
+                        .collect(),
+                )
+            });
+            let (error, list) = match read {
+                Ok(list) => (None, list),
+                Err((e, kept)) => (quiet(configured, e), kept),
+            };
+            ext.oc
+                .extend(list.into_iter().filter(|s| oc_ids.insert(s.id.clone())));
+            error
+        };
+        ext.sources.push(SourceState {
+            harness,
+            source,
+            ok_at: if error.is_none() {
+                now
+            } else {
+                before.and_then(|b| b.ok_at)
+            },
+            error,
+        });
     }
+    ext
 }
 
-async fn gather_async() -> Ext {
-    tokio::task::spawn_blocking(gather)
+async fn gather_async(prev: Option<Ext>) -> Ext {
+    tokio::task::spawn_blocking(move || gather(prev))
         .await
         .unwrap_or_default()
 }
@@ -178,6 +301,7 @@ impl Server {
                 error: None,
                 closed: false,
                 progress: Vec::new(),
+                stale: false,
             };
             if let Some(h) = hosted.filter(|h| h.alive()) {
                 let r = h.record();
@@ -199,6 +323,7 @@ impl Server {
                     .and_then(|p| observe::transcript_cwd(p))
                     .map(|c| c.to_string_lossy().into());
                 if let Some(a) = ext.claude.iter().find(|a| a.session_id == id) {
+                    v.stale = a.stale;
                     v.pid = Some(a.pid);
                     v.cwd = Some(a.cwd.to_string_lossy().into());
                     let pane = observe::pane_of(a.pid, &ext.panes, &ext.parents);
@@ -238,6 +363,7 @@ impl Server {
                 }
             } else if harness == "opencode" {
                 if let Some(s) = ext.oc.iter().find(|s| s.id == id) {
+                    v.stale = s.stale;
                     v.place = "opencode".into();
                     v.cwd = Some(s.dir.to_string_lossy().into());
                     let seen = rec.last_seen.unwrap_or(0).max(s.viewed_at.unwrap_or(0));
@@ -264,8 +390,20 @@ impl Server {
                     v.activity = "unknown".into();
                 }
                 if detail {
-                    v.last_message =
-                        observe::opencode_last_message(&id).or(rec.last_message.clone());
+                    let source = match ext.oc.iter().find(|s| s.id == id) {
+                        Some(s) => Some(s.source.clone()),
+                        None => GlobalConfig::load()
+                            .unwrap_or_default()
+                            .commands("opencode", Some(&project.config))
+                            .ok()
+                            .map(|c| Source {
+                                api: c.api,
+                                root: project.root.clone(),
+                            }),
+                    };
+                    v.last_message = source
+                        .and_then(|s| observe::opencode_last_message(&s, &id))
+                        .or(rec.last_message.clone());
                 }
             } else {
                 v.activity = ended_activity(&rec);
@@ -378,6 +516,7 @@ impl Server {
             status: String::new(),
             sessions,
             repos,
+            harness_errors: harness_errors(&project.root, ext),
         };
         v.derive_status();
         v
@@ -447,13 +586,25 @@ impl Server {
                 return e.clone();
             }
         }
-        let e = gather_async().await;
+        let prev = self
+            .ext_cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(_, e)| e.clone());
+        let e = gather_async(prev).await;
         *self.ext_cache.lock().unwrap() = Some((std::time::Instant::now(), e.clone()));
         e
     }
 
     async fn poll_once(self: &Arc<Self>) {
-        let ext = gather_async().await;
+        let prev = self
+            .ext_cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(_, e)| e.clone());
+        let ext = gather_async(prev).await;
         *self.ext_cache.lock().unwrap() = Some((std::time::Instant::now(), ext.clone()));
         let first = !self.baseline.swap(true, Ordering::SeqCst);
         let mut changed = false;
