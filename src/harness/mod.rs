@@ -8,8 +8,8 @@
 //! Adding a harness means one more implementation here, an entry in [`KNOWN`] and [`get`],
 //! and its default commands in `config.rs`.
 
-mod claude;
-mod opencode;
+pub(crate) mod claude;
+pub(crate) mod opencode;
 
 use crate::config::{Commands, GlobalConfig};
 use crate::observe::Source;
@@ -88,6 +88,135 @@ pub enum HookReport {
     TurnEnded,
 }
 
+/// Who a message of a conversation is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// The user's prompt.
+    You,
+    /// The agent's text, with the tool calls it made before it.
+    Agent,
+    /// Something that happened: a background task finished, the conversation was compacted.
+    Notice,
+}
+
+/// One tool call the agent made, as a name and a short title (such as the command).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ToolUse {
+    pub name: String,
+    pub title: String,
+}
+
+/// One message of a conversation, as the web UI shows it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Message {
+    /// Stable across reads: the store's ID of the message's first entry.
+    pub id: String,
+    pub role: Role,
+    /// When it was written (ms), if the store says.
+    pub time: Option<i64>,
+    pub text: String,
+    pub tools: Vec<ToolUse>,
+}
+
+/// One page of a conversation, oldest message first.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct History {
+    pub messages: Vec<Message>,
+    /// Pass it back as `before` to read the page of older messages; None when there are none.
+    pub before: Option<String>,
+}
+
+/// Builds messages from a store's entries in order: an agent's text and tool calls
+/// are merged until the next prompt or notice.
+#[derive(Default)]
+pub(crate) struct Builder {
+    out: Vec<Message>,
+}
+
+impl Builder {
+    fn open_agent(&mut self, id: &str, time: Option<i64>) -> &mut Message {
+        if self.out.last().map(|m| m.role) != Some(Role::Agent) {
+            self.out.push(Message {
+                id: id.to_string(),
+                role: Role::Agent,
+                time,
+                text: String::new(),
+                tools: Vec::new(),
+            });
+        }
+        self.out.last_mut().unwrap()
+    }
+
+    pub fn text(&mut self, id: &str, time: Option<i64>, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let m = self.open_agent(id, time);
+        if !m.text.is_empty() {
+            m.text.push_str("\n\n");
+        }
+        m.text.push_str(text);
+        m.time = time.or(m.time);
+    }
+
+    pub fn tool(&mut self, id: &str, time: Option<i64>, name: &str, title: String) {
+        self.open_agent(id, time).tools.push(ToolUse {
+            name: name.to_string(),
+            title,
+        });
+    }
+
+    pub fn push(&mut self, id: &str, time: Option<i64>, role: Role, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.out.push(Message {
+            id: id.to_string(),
+            role,
+            time,
+            text: text.to_string(),
+            tools: Vec::new(),
+        });
+    }
+
+    /// The text of the last message so far.
+    pub fn last_text(&self) -> Option<&str> {
+        self.out.last().map(|m| m.text.as_str())
+    }
+
+    pub fn done(self) -> Vec<Message> {
+        self.out
+    }
+}
+
+/// A short title for a tool call from its input: the field that says most about it.
+pub(crate) fn tool_title(input: &Value) -> String {
+    for k in [
+        "description",
+        "command",
+        "file_path",
+        "filePath",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "prompt",
+    ] {
+        if let Some(s) = input[k].as_str().filter(|s| !s.trim().is_empty()) {
+            let line = s.lines().next().unwrap_or("").trim();
+            return if line.chars().count() > 120 {
+                format!("{}…", line.chars().take(120).collect::<String>())
+            } else {
+                line.to_string()
+            };
+        }
+    }
+    String::new()
+}
+
 /// What docket needs from a harness, for one project.
 pub trait Harness: Send + Sync {
     /// The name `docket.toml` uses, such as `claude`.
@@ -120,6 +249,16 @@ pub trait Harness: Send + Sync {
 
     /// The text of a session's last agent message.
     fn last_message(&self, id: &str, goal_dir: &Path) -> Option<String>;
+
+    /// One page of a session's conversation from the harness's store: the newest `limit` messages,
+    /// or those before the cursor `before` from an earlier page. An error says why it cannot be read.
+    fn history(
+        &self,
+        id: &str,
+        goal_dir: &Path,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<History, String>;
 
     /// Whether `last_message` is cheap enough to read on every poll.
     fn last_message_is_cheap(&self) -> bool {

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AgentRequest, Project, Session, Step } from "./api";
+import type { AgentRequest, HistoryPage, Message, Project, Session, Step } from "./api";
 import { ApiError, activityLabel, call, harnessLabel, placeLabel, readOnly, requestKey } from "./api";
 import { Markdown } from "./Markdown";
 import { useCommandMenu } from "./CommandMenu";
@@ -13,6 +13,75 @@ function useDraft(key: string): [string, (v: string) => void] {
     else localStorage.removeItem(key);
   };
   return [v, set];
+}
+
+type Conversation = {
+  messages: Message[];
+  before: string | null;
+  error: string | null;
+  loaded: boolean;
+  loadingOlder: boolean;
+};
+
+const EMPTY: Conversation = { messages: [], before: null, error: null, loaded: false, loadingOlder: false };
+
+/**
+ * The session's conversation from its harness's store: the newest page, read again when the session changes
+ * and every few seconds while a session docket does not host works; older pages on request.
+ */
+function useConversation(root: string, s: Session): [Conversation, () => void] {
+  const [c, setC] = useState<Conversation>(EMPTY);
+  const idRef = useRef(s.id);
+
+  useEffect(() => {
+    if (idRef.current !== s.id) {
+      idRef.current = s.id;
+      setC(EMPTY);
+    }
+    let live = true;
+    const load = () =>
+      call<HistoryPage>("history", { project: root, session: s.id, limit: 50 })
+        .then((p) => {
+          if (!live || idRef.current !== s.id) return;
+          setC((old) => {
+            // Keep older pages already loaded, up to where the new page starts.
+            const first = p.messages[0]?.id;
+            const at = first ? old.messages.findIndex((m) => m.id === first) : -1;
+            const keep = at > 0 ? old.messages.slice(0, at) : [];
+            return {
+              messages: [...keep, ...p.messages],
+              before: at > 0 ? old.before : p.before,
+              error: p.error ?? null,
+              loaded: true,
+              loadingOlder: false,
+            };
+          });
+        })
+        .catch((e: Error) => live && setC((old) => ({ ...old, error: e.message, loaded: true })));
+    load();
+    const follow = s.place !== "hosted" && (s.activity === "working" || s.activity === "waiting");
+    const t = follow ? window.setInterval(load, 3000) : undefined;
+    return () => {
+      live = false;
+      window.clearInterval(t);
+    };
+  }, [root, s.id, s.place, s.activity, s.last_message, s.queued.length]);
+
+  const older = () => {
+    if (!c.before || c.loadingOlder) return;
+    setC((old) => ({ ...old, loadingOlder: true }));
+    call<HistoryPage>("history", { project: root, session: s.id, limit: 50, before: c.before })
+      .then((p) =>
+        setC((old) => ({
+          ...old,
+          messages: [...p.messages.filter((m) => !old.messages.some((o) => o.id === m.id)), ...old.messages],
+          before: p.before,
+          loadingOlder: false,
+        })),
+      )
+      .catch(() => setC((old) => ({ ...old, loadingOlder: false })));
+  };
+  return [c, older];
 }
 
 export function SessionDetail({
@@ -30,6 +99,8 @@ export function SessionDetail({
   const [pending, setPending] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const [conv, loadOlder] = useConversation(project.root, s);
+  const conversation = conv.loaded && !conv.error;
 
   // Opening a session marks it read (the goal list does not).
   const seenFor = useRef<string | null>(null);
@@ -52,6 +123,25 @@ export function SessionDetail({
     const el = scroller.current;
     if (el && stick.current && s.activity === "working") el.scrollTop = el.scrollHeight;
   }, [lastLen, s.activity]);
+
+  // New messages at the bottom follow, unless I scrolled up; older ones loaded above keep my place.
+  const lastId = conv.messages.at(-1)?.id;
+  const firstId = conv.messages[0]?.id;
+  const heightBefore = useRef(0);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [lastId, conv.messages.at(-1)?.text.length, conv.loaded]);
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && heightBefore.current) {
+      el.scrollTop += el.scrollHeight - heightBefore.current;
+      heightBefore.current = 0;
+    }
+  }, [firstId]);
+  useEffect(() => {
+    stick.current = true;
+  }, [s.id]);
 
   async function act(cmd: string, args: Record<string, unknown>, ok?: string) {
     setPending(true);
@@ -82,6 +172,10 @@ export function SessionDetail({
   const finalText = s.last_message?.trim() ?? "";
   // After a turn, the timeline ends with the final message: show it once, prominently.
   const timeline = turnEnded && finalText ? dropFinal(steps, finalText) : steps;
+  // With the conversation shown, a hosted turn's live progress follows it while the turn runs;
+  // once it ends, the conversation has the turn.
+  const hostedBusy = s.place === "hosted" && !turnEnded;
+  const convHasAgent = conv.messages.some((m) => m.role === "agent");
 
   return (
     <div className="session">
@@ -150,24 +244,61 @@ export function SessionDetail({
           </div>
         )}
 
-        {timeline.length > 0 && (
-          <Timeline steps={timeline} live={s.activity === "working"} collapsed={turnEnded && !!finalText} />
-        )}
-        {s.activity === "working" && steps.length === 0 && (
-          <div className="working muted">
-            <span className="spinner" /> Working…
-            {!s.hosted && " Progress is shown for sessions docket hosts."}
-          </div>
-        )}
+        {conversation ? (
+          <>
+            {conv.before && (
+              <button
+                className="link small timeline-toggle"
+                disabled={conv.loadingOlder}
+                onClick={() => {
+                  heightBefore.current = scroller.current?.scrollHeight ?? 0;
+                  loadOlder();
+                }}
+              >
+                {conv.loadingOlder ? "Loading…" : "▴ Earlier messages"}
+              </button>
+            )}
+            {conv.messages.map((m) => (
+              <MessageView key={m.id} m={m} />
+            ))}
+            {hostedBusy && timeline.length > 0 && <Timeline steps={timeline} live={s.activity === "working"} collapsed={false} />}
+            {s.activity === "working" && (!hostedBusy || steps.length === 0) && (
+              <div className="working muted">
+                <span className="spinner" /> Working…
+              </div>
+            )}
+            {!convHasAgent && finalText && turnEnded && (
+              <div className="card message">
+                <div className="card-label">Latest message</div>
+                <Markdown text={finalText} />
+              </div>
+            )}
+            {conv.messages.length === 0 && !finalText && turnEnded && !s.error && (
+              <div className="muted pad">No message yet.</div>
+            )}
+          </>
+        ) : (
+          <>
+            {conv.error && <div className="muted small">Conversation unavailable: {conv.error}</div>}
+            {timeline.length > 0 && (
+              <Timeline steps={timeline} live={s.activity === "working"} collapsed={turnEnded && !!finalText} />
+            )}
+            {s.activity === "working" && steps.length === 0 && (
+              <div className="working muted">
+                <span className="spinner" /> Working…
+              </div>
+            )}
 
-        {finalText && (turnEnded || s.activity === "waiting") && (
-          <div className="card message">
-            <div className="card-label">{s.activity === "waiting" ? "Last message" : "Latest message"}</div>
-            <Markdown text={finalText} />
-          </div>
-        )}
-        {!finalText && turnEnded && steps.length === 0 && !s.error && (
-          <div className="muted pad">No message yet.</div>
+            {finalText && (turnEnded || s.activity === "waiting") && (
+              <div className="card message">
+                <div className="card-label">{s.activity === "waiting" ? "Last message" : "Latest message"}</div>
+                <Markdown text={finalText} />
+              </div>
+            )}
+            {!finalText && turnEnded && steps.length === 0 && !s.error && conv.loaded && (
+              <div className="muted pad">No message yet.</div>
+            )}
+          </>
         )}
 
         {s.request && <RequestCard s={s} disabled={pending || ro} onAnswer={(t) => reply(t, s.request)} />}
@@ -201,6 +332,52 @@ export function SessionDetail({
         </div>
       )}
       {!ro && !s.request && <Composer s={s} disabled={pending} onSend={(t) => reply(t, null)} />}
+    </div>
+  );
+}
+
+function MessageView({ m }: { m: Message }) {
+  const [open, setOpen] = useState(false);
+  const when = m.time ? new Date(m.time).toLocaleString() : undefined;
+  if (m.role === "notice") {
+    return (
+      <div className="msg-notice muted small" title={when}>
+        {m.text}
+      </div>
+    );
+  }
+  if (m.role === "you") {
+    return (
+      <div className="msg msg-you" title={when}>
+        <div className="card-label">You</div>
+        <div className="msg-you-text">{m.text}</div>
+      </div>
+    );
+  }
+  const n = m.tools.length;
+  return (
+    <div className="msg msg-agent" title={when}>
+      {n > 0 && (
+        <button className="link small timeline-toggle" onClick={() => setOpen(!open)}>
+          {open ? "▾" : "▸"} {n} tool call{n === 1 ? "" : "s"}
+        </button>
+      )}
+      {open && (
+        <div className="tools">
+          {m.tools.map((t, i) => (
+            <div key={i} className="tool">
+              <span className="tool-icon">·</span>
+              <span className="tool-name">{t.name}</span>
+              <span className="tool-title">{t.title}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {m.text && (
+        <div className="card message">
+          <Markdown text={m.text} />
+        </div>
+      )}
     </div>
   );
 }

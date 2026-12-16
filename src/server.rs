@@ -563,6 +563,7 @@ impl Server {
         let first = !self.baseline.swap(true, Ordering::SeqCst);
         let mut changed = false;
         self.note_turns(&ext);
+        self.follow_outside_turns().await;
         for root in projects() {
             let Ok(project) = Project::open(&root) else {
                 continue;
@@ -620,6 +621,34 @@ impl Server {
         }
         if changed {
             crate::changes::notify();
+        }
+    }
+
+    /// A hosted turn the agent started itself, once quiet: its message comes from the store.
+    async fn follow_outside_turns(&self) {
+        let quiet: Vec<Arc<Hosted>> = self
+            .hosted
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|h| h.alive() && h.outside_turn_quiet(Duration::from_secs(2)))
+            .cloned()
+            .collect();
+        for hs in quiet {
+            let Ok(project) = Project::open(&hs.project) else {
+                continue;
+            };
+            let Ok(h) = harness::for_project(&project) else {
+                continue;
+            };
+            let (id, dir) = (hs.id(), hs.goal_dir.clone());
+            let msg = tokio::task::spawn_blocking(move || h.last_message(&id, &dir))
+                .await
+                .ok()
+                .flatten();
+            if let Some(m) = msg {
+                hs.outside_turn_ended(m);
+            }
         }
     }
 
@@ -997,6 +1026,50 @@ impl Server {
                     .ok_or_else(|| anyhow!("session {} is not hosted by docket", v.handle))?;
                 h.cancel().await?;
                 Ok(json!({}))
+            }
+            "history" => {
+                let (goal, v) =
+                    self.resolve(&project, &ext, req["session"].as_str().unwrap_or(""))?;
+                let h = harness::for_project(&project)?;
+                let before = req["before"].as_str().map(str::to_string);
+                let limit = req["limit"].as_u64().unwrap_or(50).clamp(1, 200) as usize;
+                let (id, dir) = (v.id.clone(), goal.dir.clone());
+                let first_page = before.is_none();
+                let read = tokio::task::spawn_blocking(move || {
+                    h.history(&id, &dir, before.as_deref(), limit)
+                })
+                .await
+                .map_err(|e| anyhow!("reading the conversation: {e}"))?;
+                // A session that said something but whose store has nothing: the store is not where docket looks.
+                let read = read.and_then(|page| {
+                    if page.messages.is_empty() && page.before.is_none() && v.last_message.is_some()
+                    {
+                        Err(format!(
+                            "{} has no conversation stored for this session",
+                            harness::label(&v.harness)
+                        ))
+                    } else {
+                        Ok(page)
+                    }
+                });
+                match read {
+                    Ok(mut page) => {
+                        // A running hosted turn shows as live progress, after its prompt.
+                        let running = v.place == "hosted"
+                            && matches!(v.activity.as_str(), "working" | "waiting");
+                        if running && first_page {
+                            if let Some(i) = page
+                                .messages
+                                .iter()
+                                .rposition(|m| m.role == harness::Role::You)
+                            {
+                                page.messages.truncate(i + 1);
+                            }
+                        }
+                        Ok(json!({"messages": page.messages, "before": page.before}))
+                    }
+                    Err(e) => Ok(json!({"messages": [], "before": null, "error": e})),
+                }
             }
             "seen" => {
                 let (goal, v) =

@@ -6,14 +6,19 @@
 //! - `permission`: ask for permission, then report the chosen option
 //! - `question`: ask a question (elicitation form), then report the answer
 //! - `commands`: announce another list of commands (`deploy` only)
+//! - `later N`: end the turn at once, then after N seconds start a turn of its own, as Claude Code does
+//!   when a background task finishes, ending with `later: done`
 //!
 //! After `session/new` and `session/load` it announces two commands, `review` (with an input hint) and `init`.
 //! - anything else: a tool call, then `echo: <text>`
+//!
+//! With `DOCKET_CLAUDE_PROJECTS` set it writes each session's transcript there, as Claude Code does.
 
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 struct Agent {
@@ -52,7 +57,73 @@ fn first_commands() -> Value {
     ])
 }
 
+/// Each session's transcript file and its last entry's uuid.
+type Transcripts = HashMap<String, (std::path::PathBuf, Option<String>)>;
+static TRANSCRIPTS: Mutex<Option<Transcripts>> = Mutex::new(None);
+
+fn transcript_open(session: &str, cwd: &str) {
+    let Some(base) = std::env::var_os("DOCKET_CLAUDE_PROJECTS") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(base).join(crate::harness::claude::folder_name(
+        std::path::Path::new(cwd),
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("{session}.jsonl"));
+    let last = std::fs::read_to_string(&path).ok().and_then(|t| {
+        t.lines()
+            .rev()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find_map(|v| v["uuid"].as_str().map(str::to_string))
+    });
+    TRANSCRIPTS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(session.to_string(), (path, last));
+    write_entry(session, json!({"type": "permission-mode", "cwd": cwd}));
+}
+
+/// Append an entry to the session's transcript, linked to the one before it.
+fn write_entry(session: &str, mut entry: Value) {
+    let mut map = TRANSCRIPTS.lock().unwrap();
+    let Some((path, last)) = map.get_or_insert_with(HashMap::new).get_mut(session) else {
+        return;
+    };
+    if entry["type"] == "user" || entry["type"] == "assistant" {
+        let uuid = format!(
+            "u{}",
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
+        entry["uuid"] = json!(uuid);
+        entry["parentUuid"] = json!(last.clone());
+        entry["sessionId"] = json!(session);
+        entry["timestamp"] = json!(crate::paths::now_rfc3339());
+        *last = Some(uuid);
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    let _ = writeln!(f, "{entry}");
+}
+
+static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn said(session: &str, text: &str) {
+    write_entry(
+        session,
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}),
+    );
+}
+
 fn chunk(session: &str, text: &str) {
+    said(session, text);
+    chunk_only(session, text);
+}
+
+fn chunk_only(session: &str, text: &str) {
     send(
         &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}),
     );
@@ -81,6 +152,10 @@ impl Agent {
 
     fn turn(&mut self, id: &Value, session: &str, text: &str) {
         let text = text.trim();
+        write_entry(
+            session,
+            json!({"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}),
+        );
         if text == "crash" {
             std::process::exit(3);
         }
@@ -119,6 +194,31 @@ impl Agent {
             );
             chunk(session, &format!("slept {}", n.trim()));
             respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
+        if let Some(n) = text.strip_prefix("later ") {
+            let secs: f64 = n.trim().parse().unwrap_or(1.0);
+            write_entry(
+                session,
+                json!({"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "bg1", "name": "Bash", "input": {"command": "sleep", "run_in_background": true}}
+                ]}}),
+            );
+            chunk(session, "started in the background");
+            respond(id, json!({"stopReason": "end_turn"}));
+            let session = session.to_string();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs_f64(secs));
+                write_entry(
+                    &session,
+                    json!({"type": "user", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content":
+                        "<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>Background command \"sleep\" completed (exit code 0)</summary>\n</task-notification>"}}),
+                );
+                // Streamed in pieces; the transcript has the text block whole, as Claude Code writes it.
+                chunk_only(&session, "later: ");
+                chunk_only(&session, "done");
+                said(&session, "later: done");
+            });
             return;
         }
         if text == "commands" {
@@ -185,6 +285,12 @@ impl Agent {
             return;
         }
         chunk(session, "Looking at it.");
+        write_entry(
+            session,
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "t0", "name": "Read", "input": {"file_path": "GOAL.md"}}
+            ]}}),
+        );
         send(
             &json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "tool_call", "toolCallId": "t0", "title": "Read GOAL.md", "kind": "read"}}}),
         );
@@ -220,11 +326,16 @@ pub fn run() -> i32 {
             "session/new" => {
                 counter += 1;
                 let sid = format!("fake{}{counter:04}", std::process::id());
+                transcript_open(&sid, m["params"]["cwd"].as_str().unwrap_or("."));
                 respond(&id, json!({"sessionId": sid}));
                 announce(&sid, first_commands());
             }
             "session/load" => {
-                chunk(
+                transcript_open(
+                    m["params"]["sessionId"].as_str().unwrap_or(""),
+                    m["params"]["cwd"].as_str().unwrap_or("."),
+                );
+                chunk_only(
                     m["params"]["sessionId"].as_str().unwrap_or(""),
                     "(history replayed)",
                 );
