@@ -31,6 +31,8 @@ export type Session = {
   error: string | null;
   closed: boolean;
   progress?: Step[];
+  /** Its harness could not be read just now: this is its last known state. */
+  stale?: boolean;
 };
 
 export type Pr = {
@@ -56,6 +58,8 @@ export type Goal = {
   status: string;
   sessions: Session[];
   repos: Repo[];
+  /** Harnesses whose sessions could not be read in this goal's project, one line each. */
+  harness_errors?: string[];
 };
 
 export type Project = { root: string; name: string };

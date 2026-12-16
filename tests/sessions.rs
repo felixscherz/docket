@@ -3,6 +3,7 @@
 mod common;
 use common::*;
 use serde_json::Value;
+use std::process::Command;
 
 fn goal(env: &Env) {
     env.repo("api", "main");
@@ -711,4 +712,139 @@ fn a_closed_tui_session_reappears_when_it_works_again() {
     let s = env.wait_activity("G", "44444444", &["working"], 10);
     assert_eq!(s["closed"], false, "{s}");
     assert!(env.dk_ok(&["show", "G"]).contains("444444"));
+}
+
+/// Set `[harnesses.opencode]` in the project's docket.toml.
+fn set_opencode(env: &Env, keys: &str) {
+    let toml = env.root.join("docket.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n[harnesses.opencode]\n{keys}\n")).unwrap();
+}
+
+/// A stand-in for a wrapper such as ocenv, as opencode's api command: it answers
+/// `GET /api/session?limit=200` from sessions.json only when run in the project root,
+/// and does what `mode` (a file next to it) says: `ok`, `fail`, or `hang`.
+fn fake_opencode_api(env: &Env, session: &str) -> std::path::PathBuf {
+    let base = env.base();
+    std::fs::write(
+        base.join("sessions.json"),
+        format!(
+            r#"{{"data": [{{"id": "{session}", "location": {{"directory": "{}"}}, "time": {{"idle": 1}}}}]}}"#,
+            env.root.join("goals/G").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(base.join("mode"), "ok").unwrap();
+    let fake = base.join("fake-wrapper");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n\
+             [ \"$(pwd -P)\" = \"{root}\" ] || {{ echo \"wrong folder $(pwd)\" >&2; exit 1; }}\n\
+             case \"$(cat {base}/mode)\" in\n\
+             fail) echo 'Error: Server at http://127.0.0.1:1 rejected the password' >&2; echo '    at x' >&2; exit 1;;\n\
+             hang) sleep 30;;\n\
+             esac\n\
+             [ \"$1 $2 $3\" = \"api GET /api/session?limit=200\" ] && exec cat {base}/sessions.json\n\
+             exit 1\n",
+            root = env.root.display(),
+            base = base.display()
+        ),
+    )
+    .unwrap();
+    Command::new("chmod").arg("+x").arg(&fake).status().unwrap();
+    fake
+}
+
+fn goal_json(env: &Env) -> Value {
+    env.show_json("G")["goal"].clone()
+}
+
+#[test]
+fn opencode_sessions_are_read_with_the_harness_command_in_the_project_root() {
+    let env = Env::new();
+    goal(&env);
+    let fake = fake_opencode_api(&env, "ses_44444444dddd");
+    set_opencode(&env, &format!("command = [\"{}\"]", fake.display()));
+    let s = env.wait_activity("G", "ses_44444444", &["idle", "unread"], 10);
+    assert_eq!(s["harness"], "opencode");
+    assert_eq!(s["place"], "opencode");
+    assert_eq!(s["stale"], false);
+    assert!(goal_json(&env).get("harness_errors").is_none());
+    let out = env.dk(&["host", "44444444"]);
+    assert!(!stderr(&out).contains("no session"), "{}", stderr(&out));
+}
+
+#[test]
+fn a_failing_api_command_is_shown_and_its_sessions_keep_their_last_known_state() {
+    let env = Env::new();
+    goal(&env);
+    let fake = fake_opencode_api(&env, "ses_55555555eeee");
+    set_opencode(&env, &format!("api = [\"{}\", \"api\"]", fake.display()));
+    env.wait_activity("G", "ses_55555555", &["idle", "unread"], 10);
+    std::fs::write(env.base().join("mode"), "fail").unwrap();
+    assert!(wait_for(10, || goal_json(&env)["harness_errors"].is_array()));
+    let errors = goal_json(&env)["harness_errors"].to_string();
+    assert!(errors.contains("opencode: `"), "{errors}");
+    assert!(errors.contains("rejected the password"), "{errors}");
+    assert!(errors.contains("as of"), "{errors}");
+    let s = env.session("G", "ses_55555555");
+    assert_eq!(s["place"], "opencode", "{s}");
+    assert_eq!(s["stale"], true, "{s}");
+    assert!(env.dk_ok(&["ls"]).contains("rejected the password"));
+    assert!(env.dk_ok(&["show", "G"]).contains("(last known)"));
+    // Once it answers again, the error goes away.
+    std::fs::write(env.base().join("mode"), "ok").unwrap();
+    assert!(wait_for(10, || goal_json(&env)
+        .get("harness_errors")
+        .is_none()));
+    assert_eq!(env.session("G", "ses_55555555")["stale"], false);
+}
+
+#[test]
+fn a_hanging_api_command_times_out() {
+    let env = Env::new();
+    goal(&env);
+    let fake = fake_opencode_api(&env, "ses_66666666ffff");
+    std::fs::write(env.base().join("mode"), "hang").unwrap();
+    set_opencode(&env, &format!("api = [\"{}\", \"api\"]", fake.display()));
+    assert!(wait_for(20, || goal_json(&env)["harness_errors"]
+        .to_string()
+        .contains("did not answer within 5s")));
+    let t = std::time::Instant::now();
+    env.dk_ok(&["ls"]);
+    assert!(t.elapsed().as_secs() < 8, "ls took {:?}", t.elapsed());
+}
+
+#[test]
+fn a_missing_harness_is_not_reported_unless_configured() {
+    let env = Env::new();
+    goal(&env);
+    // The test environment's default opencode does not exist.
+    env.dk_ok(&["ls"]);
+    assert!(goal_json(&env).get("harness_errors").is_none());
+    set_opencode(&env, "command = [\"/nonexistent/ocenv\"]");
+    assert!(wait_for(10, || goal_json(&env)["harness_errors"]
+        .to_string()
+        .contains("/nonexistent/ocenv api")));
+}
+
+#[test]
+fn the_tui_command_starts_and_resumes_sessions() {
+    let env = Env::new();
+    goal(&env);
+    let tui = env.fake_tui();
+    set_opencode(
+        &env,
+        &format!("tui = [\"{}\", \"--wrapped\"]", tui.display()),
+    );
+    env.dk_ok(&["run", "G", "hi", "--opencode", "--tui"]);
+    let log = env.tui_log();
+    assert!(
+        log.contains(&format!(
+            "{} --wrapped --prompt hi",
+            env.root.join("goals/G").display()
+        )),
+        "{log}"
+    );
 }

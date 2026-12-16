@@ -30,6 +30,9 @@ pub struct SessionView {
     /// A hosted session's running (or last) turn: its text and tool calls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress: Vec<crate::hosted::Step>,
+    /// Its harness could not be read just now: this is its last known state.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +55,9 @@ pub struct GoalView {
     pub status: String,
     pub sessions: Vec<SessionView>,
     pub repos: Vec<RepoView>,
+    /// Harnesses whose sessions could not be read in this goal's project, one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harness_errors: Vec<String>,
 }
 
 pub fn needs_you(activity: &str) -> bool {
@@ -236,6 +242,11 @@ pub fn render_ls(goals: &[GoalView]) -> String {
     {
         out.push_str("* or ?: the forge did not answer; shown is the last known state, if any.\n");
     }
+    let mut errors: Vec<&String> = goals.iter().flat_map(|g| &g.harness_errors).collect();
+    errors.dedup();
+    for e in errors {
+        out.push_str(&format!("{e}\n"));
+    }
     out
 }
 
@@ -259,7 +270,11 @@ pub fn render_session(s: &SessionView) -> String {
         s.handle,
         activity_label(&s.activity),
         place_label(s),
-        if s.closed { "  (closed)" } else { "" }
+        match (s.closed, s.stale) {
+            (true, _) => "  (closed)",
+            (_, true) => "  (last known)",
+            _ => "",
+        }
     );
     if let Some(r) = &s.request {
         out.push_str(&format!(
@@ -320,6 +335,9 @@ pub fn render_goal(g: &GoalView, all: bool) -> String {
         if let Some(e) = &r.forge_error {
             out.push_str(&format!("    forge: {e}\n"));
         }
+    }
+    for e in &g.harness_errors {
+        out.push_str(&format!("  {e}\n"));
     }
     out.push('\n');
     if g.sessions.is_empty() {
