@@ -118,7 +118,7 @@ fn place_label(s: &SessionView) -> String {
     match (s.place.as_str(), &s.pane) {
         ("pane", Some(p)) => format!("pane {p}"),
         ("hosted", _) => "hosted by docket".into(),
-        ("background", _) => "claude background".into(),
+        ("background", _) => format!("{} background", s.harness),
         ("terminal", _) => "terminal (no tmux pane)".into(),
         ("opencode", _) => "opencode service".into(),
         (p, _) => p.into(),

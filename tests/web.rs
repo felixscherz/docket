@@ -415,14 +415,24 @@ fn goals_are_created_and_finished_from_the_web_ui() {
     );
     assert_eq!(r["ok"], false);
 
-    // Started from the page with no prompt: the default prompt.
-    let r = w.ok(
+    // Asking for another harness than the project's is refused.
+    let r = w.api(
         &env,
         json!({"cmd": "run", "slug": "W", "harness": "opencode", "prompt": ""}),
     );
+    assert_eq!(r["ok"], false);
+    assert!(
+        r["error"]
+            .to_string()
+            .contains("the harness is set per project"),
+        "{r}"
+    );
+
+    // Started from the page with no prompt: the default prompt, in the project's harness.
+    let r = w.ok(&env, json!({"cmd": "run", "slug": "W", "prompt": ""}));
     let id = r["id"].as_str().unwrap().to_string();
     let s = env.wait_activity("W", &id, &["unread"], 15);
-    assert_eq!(s["harness"], "opencode");
+    assert_eq!(s["harness"], "claude");
     assert!(
         s["last_message"].as_str().unwrap().contains("Read GOAL.md"),
         "{s}"

@@ -572,12 +572,13 @@ fn a_projects_adapter_wins_over_the_users() {
             dk_bin().display()
         ),
     );
+    env.set_harness("opencode");
     let cfg = env.root.join("docket.toml");
     let mut text = std::fs::read_to_string(&cfg).unwrap();
     text.push_str(&format!("\n[adapters]\nopencode = [\"{wrapper}\"]\n"));
     std::fs::write(&cfg, text).unwrap();
 
-    let out = env.dk_ok(&["run", "G", "--opencode", "hi"]);
+    let out = env.dk_ok(&["run", "G", "hi"]);
     let h = out
         .split("Started session ")
         .nth(1)
@@ -588,10 +589,6 @@ fn a_projects_adapter_wins_over_the_users() {
         .to_string();
     env.wait_activity("G", &h, &["unread"], 20);
     assert!(mark.exists(), "the project's adapter did not run");
-
-    // Claude Code has no project entry, so the user's adapter starts it.
-    let h = run(&env, "hello");
-    env.wait_activity("G", &h, &["unread"], 20);
 }
 
 #[test]
@@ -603,12 +600,13 @@ fn an_adapter_that_fails_to_start_shows_what_it_said() {
         "broken-adapter",
         "echo 'ocenv: acp is not supported here' >&2\nexit 1",
     );
+    env.set_harness("opencode");
     let cfg = env.root.join("docket.toml");
     let mut text = std::fs::read_to_string(&cfg).unwrap();
     text.push_str(&format!("\n[adapters]\nopencode = [\"{broken}\"]\n"));
     std::fs::write(&cfg, text).unwrap();
 
-    let out = env.dk(&["run", "G", "--opencode", "hi"]);
+    let out = env.dk(&["run", "G", "hi"]);
     assert!(!out.status.success());
     let err = stderr(&out);
     assert!(err.contains("acp is not supported here"), "{err}");
@@ -714,8 +712,9 @@ fn a_closed_tui_session_reappears_when_it_works_again() {
     assert!(env.dk_ok(&["show", "G"]).contains("444444"));
 }
 
-/// Set `[harnesses.opencode]` in the project's docket.toml.
+/// Commit the project to opencode and set `[harnesses.opencode]` in its docket.toml.
 fn set_opencode(env: &Env, keys: &str) {
+    env.set_harness("opencode");
     let toml = env.root.join("docket.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(&toml, format!("{text}\n[harnesses.opencode]\n{keys}\n")).unwrap();
@@ -821,6 +820,7 @@ fn a_missing_harness_is_not_reported_unless_configured() {
     let env = Env::new();
     goal(&env);
     // The test environment's default opencode does not exist.
+    env.set_harness("opencode");
     env.dk_ok(&["ls"]);
     assert!(goal_json(&env).get("harness_errors").is_none());
     set_opencode(&env, "command = [\"/nonexistent/ocenv\"]");
@@ -838,7 +838,7 @@ fn the_tui_command_starts_and_resumes_sessions() {
         &env,
         &format!("tui = [\"{}\", \"--wrapped\"]", tui.display()),
     );
-    env.dk_ok(&["run", "G", "hi", "--opencode", "--tui"]);
+    env.dk_ok(&["run", "G", "hi", "--tui"]);
     let log = env.tui_log();
     assert!(
         log.contains(&format!(

@@ -23,9 +23,10 @@ pub fn run_hook() -> i32 {
         return 0;
     };
     let cwd = v["cwd"].as_str().unwrap_or("");
-    // Only sessions inside a goal folder matter; skip the socket otherwise.
+    // Only sessions inside a goal folder of a Claude Code project matter; skip the socket otherwise.
     let in_goal = crate::project::Project::find(std::path::Path::new(cwd))
         .ok()
+        .filter(|p| p.config.harness == "claude")
         .and_then(|p| p.goal_containing(std::path::Path::new(cwd)))
         .is_some();
     if !in_goal {

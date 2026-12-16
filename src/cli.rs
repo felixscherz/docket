@@ -54,14 +54,17 @@ enum Cmd {
     },
     /// Open a goal's folder in your editor
     Edit { slug: String },
-    /// Start a session for a goal: hosted by docket over ACP, or the harness's TUI here with --tui
+    /// Start a session for a goal in the project's harness: hosted by docket over ACP,
+    /// or the harness's TUI here with --tui
     Run {
         slug: String,
         /// What to tell the agent; by default, to read GOAL.md and work toward it
         prompt: Option<String>,
-        #[arg(long, conflicts_with = "opencode")]
+        /// Gone: the harness is set per project, with `harness` in docket.toml
+        #[arg(long, hide = true)]
         claude: bool,
-        #[arg(long)]
+        /// Gone: the harness is set per project, with `harness` in docket.toml
+        #[arg(long, hide = true)]
         opencode: bool,
         /// Start the harness's TUI in this pane instead of hosting the session
         #[arg(long)]
@@ -188,14 +191,14 @@ pub fn run(cli: Cli) -> Result<i32> {
             opencode,
             tui,
         } => {
-            let harness = if claude {
-                Some("claude")
-            } else if opencode {
-                Some("opencode")
-            } else {
-                None
-            };
-            run_session(&slug, prompt.as_deref(), harness, tui)
+            if claude || opencode {
+                let p = Project::find_cwd()?;
+                bail!(
+                    "the harness is set per project: harness = {:?} in docket.toml",
+                    p.config.harness
+                );
+            }
+            run_session(&slug, prompt.as_deref(), tui)
         }
         Cmd::Ls { json } => ls(json),
         Cmd::Show { target, json, all } => show(&target, json, all),
@@ -259,7 +262,7 @@ fn init() -> Result<i32> {
         let text = format!(
             "# docket project configuration\n\
              # repositories: folder with the source checkouts; goals: folder for goal workspaces\n\
-             # harness: what `dk run` starts without --claude or --opencode\n\
+             # harness: the one harness this project's sessions run in: claude or opencode\n\
              # [repos.<name>] base = \"develop\"   to override a repository's base branch\n\
              # [harnesses.opencode] command = [\"ocenv\"]   to run a harness through a wrapper here (also: adapter, api, tui)\n\
              # [[on]] event = \"session.waiting\" run = \"...\"   to handle events\n{}",
@@ -337,35 +340,22 @@ fn edit(slug: &str) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-fn run_session(
-    slug: &str,
-    prompt: Option<&str>,
-    harness: Option<&str>,
-    in_tui: bool,
-) -> Result<i32> {
+fn run_session(slug: &str, prompt: Option<&str>, in_tui: bool) -> Result<i32> {
     let project = Project::find_cwd()?;
     let goal = project.goal(slug)?;
     if goal.file.state != GoalState::Active {
         bail!("goal {slug} is not active ({:?})", goal.file.state);
     }
-    let harness = harness.unwrap_or(&project.config.harness).to_string();
+    let h = crate::harness::for_project(&project)?;
+    let harness = h.name();
     let prompt = prompt.unwrap_or(DEFAULT_PROMPT);
     if in_tui {
         project_req(&project, "register", json!({}))?;
-        let mut cmd = tui(&harness, &project)?;
-        match harness.as_str() {
-            "claude" => cmd.arg(prompt),
-            _ => cmd.args(["--prompt", prompt]),
-        };
-        let err = cmd.current_dir(&goal.dir).exec();
+        let err = h.tui_new(prompt).current_dir(&goal.dir).exec();
         bail!("starting {harness}: {err}");
     }
     eprintln!("starting a hosted {harness} session…");
-    let r = project_req(
-        &project,
-        "run",
-        json!({"slug": slug, "harness": harness, "prompt": prompt}),
-    )?;
+    let r = project_req(&project, "run", json!({"slug": slug, "prompt": prompt}))?;
     let handle = r["handle"].as_str().unwrap_or("");
     println!("Started session {handle} ({harness}, hosted by docket) for {slug}.");
     println!("Follow it with `dk show {slug}`, answer it with `dk reply {handle} …`, take it over with `dk open {handle}`.");
@@ -401,24 +391,18 @@ fn show(target: &str, as_json: bool, all: bool) -> Result<i32> {
     Ok(0)
 }
 
-/// The harness's TUI command in `project`: `[harnesses.<name>] tui` or `command`, else the harness
-/// (`DOCKET_CLAUDE_TUI` / `DOCKET_OPENCODE_TUI` replace it, for tests).
-fn tui(harness: &str, project: &Project) -> Result<Command> {
-    let cmd = crate::config::GlobalConfig::load()?
-        .commands(harness, Some(&project.config))?
-        .tui;
-    let mut c = Command::new(&cmd[0]);
-    c.args(&cmd[1..]);
-    Ok(c)
-}
-
+/// The command that resumes session `s` in this pane, with the project's harness.
 fn resume_command(s: &SessionView, project: &Project) -> Result<Command> {
-    let mut c = tui(&s.harness, project)?;
-    match s.harness.as_str() {
-        "claude" => c.args(["--resume", &s.id]),
-        _ => c.args(["-s", &s.id]),
-    };
-    Ok(c)
+    let h = crate::harness::for_project(project)?;
+    if s.harness != h.name() {
+        bail!(
+            "session {} belongs to {}; this project uses {}",
+            s.handle,
+            s.harness,
+            h.name()
+        );
+    }
+    Ok(h.tui_resume(&s.id))
 }
 
 fn open(handle: &str, cancel: bool) -> Result<i32> {
@@ -451,13 +435,16 @@ fn open(handle: &str, cancel: bool) -> Result<i32> {
             Ok(0)
         }
         "background" => {
-            let err = tui("claude", &p)?
-                .args(["attach", &s.id])
-                .current_dir(&cwd)
-                .exec();
-            bail!("claude attach: {err}")
+            let h = crate::harness::for_project(&p)?;
+            let Some(mut cmd) = h.tui_attach(&s.id) else {
+                bail!("{} cannot attach to a background session", h.name());
+            };
+            let err = cmd.current_dir(&cwd).exec();
+            bail!("attaching to the session: {err}")
         }
         "hosted" => {
+            // Check before releasing it: a foreign hosted session cannot be resumed here.
+            resume_command(&s, &p)?;
             if s.activity == "working" || s.activity == "waiting" {
                 if cancel {
                     eprintln!("cancelling the running turn…");

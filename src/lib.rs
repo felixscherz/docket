@@ -11,6 +11,7 @@ pub mod events;
 pub mod fake_agent;
 pub mod forge;
 pub mod git;
+pub mod harness;
 pub mod hook;
 pub mod hosted;
 pub mod observe;

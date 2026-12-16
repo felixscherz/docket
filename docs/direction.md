@@ -160,6 +160,13 @@ Where a decision was revised, the revision says what changed and why.
   Sessions docket hosts never share: `opencode acp` runs its own server (checked 2026-12-15).
 - **Claude Code and opencode, with a focus on ACP** (2026-12-15).
   pi waits, but nothing in the design may rule it out.
+- **A project commits to one harness** (2026-12-16).
+  `harness` in `docket.toml` is the only harness docket starts, reads, and lists in the project;
+  sessions of other harnesses in its goal folders are ignored, and there is no per-session override.
+  Moving a project's goals and sessions to another harness is out of scope.
+  Narrows "any harness": nothing ties me to one harness across projects, but each project picks one.
+  Watching every installed harness read-only was considered and rejected:
+  I want the project to commit, and accept that a session I start in another harness is invisible.
 - **Session state is kept current by `dk serve`** (2026-12-15)
   from the ACP streams and the harnesses (`claude agents --json`, opencode's service).
   A Claude Code hook only reports that a session waits on me.
