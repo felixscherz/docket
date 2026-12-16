@@ -372,7 +372,7 @@ function Composer({ s, disabled, onSend }: { s: Session; disabled: boolean; onSe
       )}
       <div className="composer-bar">
         <span className="muted small">
-          {s.place === "ended" ? "Sending loads the session again first." : "Markdown is fine. Drafts are kept until sent."}
+          {s.place !== "hosted" ? "Sending loads the session again first." : "Markdown is fine. Drafts are kept until sent."}
         </span>
         <button className="primary" disabled={disabled || !text.trim()} onClick={send}>
           {working ? "Queue" : "Send"}

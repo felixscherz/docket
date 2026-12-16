@@ -36,6 +36,9 @@ pub struct SessionView {
     /// Its harness could not be read just now: this is its last known state.
     #[serde(default)]
     pub stale: bool,
+    /// `dk reply` reaches it: docket hosts it, or hosted it and it runs nowhere else.
+    #[serde(default)]
+    pub replyable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

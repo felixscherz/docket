@@ -411,7 +411,13 @@ The CLI stays complete; the web UI uses the same requests.
   the agent's text and tool calls of the running turn, updated as they stream.
 - An open question or permission request, with its options as buttons and, for questions, a text answer.
 - A reply box for hosted sessions, ended ones included (replying loads them again).
-- Sessions running in a TUI or in opencode's service are read-only:
+- NORMATIVE. A session docket hosted and no longer runs gets the reply box wherever its harness lists it,
+  unless it is running somewhere else, where `dk reply` would refuse it:
+  in a pane, in a terminal, in Claude Code's background, or working or waiting in opencode's service.
+  opencode's service lists every stored session, those docket hosted included,
+  so its list cannot tell a session that ended from one idle in a TUI.
+  `dk serve` reports with each session whether it takes a reply (`replyable`), and the page follows it.
+- Other sessions running in a TUI or in opencode's service are read-only:
   the page shows their place, activity, and last message, and names `dk open <session>`,
   but offers no reply.
 - Actions: start a session (`dk run`), reply or answer, cancel a turn, close a session,
@@ -522,6 +528,16 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-16: replying to an opencode session docket hosted before `dk serve` restarted.
+  After a restart, such a session had no reply box in the web UI.
+  opencode's service lists every stored session, so docket saw the session as in the service, not as ended,
+  and the page made every session in the service read-only.
+  `dk reply` already accepted it, since it refuses a session in the service only while it works or waits,
+  and a turn from another client did not fork an opencode session (see direction.md).
+  Now `dk serve` reports whether a session takes a reply, by the same rule as `dk reply`, and the page follows it.
+  Rejected: reporting such a session as `ended`. After `dk open` it may be open in an opencode TUI,
+  and the service cannot tell, so "not running" would be false.
 
 - 2026-12-16: harness commands in the web UI's prompts.
   I want to invoke a skill from a prompt, but nothing showed which skills a project's harness has.

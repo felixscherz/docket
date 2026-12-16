@@ -283,6 +283,7 @@ impl Server {
                 progress: Vec::new(),
                 commands: Vec::new(),
                 stale: false,
+                replyable: false,
             };
             if let Some(hs) = hosted.filter(|hs| hs.alive()) {
                 let r = hs.record();
@@ -366,6 +367,10 @@ impl Server {
                     v.closed = true;
                 }
             }
+            // The same rule as the `reply` request's. opencode's service lists every stored session,
+            // so one docket hosted shows there when it ended; idle, it runs nowhere that blocks a reply.
+            v.replyable =
+                v.place == "hosted" || (v.hosted && self.live_elsewhere(ext, &v).is_none());
             out.push(v);
         }
         out

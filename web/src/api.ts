@@ -38,6 +38,8 @@ export type Session = {
   commands?: AgentCommand[];
   /** Its harness could not be read just now: this is its last known state. */
   stale?: boolean;
+  /** `dk reply` reaches it: docket hosts it, or hosted it and it runs nowhere else. */
+  replyable: boolean;
 };
 
 export type Pr = {
@@ -161,7 +163,7 @@ export function placeLabel(s: Session): string {
     case "background":
       return "Claude Code background";
     case "opencode":
-      return "opencode service";
+      return s.replyable ? "opencode service · replying loads it in docket" : "opencode service";
     case "ended":
       return s.hosted ? "Not running · replying loads it" : "Not running";
     default:
@@ -169,9 +171,9 @@ export function placeLabel(s: Session): string {
   }
 }
 
-/** Sessions docket cannot reply to: they run in a TUI or another harness process. */
+/** Sessions docket cannot reply to: it never hosted them, or they run in a TUI or another harness process. */
 export function readOnly(s: Session): boolean {
-  return !(s.place === "hosted" || (s.place === "ended" && s.hosted));
+  return !s.replyable;
 }
 
 export const harnessLabel: Record<string, string> = {
