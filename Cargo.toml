@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "Track goals, not sessions: goals, their worktrees, and the agent sessions working on them"
 license = "MIT"
+repository = "https://github.com/felixscherz/docket"
+homepage = "https://github.com/felixscherz/docket"
+readme = "README.md"
 
 [lib]
 path = "src/lib.rs"
@@ -34,3 +37,11 @@ toml = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
