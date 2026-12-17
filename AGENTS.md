@@ -31,6 +31,8 @@ docket tracks a project's goals, their workspaces, and the agent sessions workin
 - `cargo test --test e2e -- --ignored` runs against the real adapters; it spends tokens.
 - Every `NORMATIVE` requirement in the spec has a test; keep it that way.
 - `skills/dk/SKILL.md` teaches agents to use `dk`; change it with any command it describes.
+  It is installed with `npx skills add . -g -s dk -a claude-code opencode`, not by `dk`;
+  the installed copy does not follow edits, so reinstall it after changing the skill.
 
 ## Terms
 
