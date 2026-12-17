@@ -48,6 +48,17 @@ enum Cmd {
         #[arg(long)]
         source: Option<String>,
     },
+    /// Add repositories to a goal: a worktree per repository on branch <slug>, made as `dk new` makes them
+    Add {
+        #[arg(
+            value_name = "GOAL",
+            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
+        )]
+        slug: String,
+        /// Repositories of the project to add, as for `dk new --repo`
+        #[arg(value_name = "REPO", required = true)]
+        repos: Vec<String>,
+    },
     /// Print a goal's folder (use `dk cd` through the shell function from `dk shell-init`)
     Path {
         #[arg(
@@ -205,6 +216,7 @@ pub fn run(cli: Cli) -> Result<i32> {
             repos,
             source,
         } => new(&slug, &text, &repos, source.as_deref()),
+        Cmd::Add { slug, repos } => add(&slug, &repos),
         Cmd::Path { slug } => {
             let p = Project::find_cwd()?;
             println!("{}", p.goal_ref(&slug)?.dir.display());
@@ -374,6 +386,17 @@ fn new(slug: &str, text: &str, repos: &[String], source: Option<&str>) -> Result
         println!("  {r}/  worktree on branch {slug}");
     }
     println!("Next: `dk run {slug}` to start an agent on it, or `dk cd {slug}`.");
+    Ok(0)
+}
+
+fn add(goal_ref: &str, repos: &[String]) -> Result<i32> {
+    let project = Project::find_cwd()?;
+    let r = project_req(&project, "add", json!({"slug": goal_ref, "repos": repos}))?;
+    let slug = r["slug"].as_str().unwrap_or(goal_ref);
+    println!("Added to goal {slug}:");
+    for r in repos {
+        println!("  {r}/  worktree on branch {slug}");
+    }
     Ok(0)
 }
 
