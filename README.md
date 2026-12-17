@@ -30,7 +30,11 @@ hosting opencode sessions needs `opencode`.
 cargo install --path .                    # installs dk and docket into ~/.cargo/bin
 eval "$(dk shell-init zsh)"               # in ~/.zshrc: makes `dk cd <slug>` change directory
 dk setup                                  # asks, then adds docket's hook to ~/.claude/settings.json
+npx skills add . -g -s dk -a claude-code opencode   # the dk skill, so agents in a goal know how to use dk
 ```
+
+Run the last line from this repository. `npx skills` copies the skill, so run it again after `skills/dk/` changes;
+`npx skills update` skips skills installed from a local path.
 
 In a project (a folder with your repositories in `repositories/`):
 
