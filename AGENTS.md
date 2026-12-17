@@ -30,6 +30,7 @@ docket tracks a project's goals, their workspaces, and the agent sessions workin
   The page itself has no automated tests yet; check changes to it in a browser.
 - `cargo test --test e2e -- --ignored` runs against the real adapters; it spends tokens.
 - Every `NORMATIVE` requirement in the spec has a test; keep it that way.
+- `skills/dk/SKILL.md` teaches agents to use `dk`; change it with any command it describes.
 
 ## Terms
 
