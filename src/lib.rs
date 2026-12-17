@@ -25,6 +25,7 @@ pub mod workspace;
 use clap::Parser;
 
 pub fn main() -> i32 {
+    cli::complete_if_asked();
     let cli = cli::Cli::parse();
     match cli::run(cli) {
         Ok(code) => code,

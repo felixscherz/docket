@@ -5,6 +5,7 @@ use crate::project::{GoalState, Project};
 use crate::view::{self, GoalView, SessionView};
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
+use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use serde_json::{json, Value};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -42,7 +43,7 @@ enum Cmd {
     New {
         slug: String,
         text: String,
-        #[arg(long = "repo")]
+        #[arg(long = "repo", add = ArgValueCompleter::new(complete_repo))]
         repos: Vec<String>,
         /// Where the goal comes from, such as a ticket link
         #[arg(long)]
@@ -52,17 +53,19 @@ enum Cmd {
     Add {
         #[arg(
             value_name = "GOAL",
+            add = ArgValueCompleter::new(complete_goal),
             help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
         )]
         slug: String,
         /// Repositories of the project to add, as for `dk new --repo`
-        #[arg(value_name = "REPO", required = true)]
+        #[arg(value_name = "REPO", required = true, add = ArgValueCompleter::new(complete_repo))]
         repos: Vec<String>,
     },
     /// Print a goal's folder, or without a goal the project root (`dk cd` goes there through `dk shell-init`)
     Path {
         #[arg(
             value_name = "GOAL",
+            add = ArgValueCompleter::new(complete_goal),
             help = "The goal's slug, or a prefix of its ID as `dk ls` shows it; without it, the project root"
         )]
         slug: Option<String>,
@@ -74,6 +77,7 @@ enum Cmd {
     Cd {
         #[arg(
             value_name = "GOAL",
+            add = ArgValueCompleter::new(complete_goal),
             help = "The goal's slug, or a prefix of its ID as `dk ls` shows it; without it, the project root"
         )]
         slug: Option<String>,
@@ -90,6 +94,7 @@ enum Cmd {
     Edit {
         #[arg(
             value_name = "GOAL",
+            add = ArgValueCompleter::new(complete_goal),
             help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
         )]
         slug: String,
@@ -99,6 +104,7 @@ enum Cmd {
     Run {
         #[arg(
             value_name = "GOAL",
+            add = ArgValueCompleter::new(complete_goal),
             help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
         )]
         slug: String,
@@ -121,6 +127,7 @@ enum Cmd {
     },
     /// A goal (its sessions, last messages, open requests, PRs and CI) or one session
     Show {
+        #[arg(add = ArgValueCompleter::new(complete_goal))]
         target: String,
         #[arg(long)]
         json: bool,
@@ -162,6 +169,7 @@ enum Cmd {
     Done {
         #[arg(
             value_name = "GOAL",
+            add = ArgValueCompleter::new(complete_goal),
             help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
         )]
         slug: String,
@@ -207,6 +215,67 @@ fn project_req(project: &Project, cmd: &str, extra: Value) -> Result<Value> {
         }
     }
     request(req)
+}
+
+/// Set by the shell to the shell's name when it asks `dk` for completions (clap_complete's dynamic completion).
+pub const COMPLETE_ENV: &str = "DOCKET_COMPLETE";
+
+/// Answers a completion request and exits when `DOCKET_COMPLETE` is set; otherwise returns.
+pub fn complete_if_asked() {
+    clap_complete::CompleteEnv::with_factory(<Cli as clap::CommandFactory>::command)
+        .var(COMPLETE_ENV)
+        .bin("dk")
+        .completer("dk")
+        .complete();
+}
+
+/// Names starting with `current`, as completion candidates.
+fn candidates(
+    names: impl IntoIterator<Item = String>,
+    current: &std::ffi::OsStr,
+) -> Vec<CompletionCandidate> {
+    let current = current.to_string_lossy();
+    names
+        .into_iter()
+        .filter(|n| n.starts_with(current.as_ref()))
+        .map(CompletionCandidate::new)
+        .collect()
+}
+
+/// The slugs of the project's active goals; nothing outside a project.
+fn complete_goal(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Ok(p) = Project::find_cwd() else {
+        return Vec::new();
+    };
+    candidates(p.goals().into_iter().map(|g| g.file.slug), current)
+}
+
+/// The project's repository names, as `dk new --repo` accepts them; nothing outside a project.
+fn complete_repo(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Ok(p) = Project::find_cwd() else {
+        return Vec::new();
+    };
+    candidates(p.repo_names(), current)
+}
+
+/// The completion registration for `shell`, as `dk` prints it when asked with `DOCKET_COMPLETE`.
+/// In zsh it registers only when `compinit` has run, so the eval never fails.
+fn completion_registration(shell: &str) -> Result<String> {
+    let out = Command::new(std::env::current_exe()?)
+        .env(COMPLETE_ENV, shell)
+        .output()?;
+    if !out.status.success() {
+        bail!(
+            "could not generate {shell} completion: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let script = String::from_utf8(out.stdout)?;
+    Ok(if shell == "zsh" {
+        format!("if (( $+functions[compdef] )); then\n{script}\nfi\n")
+    } else {
+        script
+    })
 }
 
 /// Set by the shell function from `dk shell-init` when it runs `dk cd`, which then prints only the folder.
@@ -272,6 +341,9 @@ pub fn run(cli: Cli) -> Result<i32> {
                 bail!("supported shells: zsh, bash");
             }
             print!("{}", shell_function());
+            if shell != "sh" {
+                print!("{}", completion_registration(&shell)?);
+            }
             Ok(0)
         }
         Cmd::Edit { slug } => edit(&slug),
