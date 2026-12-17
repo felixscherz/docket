@@ -1,4 +1,5 @@
-//! Creating a goal's workspace (`dk new`) and the git side of closing it (`dk done`).
+//! Creating a goal's workspace (`dk new`), adding repositories to it (`dk add`),
+//! and the git side of closing it (`dk done`).
 
 use crate::git::{self, git};
 use crate::project::{valid_slug, write_toml, Goal, GoalFile, GoalState, Project, RepoDir};
@@ -13,7 +14,7 @@ pub struct NewGoal<'a> {
     pub source: Option<&'a str>,
 }
 
-/// What `dk new` made, so a failure can take it back.
+/// What `dk new` or `dk add` made, so a failure can take it back.
 #[derive(Default)]
 struct Created {
     worktrees: Vec<(PathBuf, PathBuf, String)>, // (repo, worktree, branch)
@@ -105,6 +106,79 @@ pub fn create_goal(project: &Project, req: &NewGoal) -> Result<Goal> {
         bail!(msg);
     }
     Ok(goal)
+}
+
+/// Add worktrees of `repos` to an active goal, as `dk new` makes them, and list them in `goal.toml`.
+/// All or nothing for these repositories: on failure their worktrees and branches are removed
+/// and `goal.toml` is restored; the goal's other worktrees are never touched.
+/// The caller holds the goal's lock, so nothing closes the goal or adds to it meanwhile.
+pub fn add_repos(project: &Project, goal: &mut Goal, repos: &[String]) -> Result<()> {
+    let slug = goal.file.slug.clone();
+    if repos.is_empty() {
+        bail!("name at least one repository to add");
+    }
+    if goal.file.state != GoalState::Active {
+        bail!(
+            "goal {slug} is {}, not active; repositories can only be added to an active goal",
+            match goal.file.state {
+                GoalState::Creating => "still being created (or its creation stopped partway)",
+                GoalState::Closing => "being closed",
+                GoalState::Active => "active",
+            }
+        );
+    }
+    let mut dirs = Vec::new();
+    for (i, repo) in repos.iter().enumerate() {
+        if repos[..i].contains(repo) {
+            bail!("{repo}: named twice");
+        }
+        if goal.file.repos.contains(repo) {
+            bail!("{repo}: already in goal {slug}");
+        }
+        let wt = goal.dir.join(repo);
+        if wt.symlink_metadata().is_ok() {
+            bail!("{repo}: {} already exists", wt.display());
+        }
+        dirs.push((repo.clone(), project.repo(repo)?));
+    }
+
+    // Listed before the worktrees exist, so `dk done` still finds them if this is killed partway.
+    let before = goal.file.repos.clone();
+    goal.file.repos.extend(repos.iter().cloned());
+    goal.save()?;
+
+    let mut created = Created::default();
+    let result = (|| -> Result<()> {
+        for (repo, rd) in &dirs {
+            add_worktree(project, repo, rd, &slug, &goal.dir, &mut created)?;
+        }
+        for (repo, _) in &dirs {
+            run_setup(project, goal, repo)?;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        let mut leftovers = remove_worktrees(&created);
+        goal.file.repos = before;
+        if let Err(se) = goal.save() {
+            leftovers.push(format!(
+                "{} still lists {} ({se:#})",
+                goal.dir.join(".goal/goal.toml").display(),
+                repos.join(", ")
+            ));
+        }
+        let msg = if leftovers.is_empty() {
+            format!("{e:#}\nNothing was added; the goal's other worktrees are unchanged.")
+        } else {
+            format!(
+                "{e:#}\nRolling back failed; left behind:\n  {}",
+                leftovers.join("\n  ")
+            )
+        };
+        bail!(msg);
+    }
+    Ok(())
 }
 
 fn add_worktree(
@@ -454,6 +528,15 @@ pub fn copy_worktreeinclude(repo: &Path, worktree: &Path) -> Result<Vec<String>>
 
 /// Remove what `create_goal` made; return what could not be removed.
 fn rollback(goal_dir: &Path, created: &Created) -> Vec<String> {
+    let mut left = remove_worktrees(created);
+    if std::fs::remove_dir_all(goal_dir).is_err() && goal_dir.exists() {
+        left.push(format!("folder {}", goal_dir.display()));
+    }
+    left
+}
+
+/// Remove the worktrees and branches in `created`; return what could not be removed.
+fn remove_worktrees(created: &Created) -> Vec<String> {
     let mut left = Vec::new();
     for (repo, wt, branch) in created.worktrees.iter().rev() {
         let wt_s = wt.to_string_lossy().to_string();
@@ -463,9 +546,6 @@ fn rollback(goal_dir: &Path, created: &Created) -> Vec<String> {
         if git(repo, &["branch", "-D", branch]).is_err() && git::branch_exists_local(repo, branch) {
             left.push(format!("branch {branch} in {}", repo.display()));
         }
-    }
-    if std::fs::remove_dir_all(goal_dir).is_err() && goal_dir.exists() {
-        left.push(format!("folder {}", goal_dir.display()));
     }
     left
 }
