@@ -169,6 +169,8 @@ pub struct Server {
     baseline: AtomicBool,
     /// The last gathered harness state, reused by requests for a moment.
     ext_cache: Mutex<Option<(std::time::Instant, Ext)>>,
+    /// One lock per goal folder, held by `dk done` and `dk add`, so neither runs while the other changes the goal.
+    goal_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 fn projects() -> Vec<PathBuf> {
@@ -1183,9 +1185,45 @@ impl Server {
                 ));
                 Ok(json!({"dir": goal.dir, "repos": repos, "handle": project.goal_handle(&slug)}))
             }
+            "add" => {
+                let repos: Vec<String> = req["repos"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let slug = project
+                    .goal_ref(req["slug"].as_str().unwrap_or(""))?
+                    .file
+                    .slug;
+                let lock = self.goal_lock(&project.goal_dir(&slug));
+                let _held = lock.lock().await;
+                // Read again under the lock: a `dk done` or `dk add` may have changed it meanwhile.
+                let mut goal = project.goal(&slug)?;
+                let (p2, r2) = (project.clone(), repos.clone());
+                let goal = tokio::task::spawn_blocking(move || {
+                    crate::workspace::add_repos(&p2, &mut goal, &r2).map(|_| goal)
+                })
+                .await??;
+                crate::changes::notify();
+                for r in &repos {
+                    emit(Event::new(
+                        "worktree.created",
+                        &project.root,
+                        Some(&slug),
+                        None,
+                        json!({"repo": r, "path": goal.dir.join(r), "branch": slug}),
+                    ));
+                }
+                Ok(json!({"slug": slug, "dir": goal.dir, "repos": repos}))
+            }
             "done" => {
                 let slug = req["slug"].as_str().unwrap_or("").to_string();
                 let force = req["force"].as_bool().unwrap_or(false);
+                let lock = self.goal_lock(&project.goal_dir(&project.goal_slug(&slug)?));
+                let _held = lock.lock().await;
                 self.done(&project, &ext, &slug, force).await
             }
             "close" => {
@@ -1307,6 +1345,16 @@ impl Server {
             }
             other => bail!("unknown request {other:?}"),
         }
+    }
+
+    /// The lock of the goal in `dir`, made on first use.
+    fn goal_lock(&self, dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        self.goal_locks
+            .lock()
+            .unwrap()
+            .entry(dir.to_path_buf())
+            .or_default()
+            .clone()
     }
 
     /// `dk done`: check, stop the goal's sessions, remove its worktrees, archive it.

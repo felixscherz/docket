@@ -243,6 +243,7 @@ dk init                                    # make this directory a project
 dk setup                                   # install the Claude Code hook, after confirming
 dk repo add <url> [<name>]                 # clone a repository, bare, into repositories/<name>.git
 dk new <slug> <text> [--repo <repo>]…      # goal folder, GOAL.md with <text>, a worktree per repo
+dk add <slug> <repo>…                      # a worktree per repo added to a goal that exists
 dk cd <slug>                               # shell function: cd into the goal folder
 dk edit <slug>                             # open the goal folder in my editor
 dk run <slug> [<prompt>] [--tui]           
@@ -358,6 +359,35 @@ and exits non-zero with the cause; for a failed `setup.sh`, the cause includes t
 If removing fails too, it prints every path and branch left behind.
 If `dk new` is killed, the goal stays in state `creating`:
 `dk ls` shows it as incomplete, and `dk done --force` removes it.
+
+### Adding repositories to a goal: `dk add` (NORMATIVE)
+
+When a goal's scope grows, `dk add <slug> <repo>…` gives it a worktree per named repository,
+made as `dk new` makes one. `<slug>` is a slug or an ID prefix, as for every goal argument.
+It runs in `dk serve`, holding the goal's lock, which `dk done` holds too, so neither runs while the other changes the goal.
+
+1. Refuse, changing nothing, when the goal is not `active` (`creating` or `closing`),
+   a repository is named twice or is already in `goal.toml`'s `repos`,
+   `goals/<slug>/<repo>` exists, or a repository is unknown or both bare and a checkout.
+2. Add the repositories to `goal.toml`'s `repos`, before any worktree is made.
+3. For each repository, in the order named, `dk new`'s steps 3 to 6:
+   fetch and take the base (never falling back to a local branch),
+   create the worktree `goals/<slug>/<repo>` on a new branch `<slug>` from the base (stop if the branch exists locally or on the remote),
+   copy `.worktreeinclude` files, and put the overlay files in.
+4. When every new worktree is made, run each new repository's `setup.sh`, in the order named,
+   with the same environment as for `dk new`.
+5. Emit `worktree.created` per repository, with the same data as `dk new`,
+   and print `  <repo>/  worktree on branch <slug>` per repository.
+
+When a step fails, `dk add` removes the worktrees and branches it created,
+puts `goal.toml`'s `repos` back as they were, and exits non-zero with the cause;
+for a failed `setup.sh`, the cause includes the end of its output.
+The goal's other worktrees are never touched.
+If removing fails too, it prints every path and branch left behind.
+If `dk add` is killed, the repositories stay listed in `goal.toml`, so `dk done` removes what was made of them;
+a listed repository whose worktree is missing does not stop `dk done`.
+
+Sessions running in the goal see the new folder; nothing restarts them.
 
 ### Overlays (NORMATIVE)
 
@@ -608,6 +638,7 @@ Node is required on the machine for the Claude Code adapter.
   a goal from a bare repository, overlays (nested, symlinked and `.copy`, a clash with a tracked file,
   excludes that keep `git status` clean and `dk done` willing),
   `setup.sh` (its environment and order, a failure rolling back every worktree, a file that is not executable),
+  `dk add` (each refusal, a branch on origin, a failed `setup.sh` leaving the other worktrees, a race with `dk done`),
   port offsets (the smallest free one, freed by `dk done`, in the fake agent's environment),
   the change summary (committed, uncommitted, untracked, a base that cannot be resolved),
   each refusal of `dk done`, a squash merge, a remote branch deleted after merging,
@@ -651,6 +682,20 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-17: dk add.
+  A goal's scope grows, and an agent working in it finds it needs another repository,
+  but only `dk new --repo` made a goal's worktrees, so the only way was making a new goal or a worktree by hand.
+  `dk add <slug> <repo>…` gives an active goal a worktree per repository, made exactly as `dk new` makes one,
+  and lists it in `goal.toml`.
+  It runs in `dk serve`, like `dk new` and `dk done`, so the web UI can offer it later,
+  and it holds a lock per goal that `dk done` now holds too.
+  It is all or nothing for the repositories it adds, and never touches the goal's other worktrees.
+  The repositories are listed before their worktrees are made, so a `dk add` that is killed leaves nothing `dk done` misses.
+  Rejected: running it in the CLI process, which cannot take the goal lock in `dk serve`
+  and could race `dk done`; keeping the repositories that succeeded when a later one fails,
+  which breaks "succeeds fully or leaves nothing" and leaves me to work out what was added.
+  A web UI button for it is left for later.
 
 - 2026-12-17: goal IDs.
   Some slugs, ticket keys among them, are awkward to type.
