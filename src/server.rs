@@ -164,6 +164,8 @@ pub struct Server {
     busy: Mutex<HashMap<String, bool>>,
     hooks: Mutex<HashMap<String, Hook>>,
     forge: Mutex<HashMap<(PathBuf, String), ForgeEntry>>,
+    /// Change summaries per worktree; None when its base cannot be resolved.
+    changes: Mutex<HashMap<PathBuf, Option<crate::workspace::Changes>>>,
     baseline: AtomicBool,
     /// The last gathered harness state, reused by requests for a moment.
     ext_cache: Mutex<Option<(std::time::Instant, Ext)>>,
@@ -449,11 +451,13 @@ impl Server {
                     }
                     None => (None, None),
                 };
+                let changes = self.changes_of(project, &wt, r);
                 RepoView {
                     repo: r.clone(),
                     branch,
                     pr,
                     forge_error,
+                    changes,
                 }
             })
             .collect();
@@ -471,9 +475,40 @@ impl Server {
             sessions,
             repos,
             harness_errors: harness_errors(&project.root, ext),
+            port_offset: goal.file.port_offset,
         };
         v.derive_status();
         v
+    }
+
+    /// A worktree's change summary, from the cache `refresh_changes` keeps, computed on a miss.
+    fn changes_of(
+        &self,
+        project: &Project,
+        wt: &Path,
+        repo: &str,
+    ) -> Option<crate::workspace::Changes> {
+        if let Some(c) = self.changes.lock().unwrap().get(wt) {
+            return c.clone();
+        }
+        let c = crate::workspace::changes(project, wt, repo);
+        self.changes
+            .lock()
+            .unwrap()
+            .insert(wt.to_path_buf(), c.clone());
+        c
+    }
+
+    /// Recompute every active goal's change summaries; true when any differs from the cache.
+    fn refresh_changes(&self, project: &Project, goal: &Goal) -> bool {
+        let mut changed = false;
+        for r in &goal.file.repos {
+            let wt = goal.dir.join(r);
+            let c = crate::workspace::changes(project, &wt, r);
+            let prev = self.changes.lock().unwrap().insert(wt, c.clone());
+            changed |= prev.map(|p| p != c).unwrap_or(true);
+        }
+        changed
     }
 
     // ---------- forge ----------
@@ -569,6 +604,9 @@ impl Server {
                 continue;
             };
             for goal in project.goals() {
+                if goal.file.state == GoalState::Active {
+                    changed |= self.refresh_changes(&project, &goal);
+                }
                 let views = self.session_views(&project, &goal, &ext, false);
                 for v in views {
                     let prev = self
@@ -1079,17 +1117,7 @@ impl Server {
                 Ok(json!({}))
             }
             "repos" => {
-                let dir = project.root.join(&project.config.repositories);
-                let mut names: Vec<String> = std::fs::read_dir(&dir)
-                    .map(|rd| {
-                        rd.flatten()
-                            .filter(|e| e.path().join(".git").exists())
-                            .map(|e| e.file_name().to_string_lossy().to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                names.sort();
-                Ok(json!({"repos": names, "harness": project.config.harness}))
+                Ok(json!({"repos": project.repo_names(), "harness": project.config.harness}))
             }
             "new" => {
                 let slug = req["slug"].as_str().unwrap_or("").to_string();

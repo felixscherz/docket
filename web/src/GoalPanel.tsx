@@ -4,6 +4,7 @@ import { activityLabel, harnessLabel, readOnly, statusLabel } from "./api";
 import { SessionDetail } from "./SessionDetail";
 import { StartSession } from "./StartSession";
 import { DoneDialog } from "./DoneDialog";
+import { changesLong } from "./GoalList";
 
 const rank: Record<string, number> = {
   waiting: 0,
@@ -63,6 +64,9 @@ export function GoalPanel({
               <span key={r.repo} className="repo">
                 <span className="mono">{r.repo}</span>
                 <span className="muted mono">{r.branch ?? "no branch"}</span>
+                <span className="muted mono" title="since the base branch, committed and uncommitted">
+                  {changesLong(r.changes)}
+                </span>
                 {r.pr ? (
                   <a href={r.pr.url} target="_blank" rel="noreferrer" className={`pr pr-${r.pr.state}`}>
                     PR #{r.pr.number} · {r.pr.state}
@@ -80,6 +84,12 @@ export function GoalPanel({
               </span>
             ))}
           </div>
+          {goal.port_offset != null && (
+            <p className="muted small">
+              Port offset <span className="mono">{goal.port_offset}</span> (
+              <span className="mono">DOCKET_PORT_OFFSET</span>)
+            </p>
+          )}
           {goal.harness_errors?.map((e) => (
             <p key={e} className="error-text small">
               {e}

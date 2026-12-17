@@ -258,6 +258,12 @@ impl Agent {
             }
             return;
         }
+        if text == "env" {
+            let offset = std::env::var("DOCKET_PORT_OFFSET").unwrap_or_else(|_| "unset".into());
+            chunk(session, &format!("DOCKET_PORT_OFFSET={offset}"));
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
         if text == "question" {
             self.next_id += 1;
             let rid = self.next_id;

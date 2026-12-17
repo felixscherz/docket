@@ -119,6 +119,8 @@ follows the sessions it does not host (TUIs in my panes, the harnesses' backgrou
 and emits events that commands I configure act on.
 I manage goals from the command line with `dk ls`, `dk show`, and `dk reply`;
 going deep is the harness TUI's job, and docket hands a session over to it.
+Revised 2026-12-16: the web UI is the main place I work with agents, going deep included,
+and the harness TUI is a fallback (see [vision.md](vision.md)).
 
 The design is in [specs/docket.md](specs/docket.md).
 
@@ -151,6 +153,10 @@ Where a decision was revised, the revision says what changed and why.
   `dk ls`, `dk show`, `dk reply`.
   No chat interface and no dashboard in the first build;
   diving deep is the harness's concern.
+  Revised 2026-12-16: the web UI is the main place I work with agents, going deep included;
+  the harness's TUI is a fallback and may be dropped later.
+  The harness is becoming a detail (see [vision.md](vision.md), The bet),
+  so the conversation docket shows is what lasts. The CLI stays for managing goals.
 - **The goal view shows each session's last message** and any open request.
   Revised 2026-12-16 for the web UI, which I now prefer for working:
   it shows each session's whole conversation, read from the harness's store; the CLI keeps the last message.
@@ -206,6 +212,29 @@ Where a decision was revised, the revision says what changed and why.
 - **Worktree setup through `.worktreeinclude`** (2026-12-15),
   the convention Conductor, Kepler, and Claude Code's desktop app share.
   No setup script: agents set up the rest themselves.
+  Revised 2026-12-16: overlays and a setup script (below) set up worktrees;
+  `.worktreeinclude` stays for repositories that are checkouts, and bare ones have nothing for it to copy.
+- **Repositories are bare clones** (2026-12-16), `repositories/<repo>.git`, added with `dk repo add <url>`.
+  Every change happens in a goal's worktree; there is no checkout beside them to drift or to work in by mistake.
+  Checkouts in `repositories/<repo>/` keep working.
+  The cost: going deep in one repository also happens in a goal.
+- **Overlays set up a goal's worktrees** (2026-12-16).
+  The project keeps the files a repository's worktrees need and git does not have,
+  such as `.env.local`, in `overlays/<repo>/`.
+  `dk new` links each file into every new worktree, copies those named `*.copy` (without the suffix),
+  and then runs `overlays/<repo>/setup.sh` if there is one.
+  docket adds the files to the repository's excludes, so they are never committed
+  and never count as uncommitted work.
+  Revises "No setup script": some repositories need dependencies installed or a database seeded
+  before an agent can test anything, and the agent should not have to work that out each time.
+- **Each goal gets a port offset** (2026-12-16), 100, 200, and so on, unique among the project's open goals.
+  `setup.sh` and every session docket starts get it as `DOCKET_PORT_OFFSET`,
+  so goals running dev servers side by side do not collide on ports.
+  What to do with it is the repository's business.
+- **Per-goal MCP servers and skills wait** (2026-12-16).
+  Choosing for each goal which of the project's MCP servers and skills its sessions get was considered
+  and left for later. The agent context still comes from the project root.
+- **`GOAL.md` stays freeform** (2026-12-16): no template.
 - **Rust** (2026-12-15).
   Handlers are commands, so in-process TypeScript plugins are not needed,
   and ACP has an official Rust crate.

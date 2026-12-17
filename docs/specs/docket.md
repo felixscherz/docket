@@ -98,18 +98,24 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 ```
 <project>/
 ├── docket.toml
-├── repositories/<repo>/            source checkouts; the folder is configurable
+├── repositories/                   the folder is configurable
+│   ├── <repo>.git/                 a bare clone, made by `dk repo add`
+│   └── <repo>/                     or a checkout
+├── overlays/<repo>/                files every new worktree of <repo> gets, and setup.sh
 └── goals/
     ├── <slug>/
     │   ├── GOAL.md                 what should be achieved; written by `dk new`, then by me and agents
     │   ├── .goal/
-    │   │   ├── goal.toml           slug, title, source, repos, state, created
+    │   │   ├── goal.toml           slug, title, source, repos, state, created, port_offset
     │   │   └── sessions/<id>.toml  one per session docket has seen
     │   └── <repo>/                 worktree of repositories/<repo>, branch <slug>
     └── .archive/<slug>/            GOAL.md and .goal/ of a closed goal
 ```
 
 - NORMATIVE. `goal.toml` has a `state` of `creating`, `active`, or `closing`.
+- NORMATIVE. A repository named `<repo>` is `repositories/<repo>.git`, a bare clone,
+  or `repositories/<repo>/`, a checkout. When both exist, every command that uses `<repo>` fails and names both.
+  `<repo>` never includes `.git`.
 - NORMATIVE. A session record holds the harness, the session ID, whether docket hosts it,
   the last agent message, any open request, queued replies, when I last looked,
   and when I closed it, if I did.
@@ -223,6 +229,7 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
 ```sh
 dk init                                    # make this directory a project
 dk setup                                   # install the Claude Code hook, after confirming
+dk repo add <url> [<name>]                 # clone a repository, bare, into repositories/<name>.git
 dk new <slug> <text> [--repo <repo>]…      # goal folder, GOAL.md with <text>, a worktree per repo
 dk cd <slug>                               # shell function: cd into the goal folder
 dk edit <slug>                             # open the goal folder in my editor
@@ -249,10 +256,28 @@ dk web                                     # open the web UI in the browser
   With `--tui` it replaces itself with the harness's TUI in this pane, in the goal folder.
 - `dk ls` shows, per goal:
   the goal's state (needs me, working, idle, merged and ready for `dk done`),
-  its sessions' activity, and per repository the PR and CI status.
+  its sessions' activity, and per repository the PR and CI status and the change summary.
   A goal needs me when a session is `waiting`, `unread`, `interrupted`, or `error`, or CI is red.
-- `dk show` shows each session's place, activity, last agent message,
+- NORMATIVE. The **change summary** of a worktree is the files changed, lines added, and lines removed
+  between its working tree and the merge base of its HEAD with the repository's base
+  (`origin/<default branch>`, or the override), as `git diff --shortstat <merge-base>` counts them:
+  committed and uncommitted changes to tracked files, untracked files not counted.
+  It shows `?` when the base cannot be resolved.
+  `dk serve` refreshes it with the forge poll and when the worktree changes; computing it never fetches.
+- `dk show` shows the goal's port offset, and each session's place, activity, last agent message,
   an open request with its numbered options, and queued replies.
+
+#### `dk repo add` (NORMATIVE)
+
+1. `<name>` defaults to the last path segment of `<url>` without `.git`.
+   Refuse if `repositories/<name>.git` or `repositories/<name>` exists.
+2. `git clone --bare <url> repositories/<name>.git`.
+3. Set `remote.origin.fetch` to `+refs/heads/*:refs/remotes/origin/*`, `git fetch origin --prune`,
+   and `git remote set-head origin --auto`.
+4. Delete the local branches the bare clone made from the remote's branches,
+   so a branch exists locally only when a goal made it.
+
+When a step fails, it removes `repositories/<name>.git` and exits non-zero with the cause.
 
 #### `dk reply` (NORMATIVE)
 
@@ -301,24 +326,63 @@ Otherwise it loads the session into a new adapter process.
 ### Creating a goal: `dk new` (NORMATIVE)
 
 1. Refuse if `goals/<slug>/` or the archive entry for `<slug>` exists.
-2. Write `goal.toml` with state `creating`.
+2. Write `goal.toml` with state `creating` and the goal's port offset (see Port offsets).
 3. For each repository: `git fetch origin`, then `git remote set-head origin --auto`,
    and take the base from `refs/remotes/origin/HEAD`, unless `docket.toml` overrides it.
    If the fetch fails, stop; never fall back to a local branch.
 4. Create the worktree `goals/<slug>/<repo>` on a new branch `<slug>` from the base.
    If the branch exists locally or on the remote, stop.
-5. Copy the files named by the repository's `.worktreeinclude` from its checkout:
+5. For a repository that is a checkout, copy the files named by its `.worktreeinclude`:
    a file is copied when it is ignored by git and matches a pattern in `.worktreeinclude`,
    which uses `.gitignore` syntax.
-   No `.worktreeinclude`, no copying.
-6. Write `GOAL.md` with `<text>`, set the state to `active`,
+   No `.worktreeinclude`, or a bare repository, no copying.
+6. Put the repository's overlay files into the worktree (see Overlays).
+7. When every worktree is made, run each repository's `setup.sh`, in the order the repositories were named.
+8. Write `GOAL.md` with `<text>`, set the state to `active`,
    and emit `worktree.created` per repository and `goal.created`.
 
 When a step fails, `dk new` removes the worktrees and branches it created and the goal folder,
-and exits non-zero with the cause.
+and exits non-zero with the cause; for a failed `setup.sh`, the cause includes the end of its output.
 If removing fails too, it prints every path and branch left behind.
 If `dk new` is killed, the goal stays in state `creating`:
 `dk ls` shows it as incomplete, and `dk done --force` removes it.
+
+### Overlays (NORMATIVE)
+
+`overlays/<repo>/` at the project root holds what every new worktree of `<repo>` needs and git does not have.
+No folder, nothing to do.
+
+- Every file in it, at any depth, except `setup.sh` at its top, goes to the same relative path in the worktree,
+  creating folders as needed.
+  A file whose name ends in `.copy` is copied, without the suffix;
+  every other file becomes a symlink to the overlay file's absolute path.
+- An overlay never replaces a file: when the path exists in the worktree,
+  tracked or copied through `.worktreeinclude`, `dk new` fails and names it.
+- Each path is added to the repository's `info/exclude`, once, as `/<path>`,
+  so it never shows in `git status` and `git add -A` never stages it.
+  So `dk done` does not count overlay files as uncommitted work,
+  and what an agent changed in a copied file is gone after `dk done`.
+- `setup.sh`, when it exists, runs in the worktree after every worktree of the goal has its overlay files.
+  If it is not executable, `dk new` fails and says so.
+  Its environment has `DOCKET_PROJECT_DIR`, `DOCKET_GOAL` (the slug), `DOCKET_GOAL_DIR`, `DOCKET_REPO`,
+  and `DOCKET_PORT_OFFSET`, paths absolute.
+  A non-zero exit fails `dk new`. There is no timeout.
+
+Guidance: a symlinked file is shared by every goal, so editing it in one goal changes it in all of them;
+a file an agent or `setup.sh` may change belongs in a `.copy`.
+Overlays apply when a worktree is made; a goal that exists gets later changes only through its symlinks.
+
+### Port offsets (NORMATIVE)
+
+- A goal's port offset is the smallest multiple of 100, from 100,
+  that no other goal folder in `goals/` holds, whatever its state.
+  Archived goals hold none, so `dk done` frees its offset.
+  A goal made before port offsets existed holds none and gets none.
+- `dk serve` assigns offsets one goal at a time per project, so two goals created at once never share one.
+- `DOCKET_PORT_OFFSET` is set for `setup.sh` and for every process docket starts for the goal's sessions:
+  the adapters `dk serve` runs and the TUIs of `dk run --tui` and `dk open`.
+  A session I start by hand does not have it; it is in `.goal/goal.toml`,
+  and `setup.sh` can write it where the repository reads its ports.
 
 ### Closing a goal: `dk done` (NORMATIVE)
 
@@ -404,7 +468,8 @@ The CLI stays complete; the web UI uses the same requests.
 
 #### What it shows and does (NORMATIVE)
 
-- Goals of every project `dk serve` knows, those needing me first, with their status, PRs, and CI.
+- Goals of every project `dk serve` knows, those needing me first,
+  with their status, PRs, CI, and change summaries per repository, and the goal's port offset.
 - A goal's sessions, closed ones behind a count.
 - A session's conversation, rendered as Markdown (see below); the CLI keeps showing the last message.
 - Progress of a hosted session while its turn runs:
@@ -527,6 +592,12 @@ Node is required on the machine for the Claude Code adapter.
 - Git tests on temporary repositories with a bare remote:
   a default branch of `develop`, a stale `origin/HEAD`, an unreachable remote,
   an existing branch with rollback, a `.worktreeinclude`,
+  `dk repo add` (a `develop` default, a failed clone leaving nothing, a name in use),
+  a goal from a bare repository, overlays (nested, symlinked and `.copy`, a clash with a tracked file,
+  excludes that keep `git status` clean and `dk done` willing),
+  `setup.sh` (its environment and order, a failure rolling back every worktree, a file that is not executable),
+  port offsets (the smallest free one, freed by `dk done`, in the fake agent's environment),
+  the change summary (committed, uncommitted, untracked, a base that cannot be resolved),
   each refusal of `dk done`, a squash merge, a remote branch deleted after merging,
   and `dk done` resumed after stopping partway.
 - The forge and the harness discovery behind interfaces,
@@ -546,6 +617,8 @@ headless runs started by webhooks or CI, fetching tickets,
 pi (through `pi-acp`; nothing here may rule it out),
 a launchd service for `dk serve`, remote agents,
 sessions scoped to one repository within a goal,
+choosing MCP servers and skills per goal, a template for `GOAL.md`, a prefix for goal branches,
+converting a checkout in `repositories/` to a bare clone (`dk repo add` it again under the same name after moving the checkout away),
 and stopping idle hosted adapters without `dk close`.
 
 ## Open questions
@@ -566,6 +639,20 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-16: bare repositories, overlays, port offsets, and change summaries.
+  Worktrees came from checkouts in `repositories/`, which drift and invite working outside a goal,
+  and `.worktreeinclude` could only copy ignored files that sat in such a checkout.
+  Repositories are now bare clones made by `dk repo add`; checkouts keep working.
+  The files a worktree needs and git lacks live in `overlays/<repo>/`, linked or copied into each new worktree
+  and excluded from git, and an optional `setup.sh` does the rest,
+  so an agent does not have to work out the setup in every goal.
+  Each goal gets a port offset, so dev servers of goals side by side do not collide.
+  `dk ls` and the web UI show per worktree how much changed since the base.
+  Rejected: shipping each goal a chosen subset of the project's MCP servers and skills (left for later);
+  a `GOAL.md` template (I keep it freeform);
+  a setup failure leaving the goal in place with a warning (it breaks "succeeds fully or leaves nothing");
+  overlay files left visible to git (an agent's `git add -A` would commit secrets, and `dk done` would refuse forever).
 
 - 2026-12-16: the whole conversation in the web UI.
   Showing only the last message hid whether an agent was still working:

@@ -1,4 +1,4 @@
-import type { Goal, Project } from "./api";
+import type { Changes, Goal, Project } from "./api";
 import { statusLabel } from "./api";
 import type { ProjectGoals } from "./App";
 
@@ -72,6 +72,17 @@ export function GoalList({
                     {c.working > 0 && <span className="meta info">{c.working} working</span>}
                     {c.total === 0 && <span className="meta">no sessions</span>}
                     {g.repos
+                      .filter((r) => r.changes && r.changes.files > 0)
+                      .map((r) => (
+                        <span
+                          key={`changes-${r.repo}`}
+                          className="meta mono"
+                          title={`${r.repo}: ${changesLong(r.changes)} since the base`}
+                        >
+                          {g.repos.length > 1 ? `${r.repo} ` : ""}+{r.changes!.added} −{r.changes!.removed}
+                        </span>
+                      ))}
+                    {g.repos
                       .filter((r) => r.pr)
                       .map((r) => (
                         <span key={r.repo} className={`meta ci-${r.pr!.ci}`}>
@@ -86,6 +97,12 @@ export function GoalList({
       ))}
     </nav>
   );
+}
+
+export function changesLong(c: Changes | null) {
+  if (!c) return "changes unknown: the base branch cannot be resolved";
+  if (c.files === 0) return "no changes";
+  return `+${c.added} −${c.removed} in ${c.files} file${c.files === 1 ? "" : "s"}`;
 }
 
 export function ciShort(ci: string) {
