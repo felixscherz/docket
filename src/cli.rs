@@ -48,23 +48,29 @@ enum Cmd {
         #[arg(long)]
         source: Option<String>,
     },
-    /// Print a goal's folder (use `dk cd` through the shell function from `dk shell-init`)
+    /// Print a goal's folder, or without a goal the project root (`dk cd` goes there through `dk shell-init`)
     Path {
         #[arg(
             value_name = "GOAL",
-            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
+            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it; without it, the project root"
         )]
-        slug: String,
+        slug: Option<String>,
+        /// The project root, the folder with docket.toml (the same as giving no goal)
+        #[arg(long, conflicts_with = "slug")]
+        root: bool,
     },
-    /// Without the shell function: print the folder to cd into
+    /// Go to a goal's folder, or without a goal to the project root (needs the shell function from `dk shell-init`)
     Cd {
         #[arg(
             value_name = "GOAL",
-            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
+            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it; without it, the project root"
         )]
-        slug: String,
+        slug: Option<String>,
+        /// The project root, the folder with docket.toml (the same as giving no goal)
+        #[arg(long, conflicts_with = "slug")]
+        root: bool,
     },
-    /// Print the shell function that makes `dk cd <slug>` change directory
+    /// Print the shell function that makes `dk cd` change directory
     ShellInit {
         #[arg(default_value = "zsh")]
         shell: String,
@@ -192,6 +198,38 @@ fn project_req(project: &Project, cmd: &str, extra: Value) -> Result<Value> {
     request(req)
 }
 
+/// Set by the shell function from `dk shell-init` when it runs `dk cd`, which then prints only the folder.
+const SHELL_FUNCTION_ENV: &str = "DOCKET_SHELL_FUNCTION";
+
+/// The folder `dk path` prints and `dk cd` goes to: the goal's folder, or without a goal the project root.
+fn target_dir(goal: Option<&str>) -> Result<PathBuf> {
+    let p = Project::find_cwd()?;
+    match goal {
+        Some(g) => Ok(p.goal_ref(g)?.dir),
+        None => Ok(p.root),
+    }
+}
+
+/// The shell function `dk shell-init` prints (zsh, bash, and POSIX sh).
+/// `dk cd …` changes directory only when `command dk cd …` succeeds; `dk cd --help` and
+/// everything else go to `command dk` unchanged.
+fn shell_function() -> String {
+    format!(
+        r#"dk() {{
+  if [ "$1" = cd ]; then
+    case " $* " in
+      *" -h "*|*" --help "*) command dk "$@"; return ;;
+    esac
+    local d
+    d="$({SHELL_FUNCTION_ENV}=1 command dk "$@")" && cd "$d"
+  else
+    command dk "$@"
+  fi
+}}
+"#
+    )
+}
+
 pub fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Cmd::Init => init(),
@@ -205,15 +243,15 @@ pub fn run(cli: Cli) -> Result<i32> {
             repos,
             source,
         } => new(&slug, &text, &repos, source.as_deref()),
-        Cmd::Path { slug } => {
-            let p = Project::find_cwd()?;
-            println!("{}", p.goal_ref(&slug)?.dir.display());
+        Cmd::Path { slug, root: _ } => {
+            println!("{}", target_dir(slug.as_deref())?.display());
             Ok(0)
         }
-        Cmd::Cd { slug } => {
-            let p = Project::find_cwd()?;
-            let dir = p.goal_ref(&slug)?.dir;
-            eprintln!("dk cd needs the shell function: add `eval \"$(dk shell-init zsh)\"` to your shell's rc file.");
+        Cmd::Cd { slug, root: _ } => {
+            let dir = target_dir(slug.as_deref())?;
+            if std::env::var_os(SHELL_FUNCTION_ENV).is_none() {
+                eprintln!("dk cd needs the shell function: add `eval \"$(dk shell-init zsh)\"` to your shell's rc file.");
+            }
             println!("{}", dir.display());
             Ok(0)
         }
@@ -221,9 +259,7 @@ pub fn run(cli: Cli) -> Result<i32> {
             if !matches!(shell.as_str(), "zsh" | "bash" | "sh") {
                 bail!("supported shells: zsh, bash");
             }
-            println!(
-                "dk() {{\n  if [ \"$1\" = cd ] && [ -n \"$2\" ]; then\n    local d\n    d=\"$(command dk path \"$2\")\" && cd \"$d\"\n  else\n    command dk \"$@\"\n  fi\n}}"
-            );
+            print!("{}", shell_function());
             Ok(0)
         }
         Cmd::Edit { slug } => edit(&slug),
