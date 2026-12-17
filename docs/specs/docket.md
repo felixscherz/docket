@@ -244,6 +244,8 @@ dk setup                                   # install the Claude Code hook, after
 dk repo add <url> [<name>]                 # clone a repository, bare, into repositories/<name>.git
 dk new <slug> <text> [--repo <repo>]…      # goal folder, GOAL.md with <text>, a worktree per repo
 dk cd <slug>                               # shell function: cd into the goal folder
+dk cd [--root]                             # shell function: cd to the project root
+dk path [<slug>|--root]                    # print the goal folder, or the project root
 dk edit <slug>                             # open the goal folder in my editor
 dk run <slug> [<prompt>] [--tui]           
                                            # start a session: hosted by default, in this pane with --tui
@@ -259,6 +261,14 @@ dk serve [status|stop]                     # the background process; normally st
 dk web                                     # open the web UI in the browser
 ```
 
+- NORMATIVE. `dk path` without a goal, and `dk path --root`, print the project root:
+  the folder with `docket.toml`, found from the current directory as every command finds it.
+  `dk cd` and `dk cd --root` go there through the shell function from `dk shell-init`, as plain `cd` goes home;
+  `dk cd <slug>` still goes to the goal folder.
+  `--root` together with a goal is a usage error (exit 2).
+  Outside a project, both fail with the "not in a docket project" error,
+  and the shell function leaves the current directory unchanged and returns non-zero.
+  The shell function (zsh, bash, and `sh`) passes every other command to `dk` unchanged.
 - `dk run` without `<prompt>` tells the agent to read `GOAL.md` and work toward it.
   It starts the project's harness.
   NORMATIVE. `--claude` and `--opencode` fail with
@@ -651,6 +661,11 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-17: dk cd to the project root.
+  From inside a goal's folder there was no short way back to the project root.
+  `dk cd` without a goal now goes there, as plain `cd` goes home, `dk cd --root` says so explicitly,
+  and `dk path` / `dk path --root` print it.
 
 - 2026-12-17: goal IDs.
   Some slugs, ticket keys among them, are awkward to type.
