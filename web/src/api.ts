@@ -76,6 +76,10 @@ export type Changes = { files: number; added: number; removed: number };
 
 export type Goal = {
   slug: string;
+  /** Derived from the slug; a prefix of it names the goal on the command line. */
+  id: string;
+  /** The shortest unique prefix of the ID among the project's open goals, as `dk ls` shows it. */
+  handle: string;
   title: string;
   dir: string;
   state: string;

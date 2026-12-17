@@ -463,6 +463,8 @@ impl Server {
             .collect();
         let mut v = GoalView {
             slug: goal.file.slug.clone(),
+            id: crate::project::goal_id(&goal.file.slug),
+            handle: project.goal_handle(&goal.file.slug),
             title: goal.file.title.clone(),
             dir: goal.dir.to_string_lossy().into(),
             state: match goal.file.state {
@@ -943,7 +945,25 @@ impl Server {
                 let target = req["target"].as_str().unwrap_or("");
                 let mark = req["mark_seen"].as_bool().unwrap_or(true);
                 let all = self.all_ids(&project, &ext);
-                if let Ok(goal) = project.goal(target) {
+                // An exact slug wins; a prefix that names both a goal's ID and a session is refused.
+                let goal = match project.goal(target) {
+                    Ok(g) => Some(g),
+                    Err(_) => match project.goal_by_id(target)? {
+                        Some(g) => {
+                            if let Ok((_, s)) = self.resolve(&project, &ext, target) {
+                                bail!(
+                                    "{target:?} names goal {} ({}) and session {}; type more of the one you mean",
+                                    project.goal_handle(&g.file.slug),
+                                    g.file.slug,
+                                    s.handle
+                                );
+                            }
+                            Some(g)
+                        }
+                        None => None,
+                    },
+                };
+                if let Some(goal) = goal {
                     let _ = tokio::time::timeout(
                         Duration::from_secs(12),
                         self.refresh_forge(&goal, FORGE_POLL, true, &project.root),
@@ -966,8 +986,8 @@ impl Server {
             // `start` connects a session without a prompt; `run` also sends one.
             "run" | "start" => {
                 let prompting = cmd == "run";
-                let slug = req["slug"].as_str().unwrap_or("");
-                let goal = project.goal(slug)?;
+                let goal = project.goal_ref(req["slug"].as_str().unwrap_or(""))?;
+                let slug = goal.file.slug.as_str();
                 if goal.file.state != GoalState::Active {
                     bail!("goal {slug} is not active");
                 }
@@ -1161,7 +1181,7 @@ impl Server {
                     None,
                     json!({"title": goal.file.title, "repos": repos}),
                 ));
-                Ok(json!({"dir": goal.dir, "repos": repos}))
+                Ok(json!({"dir": goal.dir, "repos": repos, "handle": project.goal_handle(&slug)}))
             }
             "done" => {
                 let slug = req["slug"].as_str().unwrap_or("").to_string();
@@ -1274,7 +1294,7 @@ impl Server {
                 Ok(json!({"id": h.id(), "handle": v.handle}))
             }
             "goal_check" => {
-                let goal = project.goal(req["slug"].as_str().unwrap_or(""))?;
+                let goal = project.goal_ref(req["slug"].as_str().unwrap_or(""))?;
                 let _ = tokio::time::timeout(
                     Duration::from_secs(15),
                     self.refresh_forge(&goal, Duration::ZERO, false, &project.root),
@@ -1297,6 +1317,7 @@ impl Server {
         slug: &str,
         force: bool,
     ) -> Result<Value> {
+        let slug = &project.goal_slug(slug)?;
         let mut goal = match project.goal(slug) {
             Ok(g) => g,
             Err(e) => {
