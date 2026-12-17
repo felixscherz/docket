@@ -49,19 +49,41 @@ enum Cmd {
         source: Option<String>,
     },
     /// Print a goal's folder (use `dk cd` through the shell function from `dk shell-init`)
-    Path { slug: String },
+    Path {
+        #[arg(
+            value_name = "GOAL",
+            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
+        )]
+        slug: String,
+    },
     /// Without the shell function: print the folder to cd into
-    Cd { slug: String },
+    Cd {
+        #[arg(
+            value_name = "GOAL",
+            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
+        )]
+        slug: String,
+    },
     /// Print the shell function that makes `dk cd <slug>` change directory
     ShellInit {
         #[arg(default_value = "zsh")]
         shell: String,
     },
     /// Open a goal's folder in your editor
-    Edit { slug: String },
+    Edit {
+        #[arg(
+            value_name = "GOAL",
+            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
+        )]
+        slug: String,
+    },
     /// Start a session for a goal in the project's harness: hosted by docket over ACP,
     /// or the harness's TUI here with --tui
     Run {
+        #[arg(
+            value_name = "GOAL",
+            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
+        )]
         slug: String,
         /// What to tell the agent; by default, to read GOAL.md and work toward it
         prompt: Option<String>,
@@ -121,6 +143,10 @@ enum Cmd {
     Host { session: String },
     /// Close a goal: check for work that would be lost, stop sessions, remove worktrees, archive
     Done {
+        #[arg(
+            value_name = "GOAL",
+            help = "The goal's slug, or a prefix of its ID as `dk ls` shows it"
+        )]
         slug: String,
         /// Go on despite uncommitted or unpushed work, open PRs, or running sessions
         #[arg(long)]
@@ -181,15 +207,14 @@ pub fn run(cli: Cli) -> Result<i32> {
         } => new(&slug, &text, &repos, source.as_deref()),
         Cmd::Path { slug } => {
             let p = Project::find_cwd()?;
-            p.goal(&slug)?;
-            println!("{}", p.goal_dir(&slug).display());
+            println!("{}", p.goal_ref(&slug)?.dir.display());
             Ok(0)
         }
         Cmd::Cd { slug } => {
             let p = Project::find_cwd()?;
-            p.goal(&slug)?;
+            let dir = p.goal_ref(&slug)?.dir;
             eprintln!("dk cd needs the shell function: add `eval \"$(dk shell-init zsh)\"` to your shell's rc file.");
-            println!("{}", p.goal_dir(&slug).display());
+            println!("{}", dir.display());
             Ok(0)
         }
         Cmd::ShellInit { shell } => {
@@ -340,7 +365,11 @@ fn new(slug: &str, text: &str, repos: &[String], source: Option<&str>) -> Result
         "new",
         json!({"slug": slug, "text": text, "repos": repos, "source": source}),
     )?;
-    println!("Created goal {slug} in {}", r["dir"].as_str().unwrap_or(""));
+    println!(
+        "Created goal {slug} ({}) in {}",
+        r["handle"].as_str().unwrap_or(""),
+        r["dir"].as_str().unwrap_or("")
+    );
     for r in repos {
         println!("  {r}/  worktree on branch {slug}");
     }
@@ -350,8 +379,7 @@ fn new(slug: &str, text: &str, repos: &[String], source: Option<&str>) -> Result
 
 fn edit(slug: &str) -> Result<i32> {
     let p = Project::find_cwd()?;
-    p.goal(slug)?;
-    let dir = p.goal_dir(slug);
+    let dir = p.goal_ref(slug)?.dir;
     let editor = crate::config::GlobalConfig::load()?
         .editor
         .or_else(|| std::env::var("VISUAL").ok())
@@ -367,9 +395,10 @@ fn edit(slug: &str) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-fn run_session(slug: &str, prompt: Option<&str>, in_tui: bool) -> Result<i32> {
+fn run_session(goal_ref: &str, prompt: Option<&str>, in_tui: bool) -> Result<i32> {
     let project = Project::find_cwd()?;
-    let goal = project.goal(slug)?;
+    let goal = project.goal_ref(goal_ref)?;
+    let slug = goal.file.slug.as_str();
     if goal.file.state != GoalState::Active {
         bail!("goal {slug} is not active ({:?})", goal.file.state);
     }
@@ -505,8 +534,9 @@ fn open(handle: &str, cancel: bool) -> Result<i32> {
     }
 }
 
-fn done(slug: &str, force: bool) -> Result<i32> {
+fn done(goal_ref: &str, force: bool) -> Result<i32> {
     let project = Project::find_cwd()?;
+    let slug = &project.goal_slug(goal_ref)?;
     let r = project_req(&project, "done", json!({"slug": slug, "force": force}))?;
     let reasons: Vec<String> = r["reasons"]
         .as_array()

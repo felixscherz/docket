@@ -136,12 +136,76 @@ impl Project {
         goals
     }
 
+    /// The goal with exactly this slug.
     pub fn goal(&self, slug: &str) -> Result<Goal> {
         let dir = self.goal_dir(slug);
         if !dir.join(".goal/goal.toml").is_file() {
             bail!("no goal {slug:?} in {}", self.goals_dir().display());
         }
         Goal::load(&dir)
+    }
+
+    /// The goal `text` names: its slug, or else a prefix of its ID (see `goal_by_id`).
+    pub fn goal_ref(&self, text: &str) -> Result<Goal> {
+        if let Ok(g) = self.goal(text) {
+            return Ok(g);
+        }
+        if let Some(g) = self.goal_by_id(text)? {
+            return Ok(g);
+        }
+        if text.len() < GOAL_HANDLE_MIN && is_hex(text) {
+            bail!(
+                "no goal {text:?} in {}; type at least {GOAL_HANDLE_MIN} characters of a goal's ID",
+                self.goals_dir().display()
+            );
+        }
+        bail!("no goal {text:?} in {}", self.goals_dir().display())
+    }
+
+    /// The open goal whose ID starts with `prefix`, of at least `GOAL_HANDLE_MIN` characters.
+    /// None when no goal matches; an error when several do.
+    pub fn goal_by_id(&self, prefix: &str) -> Result<Option<Goal>> {
+        let prefix = prefix.to_ascii_lowercase();
+        if prefix.len() < GOAL_HANDLE_MIN || !is_hex(&prefix) {
+            return Ok(None);
+        }
+        let goals = self.goals();
+        let mut found: Vec<Goal> = goals
+            .iter()
+            .filter(|g| goal_id(&g.file.slug).starts_with(&prefix))
+            .cloned()
+            .collect();
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(found.pop()),
+            _ => {
+                let names: Vec<String> = found
+                    .iter()
+                    .map(|g| format!("{} ({})", goal_handle(&g.file.slug, &goals), g.file.slug))
+                    .collect();
+                bail!(
+                    "{prefix:?} matches goals {}; type more of its ID",
+                    names.join(", ")
+                )
+            }
+        }
+    }
+
+    /// The slug `text` names: `text` when a goal folder has that name or no goal's ID starts with it,
+    /// else the slug of the goal whose ID does. For commands that also handle a half-removed goal.
+    pub fn goal_slug(&self, text: &str) -> Result<String> {
+        if self.goal_dir(text).exists() {
+            return Ok(text.to_string());
+        }
+        Ok(self
+            .goal_by_id(text)?
+            .map(|g| g.file.slug)
+            .unwrap_or_else(|| text.to_string()))
+    }
+
+    /// The goal's handle among the project's open goals.
+    pub fn goal_handle(&self, slug: &str) -> String {
+        goal_handle(slug, &self.goals())
     }
 
     /// The goal whose folder contains `path`, if any.
@@ -165,6 +229,39 @@ impl Project {
 pub struct RepoDir {
     pub dir: PathBuf,
     pub bare: bool,
+}
+
+/// The fewest characters of a goal's ID that name it.
+pub const GOAL_HANDLE_MIN: usize = 4;
+
+/// A goal's ID: the first 12 hex characters of the SHA-256 of its slug.
+pub fn goal_id(slug: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(slug.as_bytes())
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The shortest prefix of the goal's ID, at least `GOAL_HANDLE_MIN` characters,
+/// that no other goal in `goals` shares.
+pub fn goal_handle(slug: &str, goals: &[Goal]) -> String {
+    let id = goal_id(slug);
+    let others: Vec<String> = goals
+        .iter()
+        .filter(|g| g.file.slug != slug)
+        .map(|g| goal_id(&g.file.slug))
+        .collect();
+    let mut len = GOAL_HANDLE_MIN;
+    while len < id.len() && others.iter().any(|o| o.starts_with(&id[..len])) {
+        len += 1;
+    }
+    id[..len].to_string()
+}
+
+fn is_hex(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 pub fn valid_slug(slug: &str) -> Result<()> {
@@ -359,6 +456,38 @@ pub fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IDs are typed and remembered, so the derivation must not change between releases.
+    #[test]
+    fn goal_id_is_the_start_of_the_slugs_sha256() {
+        assert_eq!(goal_id("fix-login"), "490c7514d943");
+    }
+
+    #[test]
+    fn goal_handle_grows_until_unique() {
+        let goal = |slug: &str| Goal {
+            dir: PathBuf::new(),
+            file: GoalFile {
+                slug: slug.into(),
+                title: String::new(),
+                source: None,
+                repos: vec![],
+                state: GoalState::Active,
+                created: String::new(),
+                port_offset: None,
+            },
+        };
+        let goals = vec![goal("fix-login")];
+        assert_eq!(goal_handle("fix-login", &goals), "490c");
+        // Find a slug whose ID shares the first four characters with fix-login's.
+        let twin = (0..)
+            .map(|i| format!("g{i}"))
+            .find(|s| goal_id(s).starts_with("490c"))
+            .unwrap();
+        let goals = vec![goal("fix-login"), goal(&twin)];
+        let h = goal_handle("fix-login", &goals);
+        assert!(h.len() > 4 && !goal_id(&twin).starts_with(&h));
+    }
 
     #[test]
     fn concurrent_saves_of_one_record_all_succeed() {

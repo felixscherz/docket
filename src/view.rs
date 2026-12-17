@@ -56,6 +56,12 @@ pub struct RepoView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoalView {
     pub slug: String,
+    /// The goal's ID, derived from its slug (`project::goal_id`).
+    #[serde(default)]
+    pub id: String,
+    /// The shortest unique prefix of the ID among the project's open goals; what `dk ls` shows.
+    #[serde(default)]
+    pub handle: String,
     pub title: String,
     pub dir: String,
     /// `creating`, `active`, or `closing`.
@@ -215,7 +221,8 @@ pub fn render_ls(goals: &[GoalView]) -> String {
         return "No goals. Start one with `dk new <slug> <text> --repo <repo>`.\n".into();
     }
     let mut rows = vec![[
-        "GOAL".to_string(),
+        "ID".to_string(),
+        "GOAL".into(),
         "STATUS".into(),
         "SESSIONS".into(),
         "PR".into(),
@@ -231,6 +238,7 @@ pub fn render_ls(goals: &[GoalView]) -> String {
             .map(pr_cell)
             .unzip();
         rows.push([
+            g.handle.clone(),
             g.slug.clone(),
             status_label(&g.status).into(),
             session_summary(g),
@@ -248,14 +256,14 @@ pub fn render_ls(goals: &[GoalView]) -> String {
             g.title.clone(),
         ]);
     }
-    let widths: Vec<usize> = (0..7)
+    let widths: Vec<usize> = (0..8)
         .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
         .collect();
     let mut out = String::new();
     for r in rows {
-        let line: Vec<String> = (0..7)
+        let line: Vec<String> = (0..8)
             .map(|i| {
-                if i == 6 {
+                if i == 7 {
                     r[i].clone()
                 } else {
                     format!("{:w$}", r[i], w = widths[i])

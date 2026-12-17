@@ -86,6 +86,8 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
   A project commits to one, its **project's harness**;
   a session of any other harness is **foreign** to it.
 - **Goal**: a folder `goals/<slug>/` in a project.
+- **Goal ID**: the first 12 hex characters of the SHA-256 of the goal's slug.
+  Its **handle** is the shortest prefix of it, at least 4 characters, that no other open goal's ID starts with.
 - **Session**: one harness session, identified by its harness and the harness's session ID.
 - **Place** of a session: `hosted` (by `dk serve` over ACP), `pane` (a TUI in a tmux pane),
   `background` (the harness's own background process), or `ended`.
@@ -219,6 +221,16 @@ which its CLI can continue and ACP can load again (see direction.md, Checked).
   The hook exits quickly and successfully in every case:
   outside a goal, without `dk serve` running, or on any error.
   It never starts `dk serve`.
+- NORMATIVE. Wherever a command takes a goal (`<slug>` below, except in `dk new`),
+  it takes the goal's slug or a prefix of its ID, case ignored:
+  an open goal whose slug is exactly the text is that goal;
+  otherwise a prefix of at least 4 characters that starts exactly one open goal's ID names that goal.
+  A prefix that starts several goals' IDs fails with
+  `"<prefix>" matches goals <handle> (<slug>), …; type more of its ID`, and the command changes nothing.
+  A shorter hex prefix that names no goal fails naming the 4-character minimum.
+  In `dk show`, a text that is no goal's slug but names both a goal by its ID and a session by its handle
+  fails with `"<text>" names goal <handle> (<slug>) and session <handle>; type more of the one you mean`.
+  The slug stays the goal's folder, branch, `DOCKET_GOAL`, and the goal in events.
 - "When I last looked" is updated by `dk show` for that session, `dk reply`, `dk open`,
   and, for pane sessions, by the `UserPromptSubmit` hook.
 - Session handles on the command line are unique prefixes of the session ID within the project;
@@ -255,7 +267,7 @@ dk web                                     # open the web UI in the browser
   Hosted, it returns at once and prints the session's handle.
   With `--tui` it replaces itself with the harness's TUI in this pane, in the goal folder.
 - `dk ls` shows, per goal:
-  the goal's state (needs me, working, idle, merged and ready for `dk done`),
+  its handle (NORMATIVE: as the first column, `ID`), the goal's state (needs me, working, idle, merged and ready for `dk done`),
   its sessions' activity, and per repository the PR and CI status and the change summary.
   A goal needs me when a session is `waiting`, `unread`, `interrupted`, or `error`, or CI is red.
 - NORMATIVE. The **change summary** of a worktree is the files changed, lines added, and lines removed
@@ -639,6 +651,16 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-17: goal IDs.
+  Some slugs, ticket keys among them, are awkward to type.
+  Each goal now has an ID like a commit or container ID, and its shortest unique prefix, at least 4 characters,
+  names the goal wherever a slug does; `dk ls` shows it, and `dk new` prints it.
+  The ID is derived from the slug, so existing goals have one, `goal.toml` is unchanged, and nothing can drift.
+  An exact slug wins over an ID prefix, and an ambiguous prefix is refused rather than guessed.
+  Rejected: a random ID stored in `goal.toml`, which needs a backfill for existing goals
+  and adds a missing or edited ID as a way to fail.
+  Showing the handle in the web UI and passing the ID to sessions and events are left for later.
 
 - 2026-12-16: bare repositories, overlays, port offsets, and change summaries.
   Worktrees came from checkouts in `repositories/`, which drift and invite working outside a goal,
