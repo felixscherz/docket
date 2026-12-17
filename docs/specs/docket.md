@@ -249,7 +249,7 @@ dk cd [--root]                             # shell function: cd to the project r
 dk path [<slug>|--root]                    # print the goal folder, or the project root
 dk shell-init [zsh|bash|sh]                # the shell function for dk cd, and tab completion
 dk edit <slug>                             # open the goal folder in my editor
-dk run <slug> [<prompt>] [--tui]           
+dk run <slug> [<prompt>] [--tui]
                                            # start a session: hosted by default, in this pane with --tui
 dk ls                                      # the project's goals, those needing me first
 dk show <slug|session> [--all]             # sessions, last messages, open requests; PRs and CI

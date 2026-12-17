@@ -19,22 +19,39 @@ Status: first build, for trying out day to day.
 See [docs/direction.md](docs/direction.md) for the problem and the decisions,
 and [docs/specs/docket.md](docs/specs/docket.md) for the design.
 
-## Try it
+## Install
 
-You need Rust and Node (npm) to build it, `git`, and `gh` or `glab` for PR and CI state.
-`cargo build` builds the web UI in `web/` and embeds it in the binary.
+On macOS or Linux (arm64 or x86_64):
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/felixscherz/docket/releases/latest/download/docket-installer.sh | sh
+```
+
+This installs `dk`, `docket`, and `docket-update` from the latest GitHub Release.
+Run `docket-update` to move to a newer release.
+
+To build from source you need Rust and Node (npm); `cargo build` builds the web UI in `web/` and embeds it in the binary:
+
+```sh
+cargo install --locked --git https://github.com/felixscherz/docket   # or --path . in a checkout
+```
+
+docket needs `git`, and `gh` or `glab` for PR and CI state.
 Hosting Claude Code sessions needs Node (`npx`) for its ACP adapter;
 hosting opencode sessions needs `opencode`.
 
+Then set it up:
+
 ```sh
-cargo install --path .                    # installs dk and docket into ~/.cargo/bin
 eval "$(dk shell-init zsh)"               # in ~/.zshrc, after compinit: `dk cd <slug>` and tab completion
 dk setup                                  # asks, then adds docket's hook to ~/.claude/settings.json
-npx skills add . -g -s dk -a claude-code opencode   # the dk skill, so agents in a goal know how to use dk
+npx skills add felixscherz/docket -g -s dk -a claude-code opencode   # the dk skill, so agents in a goal know how to use dk
 ```
 
-Run the last line from this repository. `npx skills` copies the skill, so run it again after `skills/dk/` changes;
-`npx skills update` skips skills installed from a local path.
+`npx skills` copies the skill. Run the last line again after upgrading docket.
+In a checkout, `npx skills add . ...` installs the skill from your working copy.
+
+## Try it
 
 In a project (a folder with your repositories in `repositories/`):
 
