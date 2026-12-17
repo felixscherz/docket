@@ -247,6 +247,7 @@ dk add <slug> <repo>…                      # a worktree per repo added to a go
 dk cd <slug>                               # shell function: cd into the goal folder
 dk cd [--root]                             # shell function: cd to the project root
 dk path [<slug>|--root]                    # print the goal folder, or the project root
+dk shell-init [zsh|bash|sh]                # the shell function for dk cd, and tab completion
 dk edit <slug>                             # open the goal folder in my editor
 dk run <slug> [<prompt>] [--tui]           
                                            # start a session: hosted by default, in this pane with --tui
@@ -270,6 +271,18 @@ dk web                                     # open the web UI in the browser
   Outside a project, both fail with the "not in a docket project" error,
   and the shell function leaves the current directory unchanged and returns non-zero.
   The shell function (zsh, bash, and `sh`) passes every other command to `dk` unchanged.
+- NORMATIVE. **Tab completion.** For zsh and bash, `dk shell-init` also registers tab completion for `dk`;
+  for `sh` it prints only the shell function.
+  Subcommands and flags complete, and so do:
+  goal slugs for the goal argument of `dk cd`, `dk path`, `dk edit`, `dk run`, `dk add`, `dk done`, and `dk show`,
+  and repository names, as `dk new --repo` accepts them, for `dk new --repo` and the repositories of `dk add`.
+  The names come from the project found from the current directory, at the moment tab is pressed;
+  archived goals are not offered.
+  Outside a project, or when the project cannot be read, nothing is offered and nothing is printed to the terminal.
+  In zsh the registration needs `compinit` to have run, so `eval "$(dk shell-init zsh)"` goes after it;
+  when it has not run, the eval still succeeds and only completion is missing.
+  `dk` answers completion requests itself when `DOCKET_COMPLETE` names the shell
+  (clap_complete's dynamic completion, with its variable renamed so a stray `COMPLETE` in the environment cannot trigger it).
 - `dk run` without `<prompt>` tells the agent to read `GOAL.md` and work toward it.
   It starts the project's harness.
   NORMATIVE. `--claude` and `--opencode` fail with
@@ -692,6 +705,16 @@ and stopping idle hosted adapters without `dk close`.
   the review may move requirements in or out.
 
 ## Changes
+
+- 2026-12-17: tab completion.
+  Typing goal slugs and repository names in full is slow and error-prone.
+  `dk shell-init zsh|bash` now also registers completion, and `dk` itself lists the project's goals and repositories
+  when the shell asks, so the names are current without regenerating a script.
+  Rejected: a static completion script from `clap_complete::generate`, which can complete subcommands but not names;
+  a hand-written zsh `_dk` function calling a hidden `dk` listing command, which duplicates the argument structure
+  clap already has. clap_complete's dynamic completion is behind its `unstable-dynamic` feature,
+  so a clap_complete upgrade may need code changes; the tests catch that.
+  Session IDs are not completed yet: they come from `dk serve` and the harnesses, not from the project's folders.
 
 - 2026-12-17: dk cd to the project root.
   From inside a goal's folder there was no short way back to the project root.

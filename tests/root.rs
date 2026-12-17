@@ -124,7 +124,7 @@ fn in_shell(env: &Env, shell: &str, dir: &Path, script: &str) -> Output {
     if !link.exists() {
         std::os::unix::fs::symlink(dk_bin(), &link).unwrap();
     }
-    let init_name = if shell == "sh" { "bash" } else { shell };
+    let init_name = shell;
     let init = env.base().join(format!("init.{shell}"));
     let out = env.cmd(dir, &["shell-init", init_name]).output().unwrap();
     assert!(out.status.success(), "{}", stderr(&out));

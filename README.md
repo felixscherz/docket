@@ -28,7 +28,7 @@ hosting opencode sessions needs `opencode`.
 
 ```sh
 cargo install --path .                    # installs dk and docket into ~/.cargo/bin
-eval "$(dk shell-init zsh)"               # in ~/.zshrc: makes `dk cd <slug>` change directory
+eval "$(dk shell-init zsh)"               # in ~/.zshrc, after compinit: `dk cd <slug>` and tab completion
 dk setup                                  # asks, then adds docket's hook to ~/.claude/settings.json
 npx skills add . -g -s dk -a claude-code opencode   # the dk skill, so agents in a goal know how to use dk
 ```
