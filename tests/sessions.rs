@@ -786,7 +786,11 @@ fn a_session_docket_hosted_takes_a_reply_from_opencodes_service_list_unless_it_r
     let id = s["id"].as_str().unwrap().to_string();
     // opencode's service lists every stored session, the one docket hosted included.
     let list = |busy: bool| {
-        let time = if busy { r#"{"idle": 1, "busy": 2}"# } else { r#"{"idle": 2, "busy": 1}"# };
+        let time = if busy {
+            r#"{"idle": 1, "busy": 2}"#
+        } else {
+            r#"{"idle": 2, "busy": 1}"#
+        };
         std::fs::write(
             env.base().join("sessions.json"),
             format!(
@@ -812,7 +816,11 @@ fn a_session_docket_hosted_takes_a_reply_from_opencodes_service_list_unless_it_r
     assert_eq!(s["replyable"], false, "{s}");
     let out = env.dk(&["reply", &h, "no"]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("runs in opencode's service"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("runs in opencode's service"),
+        "{}",
+        stderr(&out)
+    );
 
     // Idle again, a reply loads it back into docket.
     list(false);

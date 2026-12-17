@@ -43,8 +43,74 @@ impl Project {
         self.goals_dir().join(".archive")
     }
 
+    pub fn repos_dir(&self) -> PathBuf {
+        self.root.join(&self.config.repositories)
+    }
+
+    /// Where repository `repo` is: its bare clone `<repo>.git` if there is one, else its checkout `<repo>`.
+    /// Use `repo` to check that it exists and is not both.
     pub fn repo_dir(&self, repo: &str) -> PathBuf {
-        self.root.join(&self.config.repositories).join(repo)
+        let bare = self.repos_dir().join(format!("{repo}.git"));
+        if bare.is_dir() {
+            bare
+        } else {
+            self.repos_dir().join(repo)
+        }
+    }
+
+    /// Repository `repo`: a bare clone in `<repo>.git` or a checkout in `<repo>`, never both.
+    pub fn repo(&self, repo: &str) -> Result<RepoDir> {
+        let bare = self.repos_dir().join(format!("{repo}.git"));
+        let checkout = self.repos_dir().join(repo);
+        let (is_bare, is_checkout) = (bare.is_dir(), checkout.join(".git").exists());
+        match (is_bare, is_checkout) {
+            (true, true) => bail!(
+                "repository {repo:?} is both {} and {}; remove one",
+                bare.display(),
+                checkout.display()
+            ),
+            (true, false) => Ok(RepoDir {
+                dir: bare,
+                bare: true,
+            }),
+            (false, true) => Ok(RepoDir {
+                dir: checkout,
+                bare: false,
+            }),
+            (false, false) => bail!(
+                "no repository {repo:?}: neither {} nor {} (add one with `dk repo add <url>`)",
+                bare.display(),
+                checkout.display()
+            ),
+        }
+    }
+
+    /// Names of the project's repositories, bare clones and checkouts, sorted and without `.git`.
+    pub fn repo_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.repos_dir())
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        let path = e.path();
+                        if let Some(stem) = name.strip_suffix(".git") {
+                            (path.join("HEAD").is_file() && !stem.is_empty())
+                                .then(|| stem.to_string())
+                        } else {
+                            path.join(".git").exists().then_some(name)
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// `overlays/<repo>/`: what every new worktree of `repo` gets.
+    pub fn overlay_dir(&self, repo: &str) -> PathBuf {
+        self.root.join("overlays").join(repo)
     }
 
     pub fn goal_dir(&self, slug: &str) -> PathBuf {
@@ -94,6 +160,13 @@ impl Project {
     }
 }
 
+/// Where a repository's git data is, and whether it is a bare clone.
+#[derive(Debug, Clone)]
+pub struct RepoDir {
+    pub dir: PathBuf,
+    pub bare: bool,
+}
+
 pub fn valid_slug(slug: &str) -> Result<()> {
     if slug.is_empty()
         || slug.starts_with('.')
@@ -126,6 +199,9 @@ pub struct GoalFile {
     pub repos: Vec<String>,
     pub state: GoalState,
     pub created: String,
+    /// Added to the ports the goal's dev servers use; unique among the project's open goals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_offset: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +229,14 @@ impl Goal {
     pub fn set_state(&mut self, state: GoalState) -> Result<()> {
         self.file.state = state;
         self.save()
+    }
+
+    /// The environment every process docket starts for the goal's sessions gets.
+    pub fn session_env(&self) -> Vec<(&'static str, String)> {
+        self.file
+            .port_offset
+            .map(|o| vec![("DOCKET_PORT_OFFSET", o.to_string())])
+            .unwrap_or_default()
     }
 
     pub fn sessions_dir(&self) -> PathBuf {

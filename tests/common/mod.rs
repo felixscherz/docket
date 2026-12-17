@@ -110,6 +110,18 @@ impl Env {
 
     /// A repository in `repositories/<name>`, cloned from a bare remote whose default branch is `default`.
     pub fn repo(&self, name: &str, default: &str) -> PathBuf {
+        let remote = self.make_remote(name, default);
+        let dir = self.root.join("repositories").join(name);
+        git(
+            &self.root.join("repositories"),
+            &["clone", "-q", remote.to_str().unwrap(), name],
+        );
+        dir
+    }
+
+    /// A bare remote `remotes/<name>.git` whose default branch is `default`, with one commit
+    /// (`README.md` and a `.gitignore` ignoring `.env` and `*.log`). Its seed checkout is `seed-<name>`.
+    pub fn make_remote(&self, name: &str, default: &str) -> PathBuf {
         let remote = self.base().join(format!("remotes/{name}.git"));
         std::fs::create_dir_all(&remote).unwrap();
         git(&remote, &["init", "-q", "--bare", "-b", default]);
@@ -125,12 +137,7 @@ impl Env {
             &["remote", "add", "origin", remote.to_str().unwrap()],
         );
         git(&seed, &["push", "-q", "origin", default]);
-        let dir = self.root.join("repositories").join(name);
-        git(
-            &self.root.join("repositories"),
-            &["clone", "-q", remote.to_str().unwrap(), name],
-        );
-        dir
+        remote
     }
 
     pub fn remote(&self, name: &str) -> PathBuf {
@@ -254,8 +261,9 @@ impl Env {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho \"$(pwd) $@\" >> {}\n",
-                self.base().join("tui.log").display()
+                "#!/bin/sh\necho \"$(pwd) $@\" >> {}\necho \"DOCKET_PORT_OFFSET=${{DOCKET_PORT_OFFSET:-unset}}\" >> {}\n",
+                self.base().join("tui.log").display(),
+                self.base().join("tui-env.log").display()
             ),
         )
         .unwrap();
@@ -265,6 +273,11 @@ impl Env {
             .status()
             .unwrap();
         script
+    }
+
+    /// `DOCKET_PORT_OFFSET` as each fake TUI saw it, one line per start.
+    pub fn tui_env_log(&self) -> String {
+        std::fs::read_to_string(self.base().join("tui-env.log")).unwrap_or_default()
     }
 
     pub fn tui_log(&self) -> String {

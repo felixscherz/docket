@@ -205,7 +205,7 @@ pub struct RepoOverride {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ProjectConfig {
-    /// Folder holding the source checkouts, relative to the project root.
+    /// Folder holding the repositories (bare clones `<name>.git` or checkouts), relative to the project root.
     pub repositories: String,
     /// Folder holding the goals, relative to the project root.
     pub goals: String,

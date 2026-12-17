@@ -401,6 +401,11 @@ fn goals_are_created_and_finished_from_the_web_ui() {
     let w = web(&env);
     let r = w.ok(&env, json!({"cmd": "repos"}));
     assert_eq!(r["repos"], json!(["api", "web"]));
+    // A bare clone is listed by its name, without .git.
+    let lib = env.make_remote("lib", "main");
+    env.dk_ok(&["repo", "add", lib.to_str().unwrap()]);
+    let r = w.ok(&env, json!({"cmd": "repos"}));
+    assert_eq!(r["repos"], json!(["api", "lib", "web"]));
     assert_eq!(r["harness"], "claude");
 
     w.ok(

@@ -68,7 +68,11 @@ export type Repo = {
   branch: string | null;
   pr: Pr | null;
   forge_error: string | null;
+  /** Changes since the base: tracked files, committed and not. Null when the base cannot be resolved. */
+  changes: Changes | null;
 };
+
+export type Changes = { files: number; added: number; removed: number };
 
 export type Goal = {
   slug: string;
@@ -80,6 +84,8 @@ export type Goal = {
   repos: Repo[];
   /** Harnesses whose sessions could not be read in this goal's project, one line each. */
   harness_errors?: string[];
+  /** DOCKET_PORT_OFFSET for the goal's sessions and setup.sh; null for goals made before offsets. */
+  port_offset: number | null;
 };
 
 export type Project = { root: string; name: string };

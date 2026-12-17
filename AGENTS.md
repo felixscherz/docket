@@ -4,6 +4,8 @@ docket tracks a project's goals, their workspaces, and the agent sessions workin
 
 ## Read before working
 
+- [docs/vision.md](docs/vision.md): what docket is for, where it is going, and what it will not do.
+  Read it before designing a feature and whenever a task raises a question of scope.
 - [docs/direction.md](docs/direction.md): the problem, the agreed direction, the decisions so far,
   and what was checked about the harnesses.
   Read it before designing or building anything.

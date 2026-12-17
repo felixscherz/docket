@@ -113,8 +113,12 @@ impl Hosted {
             .append(true)
             .open(&log_path)?;
         let log_start = log.metadata().map(|m| m.len()).unwrap_or(0);
+        let env = crate::project::Goal::load(&goal_dir)
+            .map(|g| g.session_env())
+            .unwrap_or_default();
         let mut child = Command::new(cmd)
             .args(args)
+            .envs(env)
             .current_dir(&goal_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

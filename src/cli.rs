@@ -33,6 +33,11 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Manage the project's repositories
+    Repo {
+        #[command(subcommand)]
+        action: RepoAction,
+    },
     /// Create a goal: its folder, GOAL.md with <text>, and a worktree per repository on branch <slug>
     New {
         slug: String,
@@ -136,6 +141,16 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum RepoAction {
+    /// Clone a repository, bare, into repositories/<name>.git
+    Add {
+        url: String,
+        /// The repository's name in goals; by default the URL's last part without .git
+        name: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ServeAction {
     Status,
     Stop,
@@ -155,6 +170,9 @@ pub fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Cmd::Init => init(),
         Cmd::Setup { yes } => crate::hook::setup(yes).map(|_| 0),
+        Cmd::Repo {
+            action: RepoAction::Add { url, name },
+        } => repo_add(&url, name.as_deref()),
         Cmd::New {
             slug,
             text,
@@ -252,6 +270,14 @@ pub fn run(cli: Cli) -> Result<i32> {
     }
 }
 
+fn repo_add(url: &str, name: Option<&str>) -> Result<i32> {
+    let project = Project::find_cwd()?;
+    eprintln!("cloning {url}…");
+    let dir = crate::workspace::add_repo(&project, url, name)?;
+    println!("Added {}.", dir.display());
+    Ok(0)
+}
+
 fn init() -> Result<i32> {
     let root = std::env::current_dir()?;
     let path = root.join("docket.toml");
@@ -261,7 +287,8 @@ fn init() -> Result<i32> {
         let cfg = crate::config::ProjectConfig::default();
         let text = format!(
             "# docket project configuration\n\
-             # repositories: folder with the source checkouts; goals: folder for goal workspaces\n\
+             # repositories: folder with the repositories, bare clones (`dk repo add <url>`) or checkouts\n\
+             # goals: folder for goal workspaces; overlays/<repo>/: files and setup.sh for new worktrees\n\
              # harness: the one harness this project's sessions run in: claude or opencode\n\
              # [repos.<name>] base = \"develop\"   to override a repository's base branch\n\
              # [harnesses.opencode] command = [\"ocenv\"]   to run a harness through a wrapper here (also: adapter, api, tui)\n\
@@ -274,7 +301,7 @@ fn init() -> Result<i32> {
     let project = Project::open(&root)?;
     if !project.root.join(&project.config.repositories).is_dir() {
         println!(
-            "Note: no {}/ folder yet. Put the repositories goals use there, or set `repositories` in docket.toml.",
+            "Note: no {}/ folder yet. Add repositories with `dk repo add <url>`, or set `repositories` in docket.toml.",
             project.config.repositories
         );
     }
@@ -351,7 +378,11 @@ fn run_session(slug: &str, prompt: Option<&str>, in_tui: bool) -> Result<i32> {
     let prompt = prompt.unwrap_or(DEFAULT_PROMPT);
     if in_tui {
         project_req(&project, "register", json!({}))?;
-        let err = h.tui_new(prompt).current_dir(&goal.dir).exec();
+        let err = h
+            .tui_new(prompt)
+            .envs(goal.session_env())
+            .current_dir(&goal.dir)
+            .exec();
         bail!("starting {harness}: {err}");
     }
     eprintln!("starting a hosted {harness} session…");
@@ -409,6 +440,11 @@ fn open(handle: &str, cancel: bool) -> Result<i32> {
     let p = Project::find_cwd()?;
     let r = project_req(&p, "locate", json!({"session": handle}))?;
     let s: SessionView = serde_json::from_value(r["session"].clone())?;
+    let env = r["goal_dir"]
+        .as_str()
+        .and_then(|d| crate::project::Goal::load(Path::new(d)).ok())
+        .map(|g| g.session_env())
+        .unwrap_or_default();
     let cwd = s
         .cwd
         .clone()
@@ -439,7 +475,7 @@ fn open(handle: &str, cancel: bool) -> Result<i32> {
             let Some(mut cmd) = h.tui_attach(&s.id) else {
                 bail!("{} cannot attach to a background session", h.name());
             };
-            let err = cmd.current_dir(&cwd).exec();
+            let err = cmd.envs(env).current_dir(&cwd).exec();
             bail!("attaching to the session: {err}")
         }
         "hosted" => {
@@ -453,11 +489,17 @@ fn open(handle: &str, cancel: bool) -> Result<i32> {
                 }
             }
             project_req(&p, "release", json!({"session": handle, "cancel": cancel}))?;
-            let err = resume_command(&s, &p)?.current_dir(&cwd).exec();
+            let err = resume_command(&s, &p)?
+                .envs(env.clone())
+                .current_dir(&cwd)
+                .exec();
             bail!("resuming the session: {err}")
         }
         _ => {
-            let err = resume_command(&s, &p)?.current_dir(&cwd).exec();
+            let err = resume_command(&s, &p)?
+                .envs(env.clone())
+                .current_dir(&cwd)
+                .exec();
             bail!("resuming the session: {err}")
         }
     }

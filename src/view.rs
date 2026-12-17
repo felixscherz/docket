@@ -48,6 +48,9 @@ pub struct RepoView {
     pub pr: Option<Pr>,
     /// None when the forge answered; otherwise why it did not, and the age of what is shown.
     pub forge_error: Option<String>,
+    /// Changes since the base; None when the base cannot be resolved.
+    #[serde(default)]
+    pub changes: Option<crate::workspace::Changes>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +67,24 @@ pub struct GoalView {
     /// Harnesses whose sessions could not be read in this goal's project, one line each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harness_errors: Vec<String>,
+    /// Added to the ports of the goal's dev servers (`DOCKET_PORT_OFFSET`); None for goals made before offsets.
+    #[serde(default)]
+    pub port_offset: Option<u32>,
+}
+
+/// A change summary as `dk ls` and `dk show` print it: `+12 -3 (2 files)`, or `?`.
+pub fn changes_cell(c: &Option<crate::workspace::Changes>) -> String {
+    match c {
+        None => "?".into(),
+        Some(c) if c.files == 0 => "no changes".into(),
+        Some(c) => format!(
+            "+{} -{} ({} file{})",
+            c.added,
+            c.removed,
+            c.files,
+            if c.files == 1 { "" } else { "s" }
+        ),
+    }
 }
 
 pub fn needs_you(activity: &str) -> bool {
@@ -199,6 +220,7 @@ pub fn render_ls(goals: &[GoalView]) -> String {
         "SESSIONS".into(),
         "PR".into(),
         "CI".into(),
+        "CHANGES".into(),
         "TITLE".into(),
     ]];
     for g in goals {
@@ -222,17 +244,18 @@ pub fn render_ls(goals: &[GoalView]) -> String {
             } else {
                 cis.join(" ")
             },
+            changes_summary(g),
             g.title.clone(),
         ]);
     }
-    let widths: Vec<usize> = (0..6)
+    let widths: Vec<usize> = (0..7)
         .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
         .collect();
     let mut out = String::new();
     for r in rows {
-        let line: Vec<String> = (0..6)
+        let line: Vec<String> = (0..7)
             .map(|i| {
-                if i == 5 {
+                if i == 6 {
                     r[i].clone()
                 } else {
                     format!("{:w$}", r[i], w = widths[i])
@@ -321,6 +344,24 @@ pub fn render_session(s: &SessionView) -> String {
     out
 }
 
+/// The goal's change summaries for `dk ls`: `+12 -3`, per repository when it has several.
+fn changes_summary(g: &GoalView) -> String {
+    let cell = |c: &Option<crate::workspace::Changes>| match c {
+        None => "?".to_string(),
+        Some(c) if c.files == 0 => "–".into(),
+        Some(c) => format!("+{} -{}", c.added, c.removed),
+    };
+    match g.repos.as_slice() {
+        [] => "–".into(),
+        [r] => cell(&r.changes),
+        rs => rs
+            .iter()
+            .map(|r| format!("{} {}", r.repo, cell(&r.changes)))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
 /// A goal and its sessions; closed sessions only with `all`, else as a count.
 pub fn render_goal(g: &GoalView, all: bool) -> String {
     let mut out = format!(
@@ -337,10 +378,19 @@ pub fn render_goal(g: &GoalView, all: bool) -> String {
             None if r.forge_error.is_some() => "PR ?".into(),
             None => "no PR".into(),
         };
-        out.push_str(&format!("  {}  {}  {}\n", r.repo, branch, pr));
+        out.push_str(&format!(
+            "  {}  {}  {}  {}\n",
+            r.repo,
+            branch,
+            changes_cell(&r.changes),
+            pr
+        ));
         if let Some(e) = &r.forge_error {
             out.push_str(&format!("    forge: {e}\n"));
         }
+    }
+    if let Some(o) = g.port_offset {
+        out.push_str(&format!("  port offset {o} (DOCKET_PORT_OFFSET)\n"));
     }
     for e in &g.harness_errors {
         out.push_str(&format!("  {e}\n"));

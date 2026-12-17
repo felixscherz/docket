@@ -1,8 +1,9 @@
 //! Creating a goal's workspace (`dk new`) and the git side of closing it (`dk done`).
 
 use crate::git::{self, git};
-use crate::project::{valid_slug, write_toml, Goal, GoalFile, GoalState, Project};
+use crate::project::{valid_slug, write_toml, Goal, GoalFile, GoalState, Project, RepoDir};
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub struct NewGoal<'a> {
@@ -18,48 +19,74 @@ struct Created {
     worktrees: Vec<(PathBuf, PathBuf, String)>, // (repo, worktree, branch)
 }
 
+/// Port offsets step by this much, so each goal has this many ports of its own.
+pub const PORT_STEP: u32 = 100;
+
+/// Held while a goal's offset is picked and its `goal.toml` written, so two goals never share one.
+static CLAIM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The smallest multiple of `PORT_STEP` that no goal folder holds.
+pub fn next_port_offset(project: &Project) -> u32 {
+    let held: Vec<u32> = project
+        .goals()
+        .iter()
+        .filter_map(|g| g.file.port_offset)
+        .collect();
+    let mut o = PORT_STEP;
+    while held.contains(&o) {
+        o += PORT_STEP;
+    }
+    o
+}
+
 /// Create the goal folder, a worktree per repository, and `GOAL.md`.
 /// All or nothing: on failure everything created is removed again.
 pub fn create_goal(project: &Project, req: &NewGoal) -> Result<Goal> {
     valid_slug(req.slug)?;
     let dir = project.goal_dir(req.slug);
-    if dir.exists() {
-        bail!("goal folder {} already exists", dir.display());
-    }
-    if project.archive_dir().join(req.slug).exists() {
-        bail!(
-            "a closed goal {:?} is in {}; choose another slug",
-            req.slug,
-            project.archive_dir().display()
-        );
-    }
+    let mut repos = Vec::new();
     for repo in req.repos {
-        let rd = project.repo_dir(repo);
-        if !rd.join(".git").exists() {
-            bail!("no repository {repo:?} at {}", rd.display());
-        }
+        repos.push((repo.clone(), project.repo(repo)?));
     }
 
     let title = req.text.lines().next().unwrap_or("").trim();
     let title: String = title.chars().take(72).collect();
-    let mut goal = Goal {
-        dir: dir.clone(),
-        file: GoalFile {
-            slug: req.slug.to_string(),
-            title,
-            source: req.source.map(str::to_string),
-            repos: req.repos.to_vec(),
-            state: GoalState::Creating,
-            created: crate::paths::now_rfc3339(),
-        },
+    let mut goal = {
+        let _claim = CLAIM.lock().unwrap_or_else(|e| e.into_inner());
+        if dir.exists() {
+            bail!("goal folder {} already exists", dir.display());
+        }
+        if project.archive_dir().join(req.slug).exists() {
+            bail!(
+                "a closed goal {:?} is in {}; choose another slug",
+                req.slug,
+                project.archive_dir().display()
+            );
+        }
+        let goal = Goal {
+            dir: dir.clone(),
+            file: GoalFile {
+                slug: req.slug.to_string(),
+                title,
+                source: req.source.map(str::to_string),
+                repos: req.repos.to_vec(),
+                state: GoalState::Creating,
+                created: crate::paths::now_rfc3339(),
+                port_offset: Some(next_port_offset(project)),
+            },
+        };
+        std::fs::create_dir_all(dir.join(".goal/sessions"))?;
+        goal.save()?;
+        goal
     };
-    std::fs::create_dir_all(dir.join(".goal/sessions"))?;
-    goal.save()?;
 
     let mut created = Created::default();
     let result = (|| -> Result<()> {
-        for repo in req.repos {
-            add_worktree(project, repo, req.slug, &dir, &mut created)?;
+        for (repo, rd) in &repos {
+            add_worktree(project, repo, rd, req.slug, &dir, &mut created)?;
+        }
+        for (repo, _) in &repos {
+            run_setup(project, &goal, repo)?;
         }
         std::fs::write(dir.join("GOAL.md"), format!("{}\n", req.text.trim_end()))?;
         goal.set_state(GoalState::Active)?;
@@ -83,40 +110,307 @@ pub fn create_goal(project: &Project, req: &NewGoal) -> Result<Goal> {
 fn add_worktree(
     project: &Project,
     repo: &str,
+    rd: &RepoDir,
     slug: &str,
     goal_dir: &Path,
     created: &mut Created,
 ) -> Result<()> {
-    let rd = project.repo_dir(repo);
-    git(&rd, &["fetch", "origin"]).with_context(|| {
+    let rd_path = &rd.dir;
+    git(rd_path, &["fetch", "origin"]).with_context(|| {
         format!("{repo}: fetching origin failed; not using a possibly stale local branch")
     })?;
     let base = match project.config.repos.get(repo).and_then(|o| o.base.clone()) {
         Some(b) => format!("origin/{b}"),
         None => {
-            git(&rd, &["remote", "set-head", "origin", "--auto"]).with_context(|| {
+            git(rd_path, &["remote", "set-head", "origin", "--auto"]).with_context(|| {
                 format!("{repo}: asking the forge for its default branch failed")
             })?;
-            git::origin_head(&rd).with_context(|| format!("{repo}: no refs/remotes/origin/HEAD"))?
+            git::origin_head(rd_path)
+                .with_context(|| format!("{repo}: no refs/remotes/origin/HEAD"))?
         }
     };
-    if git::branch_exists_local(&rd, slug) {
+    if git::branch_exists_local(rd_path, slug) {
         bail!("{repo}: branch {slug:?} already exists locally");
     }
-    if git::branch_exists_remote(&rd, slug) {
+    if git::branch_exists_remote(rd_path, slug) {
         bail!("{repo}: branch {slug:?} already exists on origin");
     }
     let wt = goal_dir.join(repo);
     let wt_s = wt.to_string_lossy().to_string();
     git(
-        &rd,
+        rd_path,
         &["worktree", "add", "--no-track", "-b", slug, &wt_s, &base],
     )?;
     created
         .worktrees
-        .push((rd.clone(), wt.clone(), slug.to_string()));
-    copy_worktreeinclude(&rd, &wt)?;
+        .push((rd_path.clone(), wt.clone(), slug.to_string()));
+    if !rd.bare {
+        copy_worktreeinclude(rd_path, &wt)?;
+    }
+    apply_overlay(project, repo, &wt)?;
     Ok(())
+}
+
+/// Every file of `overlays/<repo>/` except its top-level `setup.sh`, as paths relative to the folder.
+fn overlay_files(overlay: &Path) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(overlay.join(&rel))
+            .with_context(|| format!("reading {}", overlay.join(&rel).display()))?
+            .flatten()
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let r = rel.join(e.file_name());
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(r);
+            } else if path.is_file() && r != Path::new("setup.sh") {
+                out.push(r);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Link or copy the repository's overlay files into a new worktree, and exclude them from git.
+/// An overlay never replaces a file that is there.
+pub fn apply_overlay(project: &Project, repo: &str, wt: &Path) -> Result<()> {
+    let overlay = project.overlay_dir(repo);
+    if !overlay.is_dir() {
+        return Ok(());
+    }
+    let overlay = overlay.canonicalize()?;
+    let mut excluded = Vec::new();
+    for rel in overlay_files(&overlay)? {
+        let src = overlay.join(&rel);
+        let name = rel.to_string_lossy().to_string();
+        let (dst_rel, copy) = match name.strip_suffix(".copy") {
+            Some(stem) if !stem.is_empty() && !stem.ends_with('/') => (PathBuf::from(stem), true),
+            _ => (rel.clone(), false),
+        };
+        let dst = wt.join(&dst_rel);
+        if dst.symlink_metadata().is_ok() {
+            bail!(
+                "{repo}: overlay file {} would replace {}, which is already in the worktree; an overlay never replaces a file",
+                src.display(),
+                dst_rel.display()
+            );
+        }
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        if copy {
+            std::fs::copy(&src, &dst)
+                .with_context(|| format!("{repo}: copying {}", src.display()))?;
+        } else {
+            std::os::unix::fs::symlink(&src, &dst)
+                .with_context(|| format!("{repo}: linking {}", src.display()))?;
+        }
+        excluded.push(format!("/{}", dst_rel.to_string_lossy()));
+    }
+    exclude(wt, &excluded).with_context(|| format!("{repo}: adding overlay files to info/exclude"))
+}
+
+/// Add each pattern to the repository's `info/exclude` unless it is there already.
+fn exclude(wt: &Path, patterns: &[String]) -> Result<()> {
+    if patterns.is_empty() {
+        return Ok(());
+    }
+    let common = git(
+        wt,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let path = Path::new(&common).join("info/exclude");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let have: Vec<&str> = text.lines().map(str::trim).collect();
+    let new: Vec<&String> = patterns
+        .iter()
+        .filter(|p| !have.contains(&p.as_str()))
+        .collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let mut out = text.clone();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !text.contains("# docket overlays") {
+        out.push_str("# docket overlays\n");
+    }
+    for p in new {
+        out.push_str(p);
+        out.push('\n');
+    }
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    std::fs::write(&path, out)?;
+    Ok(())
+}
+
+/// Run `overlays/<repo>/setup.sh` in the goal's worktree of `repo`, if there is one.
+fn run_setup(project: &Project, goal: &Goal, repo: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let script = project.overlay_dir(repo).join("setup.sh");
+    if !script.is_file() {
+        return Ok(());
+    }
+    let mode = std::fs::metadata(&script)?.permissions().mode();
+    if mode & 0o111 == 0 {
+        bail!(
+            "{repo}: {} is not executable (chmod +x it)",
+            script.display()
+        );
+    }
+    let wt = goal.dir.join(repo);
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("exec \"$0\" 2>&1")
+        .arg(&script)
+        .current_dir(&wt)
+        .env("DOCKET_PROJECT_DIR", &project.root)
+        .env("DOCKET_GOAL", &goal.file.slug)
+        .env("DOCKET_GOAL_DIR", &goal.dir)
+        .env("DOCKET_REPO", repo)
+        .env(
+            "DOCKET_PORT_OFFSET",
+            goal.file.port_offset.unwrap_or(0).to_string(),
+        )
+        .stdin(std::process::Stdio::null())
+        .output()
+        .with_context(|| format!("{repo}: running {}", script.display()))?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().collect();
+        let tail = lines[lines.len().saturating_sub(20)..].join("\n    ");
+        let code = out
+            .status
+            .code()
+            .map(|c| format!("exit code {c}"))
+            .unwrap_or_else(|| "a signal".into());
+        bail!(
+            "{repo}: {} failed with {code}{}",
+            script.display(),
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!(":\n    {tail}")
+            }
+        );
+    }
+    Ok(())
+}
+
+/// How much a worktree changed since its base: tracked files, committed and not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Changes {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// The change summary of the goal's worktree of `repo`, or None when its base cannot be resolved.
+/// Never fetches.
+pub fn changes(project: &Project, wt: &Path, repo: &str) -> Option<Changes> {
+    let rd = project.repo_dir(repo);
+    let base = match project.config.repos.get(repo).and_then(|o| o.base.clone()) {
+        Some(b) => format!("origin/{b}"),
+        None => git::origin_head(&rd).ok()?,
+    };
+    let mb = git(wt, &["merge-base", "HEAD", &base]).ok()?;
+    let stat = git(wt, &["diff", "--shortstat", &mb]).ok()?;
+    Some(parse_shortstat(&stat))
+}
+
+fn parse_shortstat(s: &str) -> Changes {
+    let mut c = Changes {
+        files: 0,
+        added: 0,
+        removed: 0,
+    };
+    for part in s.split(',') {
+        let mut words = part.split_whitespace();
+        let (Some(n), Some(what)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let n: u32 = n.parse().unwrap_or(0);
+        if what.starts_with("file") {
+            c.files = n;
+        } else if what.starts_with("insertion") {
+            c.added = n;
+        } else if what.starts_with("deletion") {
+            c.removed = n;
+        }
+    }
+    c
+}
+
+/// The name `dk repo add` gives a repository cloned from `url`: its last path segment without `.git`.
+pub fn repo_name_from_url(url: &str) -> Option<String> {
+    let last = url
+        .trim_end_matches('/')
+        .rsplit(['/', ':'])
+        .next()?
+        .trim_end_matches(".git");
+    (!last.is_empty()).then(|| last.to_string())
+}
+
+/// `dk repo add`: clone `url` bare into `repositories/<name>.git`, ready for goal worktrees.
+/// On failure the clone is removed again.
+pub fn add_repo(project: &Project, url: &str, name: Option<&str>) -> Result<PathBuf> {
+    let name = match name {
+        Some(n) => n.trim_end_matches(".git").to_string(),
+        None => repo_name_from_url(url)
+            .with_context(|| format!("cannot tell a repository name from {url:?}; give one"))?,
+    };
+    valid_slug(&name).map_err(|_| {
+        anyhow::anyhow!("invalid repository name {name:?}: use letters, digits, '-', '_' and '.'")
+    })?;
+    let dirs = project.repos_dir();
+    let bare = dirs.join(format!("{name}.git"));
+    let checkout = dirs.join(&name);
+    for p in [&bare, &checkout] {
+        if p.symlink_metadata().is_ok() {
+            bail!("repository {name:?} exists: {}", p.display());
+        }
+    }
+    std::fs::create_dir_all(&dirs)?;
+    let result = (|| -> Result<()> {
+        let bare_s = bare.to_string_lossy().to_string();
+        git(&dirs, &["clone", "--bare", "--quiet", url, &bare_s])?;
+        git(
+            &bare,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        )?;
+        git(&bare, &["fetch", "--quiet", "origin", "--prune"])?;
+        git(&bare, &["remote", "set-head", "origin", "--auto"])?;
+        let heads = git(
+            &bare,
+            &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+        )?;
+        for r in heads.lines().filter(|l| !l.is_empty()) {
+            git(&bare, &["update-ref", "-d", r])?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&bare);
+        if bare.exists() {
+            bail!(
+                "{e:#}\nRemoving {} failed; remove it by hand.",
+                bare.display()
+            );
+        }
+        bail!("{e:#}\nNothing was added.");
+    }
+    Ok(bare)
 }
 
 /// Copy the files `.worktreeinclude` names that git ignores, from the repository into the worktree.
@@ -389,5 +683,33 @@ pub fn done_plan(project: &Project, goal: &Goal, check: &crate::view::GoalView) 
         reasons,
         checks,
         delete_remote,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_is_named_after_its_url() {
+        for (url, name) in [
+            ("git@github.com:acme/api.git", "api"),
+            ("https://github.com/acme/web", "web"),
+            ("https://gitlab.com/acme/tools/cli.git/", "cli"),
+            ("/srv/git/lib.git", "lib"),
+            ("git@host:solo.git", "solo"),
+        ] {
+            assert_eq!(repo_name_from_url(url).as_deref(), Some(name), "{url}");
+        }
+        assert_eq!(repo_name_from_url(".git"), None);
+    }
+
+    #[test]
+    fn shortstat_is_parsed() {
+        let c = parse_shortstat(" 3 files changed, 84 insertions(+), 12 deletions(-)");
+        assert_eq!((c.files, c.added, c.removed), (3, 84, 12));
+        let c = parse_shortstat(" 1 file changed, 1 deletion(-)");
+        assert_eq!((c.files, c.added, c.removed), (1, 0, 1));
+        assert_eq!(parse_shortstat("").files, 0);
     }
 }
