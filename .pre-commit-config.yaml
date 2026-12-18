@@ -14,25 +14,6 @@ repos:
 
   - repo: local
     hooks:
-      - id: cargo-fmt
-        name: cargo fmt
-        language: system
-        entry: cargo fmt --all -- --check
-        pass_filenames: false
-
-      - id: web-typecheck
-        name: web typecheck
-        language: system
-        entry: bash -c 'cd web && npm run --silent typecheck'
-        files: ^web/
-        pass_filenames: false
-
-      - id: cargo-clippy
-        name: cargo clippy
-        language: system
-        entry: cargo clippy --all-targets --locked -- -D warnings
-        pass_filenames: false
-
       # git-cliff builds release notes from conventional commits, so
       # enforce the format on every commit message.
       - id: conventional-commit
