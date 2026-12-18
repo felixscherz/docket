@@ -62,7 +62,7 @@ The vision is `docs/vision.md`. The decisions and research behind it are in the 
 ### Terms
 
 - **Project**: a folder with `docket.toml`, holding repositories. Its **name** is its folder's name.
-- **Space**: a folder in which sessions run; a workspace or a bot. Internal to the design and the code.
+- **Space**: a folder in which sessions run; a workspace or a bot. On the command line, `bot:<name>` or a workspace slug.
 - **Workspace**: a space made from a project, `<project>/workspaces/<slug>/`, with a worktree per repository.
 - **Bot**: a space with a role: a folder with `bot.toml`, found through the inventory. It may name a project.
 - **Session**: one ACP session in a space, identified by its **docket ID**.
@@ -118,6 +118,8 @@ The vision is `docs/vision.md`. The decisions and research behind it are in the 
 - `workspace.toml`: `slug`, `title`, `created_by`, `ref` (optional), `state` (`creating`, `active` or `deleting`),
   `created`, `port_offset`, and `[repos.<repo>]` with `base` (the base branch) and `base_commit` (the commit the
   worktree was created from).
+- `~/.config/docket/config.toml` (the user configuration; see the host for its folder): `bots`, `projects`
+  (see Inventory), `harness`, `[launchers]`, `[[on]]`, `[[before_delete]]`.
 - `bot.toml`: `name`, and optionally `project` (a project name or path), `harness`, `[launchers]`, `[[on]]`,
   `[[before_delete]]`. Later specs add settings (credentials, triggers).
 - A session record (`<id>.toml`): `id`, `harness`, `launcher` (the command it was started with), `acp_session_id`,
@@ -133,7 +135,7 @@ bots = ["~/bots/*", "~/work/acme-po"]
 projects = ["~/workspaces/acme"]
 ```
 
-- An entry is a path or a glob; `~` is the home folder. A folder matched by a `bots` entry is a bot when it has
+- An entry is a path or a shell-style glob (`*`, `?`, `[…]`; no `**`); `~` is the home folder. A folder matched by a `bots` entry is a bot when it has
   `bot.toml`; one matched by a `projects` entry is a project when it has `docket.toml`.
   A glob match without the file is ignored; a plain path without it is listed as unavailable.
 - A bot whose `bot.toml` is invalid is listed as unavailable with the reason. Two bots with the same `name`
@@ -172,7 +174,8 @@ projects = ["~/workspaces/acme"]
 6. When every worktree is made, run each repository's `overlays/<repo>/setup.sh`, in the order named.
 7. Set the state to `active` and emit `workspace.created`.
 
-When a step fails, the command removes every worktree, branch and folder it made, and exits non-zero with the cause;
+When a step fails, the command removes every worktree, branch and folder it made, emits `workspace.error` with the
+cause, and exits non-zero with the cause;
 for `setup.sh`, the cause includes the last 20 lines of its output. If removing fails too, it prints every path and
 branch left behind. If the command is killed, the state stays `creating`; `dk ws ls` shows the workspace as incomplete,
 and `dk ws rm` removes it: for each repository listed in `workspace.toml`, the worktree if there is one and the local
@@ -200,7 +203,7 @@ holds, whatever its state; a folder in `workspaces/` without a readable `workspa
 ### Bots (NORMATIVE)
 
 - `dk bot new <path> --name <name> [--project] [--harness]` creates the folder (it must not exist, or be empty),
-  writes `bot.toml`, a starter `AGENTS.md`, the `CLAUDE.md` symlink and a `.gitignore` with `.docket/`,
+  writes `bot.toml`, a starter `AGENTS.md`, the `CLAUDE.md` symlink, an empty `memory/` and a `.gitignore` with `.docket/`,
   and adds the path to `bots` unless an entry already matches it. It does all of this or nothing:
   on failure it removes the folder if it created it and leaves the configuration file unchanged.
 - The starter `AGENTS.md` says the folder is the bot's home, that `memory/` is its own, and that several of its
@@ -234,12 +237,22 @@ and says another command is changing the space.
   `DOCKET_SESSION`, `DOCKET_STARTED_BY`, `DOCKET_BOT_ID` and `DOCKET_PORT_OFFSET` from its own environment,
   so no identity leaks into the launchers and handlers it starts.
 - Each session runs in its own launcher process.
+- **docket adds nothing to a session's context.** It sends no system prompt, no instructions and no MCP servers
+  (`session/new` gets `mcpServers: []`); what an agent knows comes from its working directory, such as a bot's
+  `AGENTS.md`. In `initialize` it advertises only form elicitation, so agents can ask questions that
+  `dk session answer` answers; no `fs` or `terminal` client capabilities. Skills that teach agents about `dk`
+  are installed separately and are not part of this spec.
+- **Configuration is re-read on every use.** `dk serve` reads the user configuration, `docket.toml` and `bot.toml`
+  each time it needs them (the inventory, launchers, handlers, hooks), so an edit to a file, by hand or later by a
+  GUI, applies to the next action without a restart. A running session keeps the launcher it was started with.
+  A setting that takes effect only after `dk serve restart` must say so where it is defined; in this spec, only the
+  environment variables read at start (`DOCKET_STATE_DIR`, `DOCKET_CONFIG_DIR`, `DOCKET_TIMEOUT_SCALE`).
 - `dk session send` to a session whose turn is running queues the text; queued texts are sent in order,
   one turn each, when the running turn ends.
 - `dk serve` listens on `dk.sock` in docket's state folder (`$XDG_STATE_HOME/docket`, default `~/.local/state/docket`),
   and logs to `serve.log` there. `DOCKET_STATE_DIR` and `DOCKET_CONFIG_DIR` override the state folder and the
   configuration folder (`$XDG_CONFIG_HOME/docket`, default `~/.config/docket`), so tests run isolated.
-  `DOCKET_TIMEOUT_SCALE` (a positive number, default 1) multiplies every timeout in this spec, so tests can
+  `DOCKET_TIMEOUT_SCALE` (a positive number, default 1) multiplies every timeout in this spec except a `--timeout` given on the command line, so tests can
   exercise them quickly. `dk serve stop` stops it; `dk serve restart` stops and starts it.
 - **Sessions after a failure.** When `dk serve` starts, every record in `starting` or `active` becomes `interrupted`;
   a running turn was lost. When a launcher exits after its session started, the session becomes `interrupted`.
@@ -291,17 +304,18 @@ Guidance: a launcher that needs arguments built from the space is a script that 
 ### Who calls `dk` (NORMATIVE)
 
 The caller of `dk` is `bot:<DOCKET_BOT_ID>` when `DOCKET_BOT_ID` is set, else the value of `DOCKET_STARTED_BY`
-when that is set, else `me`. So an agent in a workspace a bot started acts for that bot,
+when that is set, else `me`. So an agent in a session a bot started acts for that bot,
 and sessions it starts are the bot's too. That is what `created_by` and `started_by` record. docket does not verify it.
 
 ### Sessions (NORMATIVE)
 
 - A session belongs to the space it was started in, and its working directory is the space's folder.
 - `started_by` is the caller of the command that started it. A bot starting a session in itself records `bot:<self>`.
-- **Main session.** `dk bot start <name> [--prompt <text>]` resumes the bot's main session, or, when it has none,
+- **Main session.** `dk bot start <name> [--prompt <text>]` resumes the bot's main session (only sends the prompt
+  when it is running), or, when it has none,
   starts one and writes its ID to `.docket/main`. A main session in `ended` or `error` counts as none, here and
   wherever docket sends to a bot's main session ("starting it if needed"). `dk bot clear <name>` stops the main session
-  (as `dk session stop`), starts a new one and makes it the main session.
+  (as `dk session stop`; with no main session it just starts one), starts a new one and makes it the main session.
   When the main session cannot be resumed (the agent rejects `session/resume` and `session/load`), docket marks it
   `error`, starts a new main session, and emits `session.error` for the old one with the reason.
 - **Forks.** `dk session new <space> --fork <id>` forks a session of the same space. When the source is not running
@@ -310,7 +324,7 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
   and starts a new launcher process (the source's launcher) that loads it; so every session keeps a process of its
   own. The fork records `forked_from`, and its log starts with a copy of the source's log.
   When the agent does not advertise both `agentCapabilities.sessionCapabilities.fork` and `loadSession`,
-  the command fails with that reason and nothing is created. Without `close`, the forked ACP session is left open
+  the command fails with that reason and nothing is created. Without `sessionCapabilities.close`, the forked ACP session is left open
   on the source's process. The fork's load replay is not logged (see Session logs).
 - Several sessions run in a space at once, started by me and by bots.
 
@@ -319,7 +333,7 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 | Command | Does |
 |---|---|
 | `dk session new <space> [--project <name\|path>] [--harness <name>] [--fork <id>] [--prompt <text>]` | starts a session and prints its ID; `--harness` with `--fork` fails, since a fork keeps the source's harness |
-| `dk session ls [<space>] [--project <name\|path>]` | lists sessions with state, activity (`working`, `waiting` or `idle`), harness and started_by; without a space, every session, grouped by space |
+| `dk session ls [<space>] [--project <name\|path>] [--all]` | lists sessions not `ended` (`--all`: every one) with state, activity (`working`, `waiting` or `idle`), harness and started_by; without a space, every session, grouped by space |
 | `dk session read <id> [--all]` | prints the agent's text from the last turn and any open permission request or question; `--all` the whole conversation, from the session's log |
 | `dk session send <id> <text>` | sends a prompt, queued while a turn runs |
 | `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error` or `ended` |
@@ -439,6 +453,9 @@ run = "cp -R \"$DOCKET_DIR/.docket/sessions\" \"$HOME/session-archive/$DOCKET_NA
 
 ### How it is verified
 
+Every NORMATIVE requirement gets a test; the list below is the minimum. Each test writes its own user configuration
+before running `dk`, so the default notification handlers are never written or fired; one test checks the defaults'
+content in a configuration it lets `dk` create, without emitting events.
 Tests run the real `dk` binary with `DOCKET_STATE_DIR` and `DOCKET_CONFIG_DIR` in a temporary folder, against
 a fake ACP agent and a fake launcher. The fake agent is a hidden subcommand, `dk __fake-agent`, that answers
 `initialize`, `session/new`, `session/prompt`, `session/load`, `session/resume`, `session/fork` and `session/close`,
@@ -476,6 +493,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-18, sixth review: docket adds nothing to a session's context; configuration is re-read on every use;
+  tests write their own configuration; smaller clarifications. The review loop stopped here.
 - 2026-12-18, fifth review: answers to forms; workspace events carry `created_by` and reach the bot that created the
   workspace; every command needs `dk serve`, and creation runs there too; `DOCKET_TIMEOUT_SCALE`; edge behaviour.
   The fork design was spiked against opencode and Claude Code and works as written
