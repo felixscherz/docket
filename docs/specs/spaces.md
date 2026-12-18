@@ -59,7 +59,7 @@ The vision is `docs/vision.md`. The decisions and research behind it are in the 
 - **Passing a client's MCP servers and capabilities through `dk acp`.** It would add to a session's context, and a
   session several clients share cannot take its tools from one of them.
 - **Wrapping the harness's TUI while docket keeps hosting the session (as Orca does).** Claude Code silently forks
-  and loses a turn, and opencode lets two turns run at once; a handover releases the session instead
+  and loses a turn, and with opencode nothing stops two turns running at once; a handover releases the session instead
   (spiked: `what-are-ades/docs/spike-tui-handover.md`).
 - **Notification hooks and plugins for TUIs built into docket.** They are per harness and change between versions;
   a launcher's `tui` command can be a script that adds them.
@@ -132,7 +132,7 @@ The vision is `docs/vision.md`. The decisions and research behind it are in the 
   (see Inventory), `harness`, `[launchers]`, `[[on]]`, `[[before_delete]]`.
 - `bot.toml`: `name`, and optionally `project` (a project name or path), `harness`, `[launchers]`, `[[on]]`,
   `[[before_delete]]`. Later specs add settings (credentials, triggers).
-- A session record (`<id>.toml`): `id`, `harness`, `launcher` (the command it was started with), `acp_session_id`,
+- A session record (`<id>.toml`): `id`, `harness`, `launcher` (the launcher it was started with, `acp` and `tui`), `acp_session_id`,
   `started_by`, `forked_from` (optional), `created`, `ended` (optional), and `state`:
   `starting`, `active`, `interrupted`, `handed_over` (open in a TUI), `error` or `ended`. `ended` is set when the state becomes `ended` or `error`.
 - Files are TOML, exports JSON; the field layout beyond the names above is the builder's and is documented.
@@ -274,7 +274,8 @@ and says another command is changing the space.
   To a session in `handed_over` it fails: `session <handle> is open in a TUI`. A `handed_over` session stays so
   when `dk serve` restarts.
 - Sessions start only in `active` workspaces and in available bots.
-- How clients other than `dk` reach sessions (AHP) is a later spec.
+- ACP clients reach single sessions through `dk acp`; how clients that want the whole host reach it (AHP) is a
+  later spec.
 
 ### Launchers (NORMATIVE)
 
@@ -289,7 +290,8 @@ and says another command is changing the space.
   the user configuration, then the built-in launchers:
   `claude`: `acp = ["npx", "--yes", "@agentclientprotocol/claude-agent-acp@<version>"]`,
   `tui = ["sh", "-c", "exec claude --resume \"$DOCKET_ACP_SESSION_ID\""]`;
-  `opencode`: `acp = ["opencode", "acp"]`, `tui = ["sh", "-c", "exec opencode -s \"$DOCKET_ACP_SESSION_ID\""]`.
+  `opencode`: `acp = ["opencode", "acp"]`, `tui = ["sh", "-c", "exec opencode --standalone -s \"$DOCKET_ACP_SESSION_ID\""]` (`--standalone` runs the TUI in its
+  own process, so plugins see its environment, `DOCKET_SESSION` included).
   Any name with a launcher is a harness.
 - A session's harness is the one passed with `--harness`, else the bot's `harness` (in a bot) or the project's
   `harness` (in a workspace), else the user configuration's `harness`, else `claude`.
@@ -354,7 +356,7 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 | `dk session ls [<space>] [--project <name\|path>] [--all]` | lists sessions not `ended` (`--all`: every one) with state, activity (`working`, `waiting` or `idle`), harness and started_by; without a space, every session, grouped by space |
 | `dk session read <id> [--all]` | prints the agent's text from the last turn and any open permission request or question; `--all` the whole conversation, from the session's log |
 | `dk session send <id> <text>` | sends a prompt, queued while a turn runs |
-| `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error` or `ended` |
+| `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error` or `ended`; returns 0 at once for a session in `handed_over` |
 | `dk session answer <id> <option or text>` | answers its open permission request (ACP `session/request_permission`, by option ID or its number, counted from 1 in the order `dk session read` lists them) or question (ACP `elicitation/create`, form mode): plain text for a form with a single string field, else a JSON object matching the form's `requestedSchema`; an answer that does not match fails without being sent |
 | `dk session stop <id>` | cancels a running turn, closes the ACP session (when the agent supports `close`), ends the launcher, marks it `ended` |
 | `dk session open <id>` | opens the session in its harness's TUI in this terminal (see Opening a session in its TUI) |
@@ -370,31 +372,50 @@ in `DOCKET_SESSION`, each `null` when unset.
 
 ### Clients over ACP: `dk acp` (NORMATIVE)
 
-`dk acp [<target>]` is an ACP agent on stdio that any ACP client can start as its agent command. It relays to
+`dk acp [<target>] [--project <name|path>]` is an ACP agent on stdio that any ACP client can start as its agent command. It relays to
 sessions hosted by `dk serve`, so a client attaches to a session that bots and other clients use at the same time.
 
 - **Target.** `<target>` is a session ID or handle, `bot:<name>`, or a workspace slug (with `--project` or the current
   project). Without one, the target is the space whose folder contains the client's working directory
   (the nearest folder upward with `.docket/workspace.toml` or `bot.toml`); outside any space, `dk acp` fails at
   `initialize` with that reason.
-- **`initialize`** advertises `loadSession`, `sessionCapabilities.list` and text prompts only. The client's own
-  capabilities (`fs`, `terminal`) are not used.
+- **`initialize`** advertises `loadSession`, `sessionCapabilities.list`, and the baseline prompt content (text and
+  resource links; no images, audio or embedded resources). The client's own `fs` and `terminal` capabilities are not
+  used; whether it advertised form elicitation decides how it gets questions (below).
 - **`session/new`** attaches to the target session when the target is a session, to the bot's main session (starting
   it if needed) when the target is a bot, and otherwise starts a new session in the space, as `dk session new` would.
-  Its result's `sessionId` is the docket ID. The client's `cwd` and `mcpServers` are ignored: docket adds nothing to a
-  session's context.
-- **`session/list`** lists the sessions of the target's space that are not `ended`, with the docket ID as `sessionId`.
+  Its result's `sessionId` is the docket ID. When it attaches to an existing session, it first replays the log as
+  `session/load` does. The client's `cwd` and `mcpServers` are ignored: docket adds nothing to a session's context.
+- **`session/list`** lists the sessions of the target's space that are not `ended`, each with the docket ID as
+  `sessionId` and the space's folder as `cwd`.
 - **`session/load`** attaches to a session of that space by docket ID and replays its log to the client as
   `session/update` notifications: each prompt as `user_message_chunk`, then the agent's updates as logged.
+  Its `cwd` and `mcpServers` are ignored.
+- **On attach**, after the replay, the client gets the session's open permission request or question, if any.
+- **Session IDs.** Every message `dk acp` sends to a client carries the docket ID as `sessionId`, never the agent's
+  ACP session ID.
 - **While attached**, the client gets every `session/update` of the session, whoever started the turn. Prompts sent by
   others (bots, `dk session send`, other clients) reach it as `user_message_chunk`; its own are not echoed.
-- **`session/prompt`** is sent as `dk session send`: queued while a turn runs. Its response comes when that prompt's
-  turn ends, with the agent's `stopReason`. To a session in `handed_over`, `error` or `ended` it fails with the
-  message `dk session send` gives.
-- **`session/cancel`** cancels the session's running turn, whoever started it.
-- **Permission requests and questions** go to every attached client and stay answerable with `dk session answer`.
-  The first answer wins. ACP cannot withdraw a request, so the other clients get an `agent_message_chunk` naming
-  the answer and who gave it, and their later answers are ignored.
+- **`session/prompt`** is queued like `dk session send`, with its content blocks passed to the agent as they came and
+  logged as sent. Its response comes when that prompt's turn ends, with the agent's `stopReason`. To a session in
+  `handed_over`, `error` or `ended` it fails with the message `dk session send` gives.
+- **`session/cancel`** cancels the session's running turn, whoever started it, and ends this client's own queued
+  prompts with `stopReason` `cancelled`. Other clients' queued prompts still run.
+- **Permission requests** go to every attached client; **questions** go to clients that advertised form elicitation,
+  and the others get an `agent_message_chunk` saying a question waits for `dk session answer <handle>`.
+  Both stay answerable with `dk session answer`. The first answer wins. ACP cannot withdraw a request, so the other
+  clients get an `agent_message_chunk` naming the answer and who gave it, and their later answers are ignored.
+  These notes from `dk acp` go only to clients and are not logged.
+- **When the session changes state**, a client's pending and queued prompts end as follows, and the client stays
+  attached:
+
+  | The session | Running prompt | Queued prompts |
+  |---|---|---|
+  | is handed to a TUI | (none can run: a handover needs an idle session) | error `session <handle> is open in a TUI` |
+  | becomes `interrupted` | `stopReason` `cancelled` | error `session <handle> was interrupted; send again` |
+  | becomes `error` or `ended`, or its space is deleted | `stopReason` `cancelled` | error naming the state |
+
+  When a session comes back from a TUI, the TUI's logged turns are sent to attached clients as `session/update`.
 - **Disconnecting** a client changes nothing in the session.
 - `dk acp` is a caller like any `dk` command: sessions it starts record `started_by` from its environment.
 
@@ -410,19 +431,24 @@ It is an escape hatch: while the TUI has the session, docket does not host, log 
    with no turn running and nothing queued. A running turn fails with `session <handle> is working; wait or stop it`.
 2. `dk serve` marks it `handed_over`, emits `session.handed_over`, closes the ACP session (when the agent supports
    `close`) and ends its launcher process. From here sends fail (see the host).
-3. `dk session open` runs the `tui` command itself, in the foreground of my terminal, in the space's folder, with the
-   launcher variables of the session (see Launchers) plus `DOCKET_ACP_SESSION_ID` (the session's ACP session ID).
+3. `dk session open` runs the `tui` command itself, in the foreground of my terminal, in the space's folder, with its
+   own environment minus the `DOCKET_*` identity variables (as `dk serve` removes them), plus the launcher variables
+   of the session (see Launchers) and `DOCKET_ACP_SESSION_ID` (the session's ACP session ID).
 4. When the TUI exits, with any status, `dk serve` takes the session back: it starts the recorded launcher, calls
    `session/load`, logs the new part of the replay (below), marks the session `active` and emits `session.taken_back`.
    When the load fails, the session becomes `error`.
 
-- **Logging the TUI's turns.** Let N be the number of prompts in the session's log. In the replay, the updates after
-  the N-th `user_message_chunk` turn are new: each is logged with `"source": "tui"`, its prompts included. When the
+- **Logging the TUI's turns.** Let N be the number of user turns in the session's log: prompts docket sent, plus
+  prompts logged with `"source": "tui"` by earlier handovers. In the replay, the updates from the (N+1)-th user turn
+  on are new: each is logged with `"source": "tui"`, `dir` `in` and the replayed `session/update` as `message`. When the
   replay has fewer than N user turns (the TUI compacted or rewrote the history), docket logs one entry with
   `"source": "tui"` and `"note": "history rewritten in the TUI; replay not logged"` and nothing else.
   Consecutive `user_message_chunk` updates are one user turn.
+- Stopping a `handed_over` session (`dk session stop`, `dk bot clear`, `dk bot rm`, deletion) marks it `ended`;
+  there is no process to end. When its TUI exits afterwards, `dk session open` says the session was ended and takes
+  nothing back.
 - If `dk session open` dies without taking the session back (the terminal was closed), it stays `handed_over` until
-  `dk session take <id>`, which does step 4. `dk session take` while the TUI still runs is my mistake to avoid:
+  `dk session take <id>`, which does step 4. `dk session take` fails unless the session is `handed_over`. `dk session take` while the TUI still runs is my mistake to avoid:
   docket cannot tell.
 - A fork of a `handed_over` session fails.
 
@@ -431,7 +457,8 @@ Guidance:
   for that run, calling `dk notify` (which picks up `DOCKET_SESSION` from the launcher variables). For Claude Code,
   `claude --settings <file>` with `Stop` and `Notification` hooks works per run without changing my settings; for
   opencode, a plugin in the workspace's `.opencode/plugins/` subscribed to `session.execution.succeeded` and
-  `permission.asked`. docket does not ship or install these.
+  `permission.asked`; it sees `DOCKET_SESSION` only because the built-in `tui` command passes `--standalone`, and it
+  also reports sessions I start by hand in that folder. docket does not ship or install these.
 - Claude Code asks whether to trust the folder the first time its TUI opens in a new workspace; docket does not
   pre-trust folders.
 
