@@ -147,8 +147,8 @@ projects = ["~/workspaces/acme"]
   when the folder is a git repository, and adds the folder to `projects` unless an entry already matches it.
 - `dk repo add <url> [--project]` makes a bare clone `repositories/<name>.git`, where `<name>` is the last path
   segment of the URL without `.git`, and sets its fetch refspec so `origin/*` refs exist.
-- **The project of a workspace command** is the one named with `--project`, else the project whose folder contains
-  the current directory. With neither, the command fails: `no project; run it in a project or pass --project`.
+- **The project of a workspace command** is the one named with `--project`, else the nearest folder upward from the
+  current directory that has `docket.toml` (in the inventory or not). With neither, the command fails: `no project; run it in a project or pass --project`.
   A bot's `project` setting is never used as a default.
 - `dk ws ls` with no project and outside any project lists the workspaces of every project, grouped by project.
 
@@ -159,7 +159,8 @@ projects = ["~/workspaces/acme"]
 1. Refuse, creating nothing, when a repository is named twice or does not exist.
 2. Holding the project's lock: create `workspaces/<slug>/` with a single `mkdir` (refuse when it exists),
    take the workspace's lock, choose the port offset, and write `workspace.toml` with state `creating`,
-   `created_by`, `title` (default: the slug), `ref` and the offset. Then release the project's lock;
+   `created_by`, `title` (default: the slug), `ref`, the offset, and `[repos.<repo>]` for every named repository
+   with `base` and `base_commit` empty. Then release the project's lock;
    the workspace's lock is held until the command ends.
 3. For each repository: `git fetch origin`; the base is `[repos.<repo>] base` or else the remote's default branch
    (`git remote set-head origin --auto`, then `refs/remotes/origin/HEAD`). If the fetch fails, stop.
@@ -172,7 +173,8 @@ projects = ["~/workspaces/acme"]
 When a step fails, the command removes every worktree, branch and folder it made, and exits non-zero with the cause;
 for `setup.sh`, the cause includes the last 20 lines of its output. If removing fails too, it prints every path and
 branch left behind. If the command is killed, the state stays `creating`; `dk ws ls` shows the workspace as incomplete,
-and `dk ws rm` removes it.
+and `dk ws rm` removes it: for each repository listed in `workspace.toml`, the worktree if there is one and the local
+branch `<slug>` if it exists, then `git worktree prune` and the folder.
 
 `dk ws add <slug> <repo>…` adds repositories to an `active` workspace with steps 3 to 6 for those repositories,
 after adding them to `workspace.toml`; on failure it removes what it made for them and restores `workspace.toml`.
@@ -216,12 +218,13 @@ and says another command is changing the space.
 ### The host: `dk serve` (NORMATIVE)
 
 - One `dk serve` per user hosts every session over ACP. `dk` starts it when it needs it and it is not running,
-  and talks to it over a Unix socket in the user's runtime directory.
+  and talks to it over a Unix socket (see below).
 - Each session runs in its own launcher process.
 - `dk session send` to a session whose turn is running queues the text; queued texts are sent in order,
   one turn each, when the running turn ends.
 - `dk serve` listens on `dk.sock` in docket's state folder (`$XDG_STATE_HOME/docket`, default `~/.local/state/docket`),
-  and logs to `serve.log` there. `dk serve stop` stops it; `dk serve restart` stops and starts it.
+  and logs to `serve.log` there. `DOCKET_STATE_DIR` and `DOCKET_CONFIG_DIR` override the state folder and the
+  configuration folder (`~/.config/docket`), so tests run isolated. `dk serve stop` stops it; `dk serve restart` stops and starts it.
 - **Sessions after a failure.** When `dk serve` starts, every record in `starting` or `active` becomes `interrupted`;
   a running turn was lost. When a launcher exits after its session started, the session becomes `interrupted`.
   `dk session send` to an `interrupted` session resumes it with its recorded launcher (ACP `session/resume`,
@@ -279,7 +282,8 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 - A session belongs to the space it was started in, and its working directory is the space's folder.
 - `started_by` is the caller of the command that started it. A bot starting a session in itself records `bot:<self>`.
 - **Main session.** `dk bot start <name> [--prompt <text>]` resumes the bot's main session, or, when it has none,
-  starts one and writes its ID to `.docket/main`. `dk bot clear <name>` marks the main session `ended`,
+  starts one and writes its ID to `.docket/main`. A main session in `ended` or `error` counts as none, here and
+  wherever docket sends to a bot's main session ("starting it if needed"). `dk bot clear <name>` marks the main session `ended`,
   starts a new one and makes it the main session.
   When the main session cannot be resumed (the agent rejects `session/resume` and `session/load`), docket marks it
   `error`, starts a new main session, and emits `session.error` for the old one with the reason.
@@ -287,8 +291,9 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
   if it is not running, calls ACP `session/fork` on the source's agent process, closes the new ACP session there,
   and starts a new launcher process (the source's launcher) that loads it; so every session keeps a process of its
   own. The fork records `forked_from`, and its log starts with a copy of the source's log.
-  When the agent does not advertise `agentCapabilities.sessionCapabilities.fork`,
-  the command fails with that reason and nothing is created.
+  When the agent does not advertise both `agentCapabilities.sessionCapabilities.fork` and `loadSession`,
+  the command fails with that reason and nothing is created. Without `close`, the forked ACP session is left open
+  on the source's process. The fork's load replay is not logged (see Session logs).
 - Several sessions run in a space at once, started by me and by bots.
 
 ### Commands for sessions (NORMATIVE)
@@ -300,18 +305,20 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 | `dk session read <id> [--all]` | prints the last agent message and any open permission request or question; `--all` the whole conversation, from the session's log |
 | `dk session send <id> <text>` | sends a prompt, queued while a turn runs |
 | `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs |
-| `dk session answer <id> <option or text>` | answers its open permission request (by option ID or number) or question (with text) |
+| `dk session answer <id> <option or text>` | answers its open permission request (ACP `session/request_permission`, by option ID or number) or question (ACP `elicitation/create`, form mode, with text) |
 | `dk session stop <id>` | cancels a running turn, closes the ACP session (when the agent supports `close`), ends the launcher, marks it `ended` |
-| `dk session export <id> [--out <file>]` | writes the session export (see Session exports) |
+| `dk session export <id> [--out <file>]` | writes the session export (see Session exports) to the file, or to stdout |
 
 A `<space>` is `bot:<name>` or a workspace slug (with `--project` or the current project).
 Session IDs and handles are looked up across every session of every available space.
-`dk bot start` prints the main session's ID and returns once a given prompt is sent, without waiting for the turn.
-`dk notify <text>` emits a `notify` event from the caller; its space is the one in `DOCKET_DIR`, or none.
+`dk bot start` and `dk session new` print the session's ID and return once a given prompt is sent,
+without waiting for the turn.
+`dk notify <text>` emits a `notify` event from the caller; its space is the one in `DOCKET_DIR` and its session the one
+in `DOCKET_SESSION`, each `null` when unset.
 
 ### Events and notifications (NORMATIVE)
 
-Events: `workspace.created`, `workspace.deleted`, `bot.added`, `bot.removed`,
+Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`, `bot.removed`,
 `session.started`, `session.working`, `session.waiting`, `session.done` (a turn ended),
 `session.interrupted`, `session.error`, `session.ended`, `notify`.
 
@@ -319,7 +326,7 @@ Events: `workspace.created`, `workspace.deleted`, `bot.added`, `bot.removed`,
 {
   "event": "session.waiting",
   "time": "2026-12-18T09:12:00Z",
-  "space": { "kind": "workspace", "name": "ACME-7042", "dir": "/…/workspaces/ACME-7042", "project": "/…/acme" },
+  "space": { "kind": "workspace", "name": "acme-7042", "dir": "/…/workspaces/acme-7042", "project": "/…/acme" },
   "session": { "id": "3f9a1c2b7d10", "harness": "claude", "started_by": "bot:po", "state": "active" },
   "data": { "message": "…" }
 }
@@ -332,25 +339,31 @@ Events: `workspace.created`, `workspace.deleted`, `bot.added`, `bot.removed`,
 - Every event is handed to `dk serve`, which runs the handlers; a short command such as `dk notify` returns
   once `dk serve` has the event.
 - `[[on]]` handlers have `event` (a name or a prefix such as `session.*`), `run` (a shell command) and optionally
-  `started_by` (`"me"` or `"bot:<name>"`, matched against the event's session). They are read from the user
+  `started_by` (`"me"` or `"bot:<name>"`, matched against the event's session; a handler with `started_by` never
+  matches an event whose `session` is `null`). They are read from the user
   configuration, the project's `docket.toml` (for that project's workspaces) and the bot's `bot.toml` (for that bot).
   Each runs through `sh -c` in the space's folder (the home folder when `space` is `null`), with the event JSON on
-  stdin and `DOCKET_EVENT` set, asynchronously; it is killed after 10 seconds, and failures are written to
+  stdin and `DOCKET_EVENT` set to the event's name, asynchronously; it is killed after 10 seconds, and failures are written to
   `serve.log`, not retried.
-- **Notifications are handlers.** docket has no other notification mechanism. When docket creates the user
-  configuration, it writes handlers that show a macOS notification (`osascript`) for `session.waiting` and
+- **Notifications are handlers.** docket has no other notification mechanism. The first `dk` command that writes the
+  user configuration file, when it does not exist, writes handlers that show a macOS notification (`osascript`) for `session.waiting` and
   `session.done` with `started_by = "me"`, and for every `notify`. I change or remove them like any handler.
 
 ### Deleting a workspace (NORMATIVE)
 
-`dk ws rm <slug> [--project] [--force]`, holding the workspace's lock:
+`dk ws rm <slug> [--project] [--force]` hands the deletion to `dk serve`, which carries out these steps holding the
+workspace's lock, so the deletion completes even when the caller's own session is one that step 2 stops.
+`dk ws rm` waits for the result and prints it; when the caller's session (`DOCKET_SESSION`) is in the workspace,
+it returns as soon as `dk serve` has accepted the deletion. The result is logged to `serve.log` either way,
+and a failure emits `workspace.error` with the reason.
 
 1. Set the state to `deleting`.
 2. Stop every session in the workspace at once (as `dk session stop`); a running turn is lost.
 3. Write each session's export to `.docket/sessions/<id>/export.json`.
 4. Run the `before_delete` hooks (see Hooks).
 5. For each bot that started a session in the workspace and is not the caller, send a prompt into its main session
-   (as `dk session send`, starting it if needed): `workspace <slug> of <project> was deleted by <caller>`.
+   (as `dk session send`, starting it if needed): `workspace <slug> of <project> was deleted by <caller>`,
+   where `<project>` is the project's name.
    A bot that is unavailable is skipped, and that is logged.
 6. Remove each worktree, even with uncommitted or unpushed work, and delete its local branch.
    Remote branches are not touched. Sessions I run by hand in the folder lose their files.
@@ -364,10 +377,11 @@ Events: `workspace.created`, `workspace.deleted`, `bot.added`, `bot.removed`,
 
 ### Removing a bot (NORMATIVE)
 
-`dk bot rm <name> [--delete] [--force]`, holding the bot's lock: stop its sessions, export them to
+`dk bot rm <name> [--delete] [--force]` is handed to `dk serve` like `dk ws rm`. It first checks the inventory:
+a bot matched only by a glob cannot be removed from the inventory, so without `--delete` it fails before anything is
+stopped. Then, holding the bot's lock: stop its sessions, export them to
 `<bot>/.docket/sessions/<id>/export.json`, run the `before_delete` hooks (stopping on failure unless `--force`),
 then remove its inventory entry and emit `bot.removed`. With `--delete`, the folder is deleted too.
-A bot matched only by a glob cannot be removed from the inventory; without `--delete` the command fails and says so.
 
 ### Session exports (NORMATIVE)
 
@@ -383,7 +397,8 @@ and `conversation`: the entries of the session's log, in order.
 or received): every prompt, every `session/update`, every permission request and question with its answer, and the
 end of every turn. Lines are written before the message is passed on, so the log survives a crash of `dk serve`
 up to the last message. When a session is resumed and the agent replays its history, the replay is not logged again.
-The log is deleted with its space; exports and `before_delete` hooks are how it is kept.
+The log is deleted with its space. On deletion, exports are written for the `before_delete` hooks; without a hook
+that copies them, they are deleted with the space too.
 
 ### Hooks (NORMATIVE)
 
@@ -436,6 +451,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-18, third review: deletion runs in `dk serve`, so an agent can delete its own workspace;
+  a main session in `ended` or `error` counts as none; a killed creation can be cleaned up; smaller clarifications.
 - 2026-12-18, second review: session logs as JSONL files (also the export's conversation); sessions after a crash
   become `interrupted` and resume on send; `started_by` is inherited through `DOCKET_STARTED_BY`;
   notifications are only handlers, with filters by `started_by`; forks get their own process; a project lock
