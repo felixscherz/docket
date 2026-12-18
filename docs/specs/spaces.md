@@ -53,6 +53,16 @@ The vision is `docs/vision.md`. The decisions and research behind it are in the 
   It has to change mid-session on handovers and when a bot messages an agent it did not start,
   and it is a routing rule to keep in mind. `started_by` plus explicit messages and notifications does the same job.
 - **Placeholders in launcher arguments.** A second syntax; environment variables are simpler and scriptable.
+- **A built-in chat (`dk chat`).** A chat UI docket would build and keep improving; ACP clients (Toad in the
+  terminal, CodeCompanion in Neovim, Zed) already are one, and `dk acp` lets them attach (spiked:
+  `what-are-ades/docs/spike-acp-proxy.md`).
+- **Passing a client's MCP servers and capabilities through `dk acp`.** It would add to a session's context, and a
+  session several clients share cannot take its tools from one of them.
+- **Wrapping the harness's TUI while docket keeps hosting the session (as Orca does).** Claude Code silently forks
+  and loses a turn, and opencode lets two turns run at once; a handover releases the session instead
+  (spiked: `what-are-ades/docs/spike-tui-handover.md`).
+- **Notification hooks and plugins for TUIs built into docket.** They are per harness and change between versions;
+  a launcher's `tui` command can be a script that adds them.
 - **A built-in container feature.** A launcher can start a container; docket does not configure environments.
 - **One harness per project.** Nothing depends on it once agents are hosted over ACP.
 - **Continuing a delete when the archive hook fails.** Loses sessions I configured to keep.
@@ -124,7 +134,7 @@ The vision is `docs/vision.md`. The decisions and research behind it are in the 
   `[[before_delete]]`. Later specs add settings (credentials, triggers).
 - A session record (`<id>.toml`): `id`, `harness`, `launcher` (the command it was started with), `acp_session_id`,
   `started_by`, `forked_from` (optional), `created`, `ended` (optional), and `state`:
-  `starting`, `active`, `interrupted`, `error` or `ended`. `ended` is set when the state becomes `ended` or `error`.
+  `starting`, `active`, `interrupted`, `handed_over` (open in a TUI), `error` or `ended`. `ended` is set when the state becomes `ended` or `error`.
 - Files are TOML, exports JSON; the field layout beyond the names above is the builder's and is documented.
 
 ### Inventory (NORMATIVE)
@@ -261,17 +271,25 @@ and says another command is changing the space.
   `loadSession`) and then sends the text.
   When the resume fails, the session becomes `error`.
   `dk session send` to a session in `error` or `ended` fails: `session <handle> is <state>; start a new one or fork it`.
+  To a session in `handed_over` it fails: `session <handle> is open in a TUI`. A `handed_over` session stays so
+  when `dk serve` restarts.
 - Sessions start only in `active` workspaces and in available bots.
 - How clients other than `dk` reach sessions (AHP) is a later spec.
 
 ### Launchers (NORMATIVE)
 
 - A launcher is a command, a list of arguments started without a shell, that speaks ACP over stdio.
+  It is written either as that list, or as a table with `acp` (the list) and optionally `tui`, the command that opens
+  a session in the harness's own TUI (see Opening a session in its TUI). Like every launcher, `tui` takes no
+  placeholders; it reads `DOCKET_ACP_SESSION_ID`, so a TUI that needs the ID as an argument goes through `sh -c`
+  or a script.
 - `[launchers]` maps a harness name to a launcher, in a bot's `bot.toml`, a project's `docket.toml`,
   and `~/.config/docket/config.toml`. For a session, the first of these that names its harness wins:
   the bot's `bot.toml` (for a session in a bot), the project's `docket.toml` (for a session in a workspace),
   the user configuration, then the built-in launchers:
-  `claude = ["npx", "--yes", "@agentclientprotocol/claude-agent-acp@<version>"]` and `opencode = ["opencode", "acp"]`.
+  `claude`: `acp = ["npx", "--yes", "@agentclientprotocol/claude-agent-acp@<version>"]`,
+  `tui = ["sh", "-c", "exec claude --resume \"$DOCKET_ACP_SESSION_ID\""]`;
+  `opencode`: `acp = ["opencode", "acp"]`, `tui = ["sh", "-c", "exec opencode -s \"$DOCKET_ACP_SESSION_ID\""]`.
   Any name with a launcher is a harness.
 - A session's harness is the one passed with `--harness`, else the bot's `harness` (in a bot) or the project's
   `harness` (in a workspace), else the user configuration's `harness`, else `claude`.
@@ -313,7 +331,7 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 - `started_by` is the caller of the command that started it. A bot starting a session in itself records `bot:<self>`.
 - **Main session.** `dk bot start <name> [--prompt <text>]` resumes the bot's main session (only sends the prompt
   when it is running), or, when it has none,
-  starts one and writes its ID to `.docket/main`. A main session in `ended` or `error` counts as none, here and
+  starts one and writes its ID to `.docket/main`. A main session in `ended` or `error` counts as none (one in `handed_over` does not: sending to it fails), here and
   wherever docket sends to a bot's main session ("starting it if needed"). `dk bot clear <name>` stops the main session
   (as `dk session stop`; with no main session it just starts one), starts a new one and makes it the main session.
   When the main session cannot be resumed (the agent rejects `session/resume` and `session/load`), docket marks it
@@ -339,6 +357,8 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 | `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error` or `ended` |
 | `dk session answer <id> <option or text>` | answers its open permission request (ACP `session/request_permission`, by option ID or its number, counted from 1 in the order `dk session read` lists them) or question (ACP `elicitation/create`, form mode): plain text for a form with a single string field, else a JSON object matching the form's `requestedSchema`; an answer that does not match fails without being sent |
 | `dk session stop <id>` | cancels a running turn, closes the ACP session (when the agent supports `close`), ends the launcher, marks it `ended` |
+| `dk session open <id>` | opens the session in its harness's TUI in this terminal (see Opening a session in its TUI) |
+| `dk session take <id>` | takes back a session left `handed_over` when its TUI ended without `dk session open` noticing |
 | `dk session export <id> [--out <file>]` | writes the session export (see Session exports) to the file, or to stdout |
 
 A `<space>` is `bot:<name>` or a workspace slug (with `--project` or the current project).
@@ -348,11 +368,78 @@ without waiting for the turn.
 `dk notify <text>` emits a `notify` event from the caller; its space is the one in `DOCKET_DIR` and its session the one
 in `DOCKET_SESSION`, each `null` when unset.
 
+### Clients over ACP: `dk acp` (NORMATIVE)
+
+`dk acp [<target>]` is an ACP agent on stdio that any ACP client can start as its agent command. It relays to
+sessions hosted by `dk serve`, so a client attaches to a session that bots and other clients use at the same time.
+
+- **Target.** `<target>` is a session ID or handle, `bot:<name>`, or a workspace slug (with `--project` or the current
+  project). Without one, the target is the space whose folder contains the client's working directory
+  (the nearest folder upward with `.docket/workspace.toml` or `bot.toml`); outside any space, `dk acp` fails at
+  `initialize` with that reason.
+- **`initialize`** advertises `loadSession`, `sessionCapabilities.list` and text prompts only. The client's own
+  capabilities (`fs`, `terminal`) are not used.
+- **`session/new`** attaches to the target session when the target is a session, to the bot's main session (starting
+  it if needed) when the target is a bot, and otherwise starts a new session in the space, as `dk session new` would.
+  Its result's `sessionId` is the docket ID. The client's `cwd` and `mcpServers` are ignored: docket adds nothing to a
+  session's context.
+- **`session/list`** lists the sessions of the target's space that are not `ended`, with the docket ID as `sessionId`.
+- **`session/load`** attaches to a session of that space by docket ID and replays its log to the client as
+  `session/update` notifications: each prompt as `user_message_chunk`, then the agent's updates as logged.
+- **While attached**, the client gets every `session/update` of the session, whoever started the turn. Prompts sent by
+  others (bots, `dk session send`, other clients) reach it as `user_message_chunk`; its own are not echoed.
+- **`session/prompt`** is sent as `dk session send`: queued while a turn runs. Its response comes when that prompt's
+  turn ends, with the agent's `stopReason`. To a session in `handed_over`, `error` or `ended` it fails with the
+  message `dk session send` gives.
+- **`session/cancel`** cancels the session's running turn, whoever started it.
+- **Permission requests and questions** go to every attached client and stay answerable with `dk session answer`.
+  The first answer wins. ACP cannot withdraw a request, so the other clients get an `agent_message_chunk` naming
+  the answer and who gave it, and their later answers are ignored.
+- **Disconnecting** a client changes nothing in the session.
+- `dk acp` is a caller like any `dk` command: sessions it starts record `started_by` from its environment.
+
+Guidance: Toad does not call `session/list`, so it reaches an existing session through a target
+(`toad acp "dk acp bot:po"`); CodeCompanion's `/resume` uses `session/list` and `session/load`.
+
+### Opening a session in its TUI (NORMATIVE)
+
+`dk session open <id>` hands a hosted session to its harness's own TUI and takes it back when the TUI exits.
+It is an escape hatch: while the TUI has the session, docket does not host, log or watch it.
+
+1. Refuse unless the session's recorded launcher has a `tui` command, and its state is `active` or `interrupted`
+   with no turn running and nothing queued. A running turn fails with `session <handle> is working; wait or stop it`.
+2. `dk serve` marks it `handed_over`, emits `session.handed_over`, closes the ACP session (when the agent supports
+   `close`) and ends its launcher process. From here sends fail (see the host).
+3. `dk session open` runs the `tui` command itself, in the foreground of my terminal, in the space's folder, with the
+   launcher variables of the session (see Launchers) plus `DOCKET_ACP_SESSION_ID` (the session's ACP session ID).
+4. When the TUI exits, with any status, `dk serve` takes the session back: it starts the recorded launcher, calls
+   `session/load`, logs the new part of the replay (below), marks the session `active` and emits `session.taken_back`.
+   When the load fails, the session becomes `error`.
+
+- **Logging the TUI's turns.** Let N be the number of prompts in the session's log. In the replay, the updates after
+  the N-th `user_message_chunk` turn are new: each is logged with `"source": "tui"`, its prompts included. When the
+  replay has fewer than N user turns (the TUI compacted or rewrote the history), docket logs one entry with
+  `"source": "tui"` and `"note": "history rewritten in the TUI; replay not logged"` and nothing else.
+  Consecutive `user_message_chunk` updates are one user turn.
+- If `dk session open` dies without taking the session back (the terminal was closed), it stays `handed_over` until
+  `dk session take <id>`, which does step 4. `dk session take` while the TUI still runs is my mistake to avoid:
+  docket cannot tell.
+- A fork of a `handed_over` session fails.
+
+Guidance:
+- To be notified while a TUI has the session, the `tui` command can be a script that adds the harness's own hooks
+  for that run, calling `dk notify` (which picks up `DOCKET_SESSION` from the launcher variables). For Claude Code,
+  `claude --settings <file>` with `Stop` and `Notification` hooks works per run without changing my settings; for
+  opencode, a plugin in the workspace's `.opencode/plugins/` subscribed to `session.execution.succeeded` and
+  `permission.asked`. docket does not ship or install these.
+- Claude Code asks whether to trust the folder the first time its TUI opens in a new workspace; docket does not
+  pre-trust folders.
+
 ### Events and notifications (NORMATIVE)
 
 Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`, `bot.removed`,
 `session.started`, `session.working`, `session.waiting`, `session.done` (a turn ended),
-`session.interrupted`, `session.error`, `session.ended`, `notify`.
+`session.interrupted`, `session.error`, `session.ended`, `session.handed_over`, `session.taken_back`, `notify`.
 
 ```json
 {
@@ -395,7 +482,8 @@ it returns as soon as `dk serve` has accepted the deletion. The result is logged
 and a failure emits `workspace.error` with the reason.
 
 1. Set the state to `deleting`.
-2. Stop every session in the workspace at once (as `dk session stop`); a running turn is lost.
+2. Stop every session in the workspace at once (as `dk session stop`); a running turn is lost. A session in
+   `handed_over` is marked `ended`; its TUI runs in my terminal, outside docket, and loses its files in step 6.
 3. Write each session's export to `.docket/sessions/<id>/export.json`.
 4. Run the `before_delete` hooks (see Hooks).
 5. For each bot that started a session in the workspace and is not the caller, send a prompt into its main session
@@ -433,7 +521,8 @@ and `conversation`: the entries of the session's log, in order.
 `dir` (`out` for what docket sent, `in` for what the agent sent) and `message` (the ACP JSON-RPC message as sent
 or received): every prompt, every `session/update`, every permission request and question with its answer, and the
 end of every turn. Lines are written before the message is passed on, so the log survives a crash of `dk serve`
-up to the last message. When a session is resumed and the agent replays its history, the replay is not logged again.
+up to the last message. When a session is resumed and the agent replays its history, the replay is not logged again, except after a
+handover (see Opening a session in its TUI).
 The log is deleted with its space. On deletion, exports are written for the `before_delete` hooks; without a hook
 that copies them, they are deleted with the space too.
 
@@ -459,7 +548,9 @@ content in a configuration it lets `dk` create, without emitting events.
 Tests run the real `dk` binary with `DOCKET_STATE_DIR` and `DOCKET_CONFIG_DIR` in a temporary folder, against
 a fake ACP agent and a fake launcher. The fake agent is a hidden subcommand, `dk __fake-agent`, that answers
 `initialize`, `session/new`, `session/prompt`, `session/load`, `session/resume`, `session/fork` and `session/close`,
-can raise a permission request and a question, and has environment switches to stop advertising fork and to reject
+can raise a permission request and a question, keeps each session's history in a file under the state folder
+(so a test can append a turn the way a TUI would, and `session/load` replays it with `user_message_chunk` for
+prompts), and has environment switches to stop advertising fork and to reject
 `session/resume` and `session/load` (the earlier docket's `src/fake_agent.rs` on `main` is a starting point).
 The fake launcher is a script the tests write into a temporary folder; it records its environment and working
 directory, then runs the fake agent, or exits non-zero with given stderr:
@@ -474,12 +565,16 @@ directory, then runs the fake agent, or exits non-zero with given stderr:
 - the main session: first start, clear, a main session that cannot be resumed
 - forks, and a fork to an agent without the capability
 - queued sends, and `interrupted` after `dk serve` is killed and a resume on the next send
+- `dk acp`, driven by a scripted ACP client in the tests: each target form, new, list, load with replay, turns from
+  another client, a queued prompt, a permission request answered by the other client, cancel, disconnect
+- `dk session open` with a fake `tui` script that appends a turn: refused while working, `handed_over` refuses sends,
+  the turn logged with `"source": "tui"` on return, a rewritten history, `dk session take` after a killed open
 - handlers filtered by `started_by`, `dk notify`, and the session log: its content, no duplicates after a resume,
   and the export's `conversation`
 
 ### Not in this spec
 
-- Clients other than `dk` and the AHP host interface; handing a session to a harness's own TUI.
+- The AHP host interface and clients that want the whole host (an overview, other machines, a phone).
 - Messages between bots and agents beyond `dk session send` (typed messages, inboxes, replies, discovery).
 - Triggers and schedules; credentials and authority.
 - A sandbox that outlives a session (a container per workspace), terminals into it, and reaching `dk serve` from
@@ -493,6 +588,9 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-18, after the ACP proxy and TUI handover spikes: `dk acp` lets ACP clients attach to hosted sessions,
+  passing nothing through; `dk session open` hands a session to its harness's TUI and logs the TUI's turns on return;
+  launchers get an optional `tui` command.
 - 2026-12-18, sixth review: docket adds nothing to a session's context; configuration is re-read on every use;
   tests write their own configuration; smaller clarifications. The review loop stopped here.
 - 2026-12-18, fifth review: answers to forms; workspace events carry `created_by` and reach the bot that created the
