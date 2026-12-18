@@ -105,3 +105,22 @@ A decision is revised by a later dated entry, not silently edited.
 - **Deleting exports every session and runs `before_delete` hooks**; a failure stops the delete until `--force`.
 - **`dk bot rm` keeps the bot's folder** unless `--delete`.
 - **Clean break from docket's goals**; no migration.
+
+## 2026-12-18, from reviewing the spaces spec
+
+- **Counterparts are dropped.** A session records who started it (`started_by`, inherited through `DOCKET_STARTED_BY`);
+  agents decide whom to ask, and docket has no routing rule.
+- **Notifications are only event handlers**, filterable by `started_by`, plus explicit `dk notify`.
+  Defaults on macOS use `osascript`.
+- **The `ade` branch starts from nothing but the spec and vision**; the goal-based docket stays on `main`.
+- **`dk serve` starts only by hand or as a login service**, never from a command and never inside a session,
+  and clears identity variables at start. Creation and deletion run in it, so an agent can delete its own workspace.
+- **Sessions are logged by docket as JSONL** (all ACP messages, replay on load skipped); the log is the conversation
+  in exports.
+- **After a crash, sessions are `interrupted` and resume on the next send**; a bot's ended or failed main session
+  is replaced on the next start or message.
+- **A project exists only through the inventory**; a bot never picks a default project.
+- **Forks get a process of their own** (fork, close, load elsewhere), confirmed by a spike on both harnesses.
+- **docket adds nothing to a session's context**: no system prompt, instructions or MCP servers; skills come later.
+- **Configuration is re-read on every use**, so edits (later from a GUI) apply at once; a setting that needs a restart
+  says so.
