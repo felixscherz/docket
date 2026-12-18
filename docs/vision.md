@@ -41,7 +41,7 @@ and bots for other parts of work and life too. Nothing in it may rule out a team
   answer their questions or pass them to me. [B]
 - A bot wakes on its own: on a schedule, another bot's message, mine, or an outside event handed to the ADE
   (a CLI call at first, a webhook later). [B, D]
-- What needs me arrives as a notification I work through as a stack; sessions a bot is the counterpart of never notify me. [D]
+- What needs me arrives as a notification I work through as a stack; sessions a bot started do not notify me unless I configure them to. [D]
 - In any workspace I can open a terminal, my editor, and my own sessions next to a bot's. [D, T]
 - I see a workspace's PRs on its forge, created and merged, with links, through `gh` or `glab`,
   with the forge and its host set per project (GitHub Enterprise hosts differ). [D]
@@ -72,7 +72,7 @@ and bots for other parts of work and life too. Nothing in it may rule out a team
 
 ## Scope
 
-- **In now:** projects, workspaces on one machine, ACP sessions with counterparts, bots with threads and triggers,
+- **In now:** projects, workspaces on one machine, ACP sessions that record who started them, bots with threads and triggers,
   the messaging CLI, notifications, a terminal into any workspace, forge PR status.
 - **Later:** several machines, a phone client, a webhook for outside triggers, sandboxed workspaces, bots with their own credentials. [D]
 - **Out:** everything under non-goals.
