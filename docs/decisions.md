@@ -1,0 +1,71 @@
+# Decisions
+
+Decisions about the problem space, with the reasoning behind each.
+A decision is revised by a later dated entry, not silently edited.
+
+## 2026-12-18
+
+- **Bots are the main way I work with the ADE.**
+  Using Orca, I mostly talked to bots while they orchestrated agents in the background.
+  That kept my attention on what matters and hid the underlying tasks from me.
+  This experience outweighs the lessons from Persistent Agents, beehive and Brigade.
+  Those lessons now shape how bots are designed (see [bots.md](bots.md#lessons-from-my-earlier-tools)),
+  not whether they exist.
+
+- **No goal primitive.**
+  The workspace is the unit of isolated work, made from a project. What a piece of work is for, and when it is done,
+  is recorded by another mechanism, still open.
+  docket's `GOAL.md` was weak because it is really a brief for agents, not a record for me.
+  What docket does well, and what carries over, is creating workspaces from a project.
+
+- **Agents are hosted over ACP only.**
+  Claude Code needs an adapter, and that is accepted.
+  Per-harness interfaces will stop being a differentiator: ACP covers most agents, and Microsoft's
+  Agent Host Protocol (AHP) is working on several clients sharing one agent session.
+
+- **Per-harness adapters are allowed for discovery only.**
+  When I drop into a workspace and start a harness's TUI there, a harness-specific adapter may let the ADE learn about
+  that session (that it exists, its state, its transcript). Hosting and driving sessions stays ACP.
+
+- **Cards are inspiration, not a feature.**
+  Infinitary's cards show that agents can reach me through something richer than chat messages.
+  The question kept is how agents communicate with me beyond chat; building a card system is not a goal.
+
+- **Absorption is a filter for every responsibility.**
+  Before building a part, ask whether a harness or model will do it soon.
+  What lasts: the view across harnesses and projects, my attention, multi-repo workspaces from a shared definition,
+  configuration I own as files, and workspace lifecycle (create and tear down).
+
+## 2026-12-18, from the bots conversation ([bots.md](bots.md))
+
+- **Bots orchestrate fully.** A bot creates a workspace, briefs agents and starts them, and follows the work.
+  The bot that created a workspace, together with the ticket, is the record of why it exists.
+- **Every session has a counterpart**, a bot or me, and the agent's questions and permission requests go to it.
+  A bot answers them or escalates to me. (First said per workspace; see the typical-day entry below.)
+- **Authority is per bot and widens over time**: acting as me elsewhere, creating workspaces, starting agents, merging.
+- **Merge policy is by risk and belongs to the project**, not the bot.
+- **Bots start on their own** through triggers: schedules, external events, messages from other bots, and me.
+- **Bots use my credentials by default, their own where possible**, with optional disclosure that a bot wrote something.
+- **Bots and agents coordinate through messages over a CLI**, with large messages passed as pointers to files.
+  This revises "agents should talk through tasks, not messages": I bet on models getting better at coordinating.
+- **A bot is a folder with a main session and threads.** The main chat is compacted in the background,
+  can be compacted or cleared by hand, and the bot's written memory carries it across.
+- **Mechanisms in the ADE, behaviour in skills.** Catching up, summaries and briefing are skills on top.
+- **Notifications are built in** (a bot needs me, an agent finished or is blocked), worked through as a stack.
+- **Bots may tear down workspaces**, including ones I created.
+- **Notifications can be turned off per session** (first said per workspace, revised the same day once a workspace
+  could be shared by me and a bot). A bot's sessions have them off; the bot hears from its agents through messages.
+- **Teardown deletes, even with unpushed or untracked work.** Revises docket's "refuse while work could be lost".
+- **Where a trigger lands is configured per trigger**: a new thread, or an existing conversation (for chat messages).
+
+## 2026-12-18, from the typical day ([days.md](days.md))
+
+- **Agents run on machines other than my laptop**, so long-running work survives the laptop closing,
+  and I can talk to bots from my phone.
+- **Bots are many and cheap, and need no project.**
+- **The counterpart is per session.** I and a bot can work in one workspace at once.
+- **Handoff is telling a bot to drive work in a workspace**: it may drive existing sessions or start new ones.
+- **My laptop hosts workspaces too.** The first experiments run on one machine,
+  but the design assumes several machines from the start.
+- **A bot without a project is just a bot.** The ADE does not treat non-code bots (the lunch-spot example) differently;
+  a bot's reach comes from its own configuration, not from a project.
