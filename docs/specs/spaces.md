@@ -144,7 +144,7 @@ projects = ["~/workspaces/acme"]
 
 ### Projects and workspaces (NORMATIVE)
 
-- `dk init` in a folder writes `docket.toml`, creates `repositories/`, adds `/workspaces/` and `/.docket/` to `.gitignore`
+- `dk init` in a folder writes `docket.toml` (keeping an existing one), creates `repositories/`, adds `/workspaces/` and `/.docket/` to `.gitignore`
   when the folder is a git repository, and adds the folder to `projects` unless an entry already matches it.
 - `dk repo add <url> [--project]` makes a bare clone `repositories/<name>.git`, where `<name>` is the last path
   segment of the URL without `.git`, and sets its fetch refspec so `origin/*` refs exist.
@@ -155,7 +155,8 @@ projects = ["~/workspaces/acme"]
 
 ### Creating a workspace (NORMATIVE)
 
-`dk ws new <slug> --repo <repo>… [--project] [--title <text>] [--ref <url>]`:
+`dk ws new <slug> --repo <repo> [--repo <repo>…] [--project <name|path>] [--title <text>] [--ref <url>]`
+(`--repo` is repeated, once per repository):
 
 1. Refuse, creating nothing, when a repository is named twice or does not exist.
 2. Holding the project's lock: create `workspaces/<slug>/` with a single `mkdir` (refuse when it exists),
@@ -187,14 +188,14 @@ after adding them to `workspace.toml`; on failure it removes what it made for th
   to the overlay file's absolute path.
 - An overlay never replaces a file: when the path exists in the worktree, creation fails and names it.
 - Each path is added once to the repository's `info/exclude` as `/<path>`.
-- `setup.sh` must be executable; it runs in the worktree with the launcher variables of the workspace
-  (see Launchers) without `DOCKET_SESSION`, `DOCKET_HARNESS`, `DOCKET_STARTED_BY` and `DOCKET_BOT_ID`,
-  and with `DOCKET_REPO` added. A non-zero exit fails creation. There is no timeout.
+- `setup.sh` must be executable; `dk serve` runs it in the worktree with the same base environment as launchers,
+  plus the launcher variables of the workspace (see Launchers) without `DOCKET_SESSION`, `DOCKET_HARNESS`,
+  `DOCKET_STARTED_BY` and `DOCKET_BOT_ID`, and with `DOCKET_REPO` (the repository's name) added. A non-zero exit fails creation. There is no timeout.
 
 ### Port offsets (NORMATIVE)
 
 A workspace's port offset is the smallest multiple of 100, from 100, that no other workspace folder of the project
-holds, whatever its state. It is chosen while the project's lock is held, so two workspaces never get the same one.
+holds, whatever its state; a folder in `workspaces/` without a readable `workspace.toml` holds none. It is chosen while the project's lock is held, so two workspaces never get the same one.
 
 ### Bots (NORMATIVE)
 
@@ -204,7 +205,8 @@ holds, whatever its state. It is chosen while the project's lock is held, so two
   on failure it removes the folder if it created it and leaves the configuration file unchanged.
 - The starter `AGENTS.md` says the folder is the bot's home, that `memory/` is its own, and that several of its
   sessions may edit `memory/` at the same time, so edits should be small and files re-read before changing them.
-- `dk bot add <path>` adds an existing bot folder to `bots`, after checking `bot.toml`.
+- `dk bot add <path>` adds an existing bot folder to `bots`, after checking `bot.toml`; when an entry already
+  matches it, it changes nothing and says so.
 - `dk bot ls` lists every bot with its path, project, main session ID and that session's state and activity,
   or `unavailable` or `conflict` with the reason.
 
@@ -221,8 +223,12 @@ and says another command is changing the space.
 
 - One `dk serve` per user hosts every session over ACP. It runs only when I start it, by hand or as a login service
   (guidance: a launchd agent or systemd user unit running `dk serve`). No command starts it implicitly.
-- Every `dk` command except `dk serve` talks to it over a Unix socket (see below). When it is not running,
-  the command fails: `dk serve is not running; start it with dk serve`.
+- Every `dk` command except `dk serve` talks to it over a Unix socket (see below), since sessions, events and
+  deletion run there. When it is not running, the command fails: `dk serve is not running; start it with dk serve`.
+  Workspace creation runs in `dk serve` like deletion; `dk ws new` waits for its result. ("The command" in
+  Creating a workspace means that work in `dk serve`; "killed" means `dk serve` died while creating.)
+- A second `dk serve` while one answers on the socket exits with `dk serve is already running`; a socket file
+  nobody answers on is removed and replaced.
 - `dk serve` refuses to start when `DOCKET_SESSION` is set: a process started for a session never starts a host.
 - At start, `dk serve` removes `DOCKET_DIR`, `DOCKET_KIND`, `DOCKET_NAME`, `DOCKET_PROJECT_DIR`, `DOCKET_HARNESS`,
   `DOCKET_SESSION`, `DOCKET_STARTED_BY`, `DOCKET_BOT_ID` and `DOCKET_PORT_OFFSET` from its own environment,
@@ -232,7 +238,9 @@ and says another command is changing the space.
   one turn each, when the running turn ends.
 - `dk serve` listens on `dk.sock` in docket's state folder (`$XDG_STATE_HOME/docket`, default `~/.local/state/docket`),
   and logs to `serve.log` there. `DOCKET_STATE_DIR` and `DOCKET_CONFIG_DIR` override the state folder and the
-  configuration folder (`~/.config/docket`), so tests run isolated. `dk serve stop` stops it; `dk serve restart` stops and starts it.
+  configuration folder (`$XDG_CONFIG_HOME/docket`, default `~/.config/docket`), so tests run isolated.
+  `DOCKET_TIMEOUT_SCALE` (a positive number, default 1) multiplies every timeout in this spec, so tests can
+  exercise them quickly. `dk serve stop` stops it; `dk serve restart` stops and starts it.
 - **Sessions after a failure.** When `dk serve` starts, every record in `starting` or `active` becomes `interrupted`;
   a running turn was lost. When a launcher exits after its session started, the session becomes `interrupted`.
   `dk session send` to an `interrupted` session resumes it with its recorded launcher (ACP `session/resume` when the
@@ -292,8 +300,8 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 - `started_by` is the caller of the command that started it. A bot starting a session in itself records `bot:<self>`.
 - **Main session.** `dk bot start <name> [--prompt <text>]` resumes the bot's main session, or, when it has none,
   starts one and writes its ID to `.docket/main`. A main session in `ended` or `error` counts as none, here and
-  wherever docket sends to a bot's main session ("starting it if needed"). `dk bot clear <name>` marks the main session `ended`,
-  starts a new one and makes it the main session.
+  wherever docket sends to a bot's main session ("starting it if needed"). `dk bot clear <name>` stops the main session
+  (as `dk session stop`), starts a new one and makes it the main session.
   When the main session cannot be resumed (the agent rejects `session/resume` and `session/load`), docket marks it
   `error`, starts a new main session, and emits `session.error` for the old one with the reason.
 - **Forks.** `dk session new <space> --fork <id>` forks a session of the same space. When the source is not running
@@ -310,12 +318,12 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 
 | Command | Does |
 |---|---|
-| `dk session new <space> [--harness <name>] [--fork <id>] [--prompt <text>]` | starts a session and prints its ID |
-| `dk session ls [<space>]` | lists sessions with state, activity (`working`, `waiting` or `idle`), harness and started_by; without a space, every session, grouped by space |
+| `dk session new <space> [--project <name\|path>] [--harness <name>] [--fork <id>] [--prompt <text>]` | starts a session and prints its ID; `--harness` with `--fork` fails, since a fork keeps the source's harness |
+| `dk session ls [<space>] [--project <name\|path>]` | lists sessions with state, activity (`working`, `waiting` or `idle`), harness and started_by; without a space, every session, grouped by space |
 | `dk session read <id> [--all]` | prints the agent's text from the last turn and any open permission request or question; `--all` the whole conversation, from the session's log |
 | `dk session send <id> <text>` | sends a prompt, queued while a turn runs |
-| `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise |
-| `dk session answer <id> <option or text>` | answers its open permission request (ACP `session/request_permission`, by option ID or its number, counted from 1 in the order `dk session read` lists them) or question (ACP `elicitation/create`, form mode, with text) |
+| `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error` or `ended` |
+| `dk session answer <id> <option or text>` | answers its open permission request (ACP `session/request_permission`, by option ID or its number, counted from 1 in the order `dk session read` lists them) or question (ACP `elicitation/create`, form mode): plain text for a form with a single string field, else a JSON object matching the form's `requestedSchema`; an answer that does not match fails without being sent |
 | `dk session stop <id>` | cancels a running turn, closes the ACP session (when the agent supports `close`), ends the launcher, marks it `ended` |
 | `dk session export <id> [--out <file>]` | writes the session export (see Session exports) to the file, or to stdout |
 
@@ -336,13 +344,15 @@ Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`
 {
   "event": "session.waiting",
   "time": "2026-12-18T09:12:00Z",
-  "space": { "kind": "workspace", "name": "acme-7042", "dir": "/…/workspaces/acme-7042", "project": "/…/acme" },
+  "space": { "kind": "workspace", "name": "acme-7042", "dir": "/…/workspaces/acme-7042", "project": "/…/acme", "created_by": "bot:po" },
   "session": { "id": "3f9a1c2b7d10", "harness": "claude", "started_by": "bot:po", "state": "active" },
   "data": { "message": "…" }
 }
 ```
 
 `space` and `session` are `null` when they do not apply; `project` is `null` for a bot without a project;
+`created_by` is the workspace's (`null` for a bot); workspace events (`workspace.*`) have `session` `null` and
+`data.by` set to the caller;
 `data` holds the event's details (`notify`: `text` and `from`; `session.waiting`: the request; `session.error`: `reason`).
 `bot.added` is emitted by `dk bot new` and `dk bot add`, `bot.removed` by `dk bot rm`.
 
@@ -352,8 +362,9 @@ Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`
   `started_by` (`"me"` or `"bot:<name>"`, matched against the event's session; a handler with `started_by` never
   matches an event whose `session` is `null`). They are read from the user
   configuration, the project's `docket.toml` (for events in that project's workspaces) and the bot's `bot.toml`
-  (for events in that bot, and for events of sessions that bot started, wherever they run).
-  Each runs through `sh -c` in the space's folder (the home folder when `space` is `null`), with the event JSON on
+  (for events in that bot, for events of sessions that bot started, wherever they run, and for events of
+  workspaces it created). Each runs through `sh -c` in the space's folder (the home folder when `space` is `null`
+  or the folder no longer exists), with the event JSON on
   stdin and `DOCKET_EVENT` set to the event's name and no other `DOCKET_*` identity variable, so `dk` run by a
   handler acts as me; asynchronously; it is killed after 10 seconds, and failures are written to
   `serve.log`, not retried.
@@ -465,6 +476,10 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-18, fifth review: answers to forms; workspace events carry `created_by` and reach the bot that created the
+  workspace; every command needs `dk serve`, and creation runs there too; `DOCKET_TIMEOUT_SCALE`; edge behaviour.
+  The fork design was spiked against opencode and Claude Code and works as written
+  (`what-are-ades/docs/spike-ahp.md`, "Moving a fork to its own process").
 - 2026-12-18, fourth review: the branch starts from nothing but this spec; `dk serve` is started only by me and
   never inside a session, and clears identity variables; projects exist only through the inventory; bot handlers
   see events of sessions the bot started; forking a stopped session; session start takes the lock.

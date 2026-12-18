@@ -12,7 +12,18 @@ it is inspiration, not something to keep or migrate.
 - [docs/vision.md](docs/vision.md): what docket is for, where it is going, and what it will not do.
   Read it before designing a feature and whenever a task raises a question of scope.
 - [docs/specs/](docs/specs/): the designs to build, starting with [spaces.md](docs/specs/spaces.md).
-  Follow the design skill's rules for building from a spec: build one only once its status is `Accepted`.
+
+## Building from a spec
+
+- Build from a spec only once its status is `Accepted`; otherwise ask first.
+- Read it in full. Before building, list every ambiguity, gap or contradiction you find, including failure paths
+  it does not cover, and settle them with me.
+- Build `NORMATIVE` parts exactly as written. A heading ending in `(NORMATIVE)` covers its section;
+  a paragraph starting with `NORMATIVE.` covers itself. Unmarked parts are guidance: adapt them where the code
+  calls for it, and record each adaptation and its reason.
+- A spec changes only with my approval. When building shows it is wrong, update it and record the change and its
+  reason in its Changes section before building differently.
+- Set the status to `Implemented` in the change that completes it.
 - The research and decisions behind the vision are in `~/workspaces/personal/what-are-ades/docs/`.
   Read them when a spec's reasoning is not enough.
 
