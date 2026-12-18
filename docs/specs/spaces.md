@@ -443,6 +443,8 @@ It is an escape hatch: while the TUI has the session, docket does not host, log 
   on are new: each is logged with `"source": "tui"`, `dir` `in` and the replayed `session/update` as `message`. When the
   replay has fewer than N user turns (the TUI compacted or rewrote the history), docket logs one entry with
   `"source": "tui"` and `"note": "history rewritten in the TUI; replay not logged"` and nothing else.
+  docket does not recover from this: every later handover of that session finds fewer user turns than its log
+  holds and logs only the same note. A TUI is an escape hatch, and compacting in it costs the log of its turns.
   Consecutive `user_message_chunk` updates are one user turn.
 - Stopping a `handed_over` session (`dk session stop`, `dk bot clear`, `dk bot rm`, deletion) marks it `ended`;
   there is no process to end. When its TUI exits afterwards, `dk session open` says the session was ended and takes
@@ -615,6 +617,10 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-18, review of `dk acp` and the TUI handover: replay on an attaching `session/new`, open requests on attach,
+  questions only to clients with elicitation, prompts passed through as content blocks, cancel ends the client's own
+  queued prompts, what prompts get on state changes, stopping a handed-over session, the TUI's environment,
+  `--standalone` for opencode's TUI, docket IDs in relayed messages; compaction in a TUI is not recovered from.
 - 2026-12-18, after the ACP proxy and TUI handover spikes: `dk acp` lets ACP clients attach to hosted sessions,
   passing nothing through; `dk session open` hands a session to its harness's TUI and logs the TUI's turns on return;
   launchers get an optional `tui` command.
