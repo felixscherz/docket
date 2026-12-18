@@ -71,7 +71,7 @@ on the same machines and bots, or is it personal by design?
 
 ## Next steps
 
-1. Done: [protocol-brief.md](protocol-brief.md). Decide whether to build on AHP, after the spike it proposes.
+1. Done: [protocol-brief.md](protocol-brief.md) and [spike-ahp.md](spike-ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
 2. Decide the topology of machines and where bots live (2, 3).
 3. Spike on one machine: one bot that creates a workspace from a project, starts ACP agents that message it
    through a CLI, and notifies me only when it needs me.

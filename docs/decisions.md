@@ -88,3 +88,7 @@ A decision is revised by a later dated entry, not silently edited.
   a workspace is a sandbox and how its agent is launched inside it.
 - **An overview of work in flight, organized by project**: each project lists its workspaces with their state.
 - **A bot is fully described by files**, so bots can set up other bots.
+
+## 2026-12-18, from the AHP spike ([spike-ahp.md](spike-ahp.md))
+
+- **A bot's threads are separate sessions**, one of them marked by the ADE as the main session. No multiple chats per session needed.
