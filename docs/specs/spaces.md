@@ -1,6 +1,6 @@
 # Spaces: workspaces, bots, and the sessions in them
 
-Status: Draft
+Status: Accepted
 Date: 2026-12-18, revised the same day after a fresh-context review (see Changes)
 
 The first spec of docket as an agentic development environment (ADE), on the `ade` branch.
