@@ -14,6 +14,7 @@ Started 2026-12-18 from docket, a day with Orca, the Infinitary demo, and my not
 4. [docs/decisions.md](docs/decisions.md): what is decided so far, and why.
 5. [docs/challenges.md](docs/challenges.md): the questions still open.
 6. [docs/bots.md](docs/bots.md) and [docs/days.md](docs/days.md): concrete bots and a typical day, used to test the ideas.
+7. [docs/protocol-brief.md](docs/protocol-brief.md): AHP and ACP for several clients and machines.
 
 ## Working definition
 

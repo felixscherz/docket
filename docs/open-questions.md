@@ -21,9 +21,8 @@ Decided: several machines from the start, the laptop one of them, one machine in
 - **Topology**: a daemon per machine that clients connect to one by one, or one coordinator that knows every machine?
   Where does a bot live, and can it create a workspace on another machine?
 - **Going deep remotely**: a terminal and Neovim in a workspace on another machine (ssh, a remote terminal in the UI).
-- **The protocol between clients and machines**: read Microsoft's
-  [AHP](https://microsoft.github.io/agent-host-protocol/guide/ahp-and-acp) and the ACP
-  [remote transport RFD](https://agentclientprotocol.com/rfds/streamable-http-websocket-transport) before deciding.
+- **The protocol between clients and machines**: see [protocol-brief.md](protocol-brief.md).
+  It suggests a host per machine speaking ACP to agents and AHP to clients, with the ADE's own layer beside it.
 - **Moving work**: does a workspace ever move between machines, or does it live where it was created until it is deleted?
 
 ## 3. Bots in more detail
@@ -69,7 +68,7 @@ on the same machines and bots, or is it personal by design?
 
 ## Next steps
 
-1. Read AHP and the ACP remote transport RFD (question 2).
+1. Done: [protocol-brief.md](protocol-brief.md). Decide whether to build on AHP, after the spike it proposes.
 2. Decide the topology of machines and where bots live (2, 3).
 3. Spike on one machine: one bot that creates a workspace from a project, starts ACP agents that message it
    through a CLI, and notifies me only when it needs me.
