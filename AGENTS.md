@@ -41,7 +41,7 @@ it is inspiration, not something to keep or migrate.
 - The tests run the real `dk` binary in a throwaway environment, with a fake ACP agent and fake launchers,
   as each spec's "How it is verified" describes. They never call a real model.
 - Every `NORMATIVE` requirement in a spec has a test; keep it that way.
-- When the first code lands, add `cargo fmt` and `cargo clippy` hooks to `.pre-commit-config.yaml` and a CI workflow.
+- `cargo fmt` and `cargo clippy` run as pre-commit hooks and in CI (`.github/workflows/ci.yml`).
 
 ## Commits
 

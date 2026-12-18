@@ -1,0 +1,53 @@
+//! Talking to `dk serve`. Nothing here starts it.
+
+use anyhow::{anyhow, bail, Result};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+
+pub const NOT_RUNNING: &str = "dk serve is not running; start it with dk serve";
+
+pub fn connect() -> Result<UnixStream> {
+    UnixStream::connect(crate::paths::socket_path()).map_err(|_| anyhow!(NOT_RUNNING))
+}
+
+/// Who asks and from where, sent with every request.
+pub fn ctx() -> Value {
+    json!({
+        "cwd": std::env::current_dir().unwrap_or_default(),
+        "caller": crate::names::caller(),
+        "session": std::env::var("DOCKET_SESSION").ok(),
+        "dir": std::env::var("DOCKET_DIR").ok(),
+    })
+}
+
+/// Send one request and wait for its answer: `(data, exit code)`.
+pub fn request_exit(mut req: Value) -> Result<(Value, Option<i32>)> {
+    req["ctx"] = ctx();
+    let mut stream = connect()?;
+    let mut line = serde_json::to_vec(&req)?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    let mut reader = BufReader::new(stream);
+    let mut resp = String::new();
+    reader.read_line(&mut resp)?;
+    if resp.is_empty() {
+        bail!(
+            "dk serve closed the connection; see {}",
+            crate::paths::server_log().display()
+        );
+    }
+    let v: Value = serde_json::from_str(&resp)?;
+    if v["ok"].as_bool() == Some(true) {
+        Ok((v["data"].clone(), v["exit"].as_i64().map(|c| c as i32)))
+    } else {
+        Err(anyhow!(
+            "{}",
+            v["error"].as_str().unwrap_or("dk serve failed")
+        ))
+    }
+}
+
+pub fn request(req: Value) -> Result<Value> {
+    Ok(request_exit(req)?.0)
+}

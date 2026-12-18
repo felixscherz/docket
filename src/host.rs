@@ -1,0 +1,1558 @@
+//! Hosting sessions in `dk serve`: one launcher process per session, the session log, queued prompts,
+//! permission requests and questions, resume, forks, stopping, handing over, exports and waiting.
+
+use crate::acp::{Conn, Incoming};
+use crate::config::{self, Launcher};
+use crate::events::{self, session_json};
+use crate::paths;
+use crate::space::{self, lock, Kind, SessionRecord, Space};
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write as _;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::{broadcast, oneshot, watch, Mutex};
+
+/// How a prompt ended, for the client that sent it.
+#[derive(Clone, Debug)]
+pub enum PromptEnd {
+    Stop(String),
+    Error(String),
+}
+
+/// What attached clients see.
+#[derive(Clone, Debug)]
+pub enum Push {
+    /// A `session/update` notification's `update`.
+    Update(Value),
+    /// A prompt someone sent, with the attached client it came from.
+    UserPrompt {
+        origin: Option<u64>,
+        blocks: Value,
+    },
+    /// An open permission request or question.
+    Request {
+        rid: u64,
+        method: String,
+        params: Value,
+    },
+    /// The open request was answered.
+    Resolved {
+        rid: u64,
+        by: String,
+        answer: String,
+    },
+    State(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Status {
+    pub state: String,
+    pub activity: String,
+    pub turns: u64,
+}
+
+struct Prompt {
+    blocks: Value,
+    origin: Option<u64>,
+    done: Option<oneshot::Sender<PromptEnd>>,
+}
+
+struct Running {
+    done: Option<oneshot::Sender<PromptEnd>>,
+}
+
+#[derive(Clone)]
+struct OpenReq {
+    rid: u64,
+    agent_id: Value,
+    method: String,
+    params: Value,
+}
+
+struct Proc {
+    conn: Arc<Conn>,
+    caps: Value,
+    pgid: u32,
+    gen: u64,
+}
+
+struct Inner {
+    record: SessionRecord,
+    proc: Option<Proc>,
+    queue: VecDeque<Prompt>,
+    running: Option<Running>,
+    open: Option<OpenReq>,
+    stopping: bool,
+}
+
+pub struct Sess {
+    pub id: String,
+    pub space: Space,
+    inner: Mutex<Inner>,
+    status: watch::Sender<Status>,
+    pub bcast: broadcast::Sender<Push>,
+}
+
+impl Sess {
+    fn publish(&self, inner: &Inner) {
+        let activity = if inner.open.is_some() {
+            "waiting"
+        } else if inner.running.is_some() || !inner.queue.is_empty() {
+            "working"
+        } else {
+            "idle"
+        };
+        self.status.send_modify(|s| {
+            s.state = inner.record.state.clone();
+            s.activity = activity.into();
+        });
+    }
+
+    pub fn subscribe_status(&self) -> watch::Receiver<Status> {
+        self.status.subscribe()
+    }
+
+    pub async fn record(&self) -> SessionRecord {
+        self.inner.lock().await.record.clone()
+    }
+
+    /// The open request, for a client attaching.
+    pub async fn open_request(&self) -> Option<(u64, String, Value)> {
+        let i = self.inner.lock().await;
+        i.open
+            .as_ref()
+            .map(|o| (o.rid, o.method.clone(), o.params.clone()))
+    }
+}
+
+pub struct Host {
+    sessions: StdMutex<HashMap<String, Arc<Sess>>>,
+    next_rid: AtomicU64,
+    next_gen: AtomicU64,
+}
+
+fn log_entry(path: &Path, dir: &str, message: &Value) {
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let line = json!({"time": paths::now_rfc3339(), "dir": dir, "message": message});
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn log_note(path: &Path, note: &str) {
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let line = json!({"time": paths::now_rfc3339(), "dir": "out", "note": note});
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+fn kill_group(pgid: u32) {
+    unsafe {
+        libc::kill(-(pgid as i32), libc::SIGTERM);
+    }
+    let pgid = pgid as i32;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    });
+}
+
+fn cap(caps: &Value, path: &[&str]) -> bool {
+    let mut v = caps;
+    for p in path {
+        v = &v[*p];
+    }
+    !v.is_null() && v != &Value::Bool(false)
+}
+
+pub fn handle_of(id: &str) -> String {
+    let all = config::load_user()
+        .map(|c| space::all_session_ids(&c))
+        .unwrap_or_default();
+    crate::names::handle(id, &all)
+}
+
+/// The launcher for a harness in a space: the bot's, the project's, the user's, then the built-in one.
+pub fn resolve_launcher(space: &Space, harness: &str) -> Result<Launcher> {
+    match space.kind {
+        Kind::Bot => {
+            if let Ok(b) = config::load_bot(&space.dir) {
+                if let Some(l) = b.launchers.get(harness) {
+                    return Ok(l.clone().into());
+                }
+            }
+        }
+        Kind::Workspace => {
+            if let Some(p) = &space.project {
+                if let Some(l) = config::load_project(p)?.launchers.get(harness) {
+                    return Ok(l.clone().into());
+                }
+            }
+        }
+    }
+    if let Some(l) = config::load_user()?.launchers.get(harness) {
+        return Ok(l.clone().into());
+    }
+    config::builtin_launcher(harness).ok_or_else(|| {
+        anyhow!(
+            "no launcher for harness {harness}; set one under [launchers] in bot.toml, docket.toml or {}",
+            paths::user_config().display()
+        )
+    })
+}
+
+/// The harness of a new session: asked, else the bot's or the project's, else the user's, else `claude`.
+pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
+    if let Some(h) = asked {
+        return Ok(h.to_string());
+    }
+    let own = match space.kind {
+        Kind::Bot => config::load_bot(&space.dir)?.harness,
+        Kind::Workspace => match &space.project {
+            Some(p) => config::load_project(p)?.harness,
+            None => None,
+        },
+    };
+    if let Some(h) = own {
+        return Ok(h);
+    }
+    Ok(config::load_user()?
+        .harness
+        .unwrap_or_else(|| "claude".into()))
+}
+
+/// The per-session launcher variables.
+pub fn session_env(space: &Space, r: &SessionRecord) -> Vec<(String, String)> {
+    let mut env = space.env();
+    env.push(("DOCKET_HARNESS".into(), r.harness.clone()));
+    env.push(("DOCKET_SESSION".into(), r.id.clone()));
+    env.push(("DOCKET_STARTED_BY".into(), r.started_by.clone()));
+    if space.kind == Kind::Bot {
+        env.push(("DOCKET_BOT_ID".into(), space.name.clone()));
+    }
+    env
+}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Host {
+    pub fn new() -> Self {
+        Host {
+            sessions: StdMutex::new(HashMap::new()),
+            next_rid: AtomicU64::new(1),
+            next_gen: AtomicU64::new(1),
+        }
+    }
+
+    /// Mark records left `starting` or `active` by an earlier `dk serve` as `interrupted`.
+    pub fn sweep(&self) {
+        let Ok(cfg) = config::load_user() else { return };
+        for s in space::all_spaces(&cfg) {
+            for mut r in s.records() {
+                if r.state == "starting" || r.state == "active" {
+                    r.state = "interrupted".into();
+                    let _ = s.write_record(&r);
+                }
+            }
+        }
+    }
+
+    /// The runtime of a session, made on first use from its record.
+    pub fn sess(&self, space: &Space, id: &str) -> Result<Arc<Sess>> {
+        let mut map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get(id) {
+            return Ok(s.clone());
+        }
+        let record = space.record(id)?;
+        let (status, _) = watch::channel(Status {
+            state: record.state.clone(),
+            activity: "idle".into(),
+            turns: 0,
+        });
+        let (bcast, _) = broadcast::channel(1024);
+        let s = Arc::new(Sess {
+            id: id.to_string(),
+            space: space.clone(),
+            inner: Mutex::new(Inner {
+                record,
+                proc: None,
+                queue: VecDeque::new(),
+                running: None,
+                open: None,
+                stopping: false,
+            }),
+            status,
+            bcast,
+        });
+        map.insert(id.to_string(), s.clone());
+        Ok(s)
+    }
+
+    /// The activity of a session without making a runtime for it.
+    pub fn activity(&self, id: &str) -> String {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|s| s.status.borrow().activity.clone())
+            .unwrap_or_else(|| "idle".into())
+    }
+
+    /// Start a launcher process for a session and initialize it. With `tap`, the session log is written.
+    async fn spawn(
+        self: &Arc<Self>,
+        sess: &Arc<Sess>,
+        launcher: &Launcher,
+        record: &SessionRecord,
+        tap: bool,
+    ) -> Result<(
+        Arc<Conn>,
+        Value,
+        u32,
+        u64,
+        Arc<AtomicBool>,
+        Arc<StdMutex<VecDeque<String>>>,
+    )> {
+        let (prog, args) = launcher
+            .acp
+            .split_first()
+            .ok_or_else(|| anyhow!("empty launcher for {}", record.harness))?;
+        let mut cmd = tokio::process::Command::new(prog);
+        cmd.args(args)
+            .current_dir(&sess.space.dir)
+            .envs(session_env(&sess.space, record))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(false);
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("starting launcher {}", launcher.acp.join(" ")))?;
+        let pgid = child.id().unwrap_or(0);
+        let conn = Arc::new(Conn::new(child.stdin.take().unwrap()));
+        let loading = Arc::new(AtomicBool::new(false));
+        let stderr_tail = Arc::new(StdMutex::new(VecDeque::new()));
+        if tap {
+            let path = sess.space.log_path(&sess.id);
+            let loading = loading.clone();
+            let prompt_ids: Arc<StdMutex<HashSet<u64>>> = Arc::default();
+            let req_ids: Arc<StdMutex<HashSet<String>>> = Arc::default();
+            conn.set_tap(Box::new(move |dir, msg| {
+                let method = msg.get("method").and_then(|m| m.as_str());
+                let id = msg.get("id");
+                let log = match (dir, method) {
+                    ("out", Some("session/prompt")) => {
+                        if let Some(i) = id.and_then(|i| i.as_u64()) {
+                            prompt_ids.lock().unwrap().insert(i);
+                        }
+                        true
+                    }
+                    ("out", None) => id
+                        .map(|i| req_ids.lock().unwrap().remove(&i.to_string()))
+                        .unwrap_or(false),
+                    ("in", Some("session/update")) => !loading.load(Ordering::SeqCst),
+                    ("in", Some("session/request_permission"))
+                    | ("in", Some("elicitation/create")) => {
+                        if let Some(i) = id {
+                            req_ids.lock().unwrap().insert(i.to_string());
+                        }
+                        true
+                    }
+                    ("in", None) => id
+                        .and_then(|i| i.as_u64())
+                        .map(|i| prompt_ids.lock().unwrap().remove(&i))
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                if log {
+                    log_entry(&path, dir, msg);
+                }
+            }));
+        }
+        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst);
+        // stderr: keep the last 20 lines.
+        if let Some(err) = child.stderr.take() {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    let mut t = tail.lock().unwrap();
+                    t.push_back(l);
+                    if t.len() > 20 {
+                        t.pop_front();
+                    }
+                }
+            });
+        }
+        // stdout: the agent's messages.
+        let out = child.stdout.take().unwrap();
+        {
+            let host = self.clone();
+            let sess = sess.clone();
+            let conn = conn.clone();
+            let loading = loading.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(out).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(inc) = conn.dispatch(&line) {
+                        host.incoming(&sess, &conn, gen, &loading, inc).await;
+                    }
+                }
+                conn.close_pending();
+            });
+        }
+        // Exit watcher.
+        {
+            let host = self.clone();
+            let sess = sess.clone();
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+                host.on_exit(&sess, gen).await;
+            });
+        }
+        let init = json!({
+            "protocolVersion": 1,
+            "clientCapabilities": {
+                "fs": {"readTextFile": false, "writeTextFile": false},
+                "terminal": false,
+                "elicitation": {"form": {}}
+            },
+            "clientInfo": {"name": "docket", "version": env!("CARGO_PKG_VERSION")}
+        });
+        let r = conn.request("initialize", init).await;
+        let caps = match r {
+            Ok(v) => v["agentCapabilities"].clone(),
+            Err(e) => {
+                kill_group(pgid);
+                let tail: Vec<String> = stderr_tail.lock().unwrap().iter().cloned().collect();
+                bail!("{e}\n{}", tail.join("\n"));
+            }
+        };
+        Ok((conn, caps, pgid, gen, loading, stderr_tail))
+    }
+
+    async fn incoming(
+        &self,
+        sess: &Arc<Sess>,
+        conn: &Arc<Conn>,
+        gen: u64,
+        loading: &AtomicBool,
+        inc: Incoming,
+    ) {
+        match inc {
+            Incoming::Notification { method, params } => {
+                if method == "session/update" && !loading.load(Ordering::SeqCst) {
+                    let _ = sess.bcast.send(Push::Update(params["update"].clone()));
+                }
+            }
+            Incoming::Request { id, method, params } => {
+                if method == "session/request_permission" || method == "elicitation/create" {
+                    let rid = self.next_rid.fetch_add(1, Ordering::SeqCst);
+                    let record = {
+                        let mut i = sess.inner.lock().await;
+                        if i.proc.as_ref().map(|p| p.gen) != Some(gen) {
+                            return;
+                        }
+                        i.open = Some(OpenReq {
+                            rid,
+                            agent_id: id,
+                            method: method.clone(),
+                            params: params.clone(),
+                        });
+                        sess.publish(&i);
+                        i.record.clone()
+                    };
+                    let _ = sess.bcast.send(Push::Request {
+                        rid,
+                        method: method.clone(),
+                        params: params.clone(),
+                    });
+                    events::emit(
+                        "session.waiting",
+                        Some(&sess.space),
+                        Some(&record),
+                        json!({"method": method, "request": params}),
+                    );
+                } else {
+                    let _ = conn
+                        .respond_error(id, -32601, "not supported by docket")
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn on_exit(&self, sess: &Arc<Sess>, gen: u64) {
+        let mut i = sess.inner.lock().await;
+        if i.proc.as_ref().map(|p| p.gen) != Some(gen) {
+            return;
+        }
+        i.proc = None;
+        if i.stopping {
+            return;
+        }
+        if i.record.state == "active" || i.record.state == "starting" {
+            i.record.state = "interrupted".into();
+            let _ = sess.space.write_record(&i.record);
+            if let Some(mut r) = i.running.take() {
+                if let Some(d) = r.done.take() {
+                    let _ = d.send(PromptEnd::Stop("cancelled".into()));
+                }
+            }
+            let h = handle_of(&sess.id);
+            for mut p in i.queue.drain(..) {
+                if let Some(d) = p.done.take() {
+                    let _ = d.send(PromptEnd::Error(format!(
+                        "session {h} was interrupted; send again"
+                    )));
+                }
+            }
+            i.open = None;
+            sess.publish(&i);
+            let record = i.record.clone();
+            drop(i);
+            let _ = sess.bcast.send(Push::State("interrupted".into()));
+            events::emit(
+                "session.interrupted",
+                Some(&sess.space),
+                Some(&record),
+                json!({}),
+            );
+        }
+    }
+
+    /// Write a new session record (state `starting`), holding the space's lock while checking its state.
+    async fn new_record(
+        &self,
+        space: &Space,
+        harness: &str,
+        launcher: Launcher,
+        caller: &str,
+        forked_from: Option<String>,
+    ) -> Result<SessionRecord> {
+        let _l = lock(&space.lock_path(), "the space").await?;
+        if space.kind == Kind::Workspace {
+            let st = space.state();
+            if st != "active" {
+                bail!(
+                    "workspace {} is {st}; sessions start only in active workspaces",
+                    space.name
+                );
+            }
+        }
+        let r = SessionRecord {
+            id: crate::names::new_id(),
+            harness: harness.to_string(),
+            launcher,
+            acp_session_id: String::new(),
+            started_by: caller.to_string(),
+            forked_from,
+            created: paths::now_rfc3339(),
+            ended: None,
+            state: "starting".into(),
+        };
+        space.write_record(&r)?;
+        Ok(r)
+    }
+
+    async fn fail_start(&self, sess: &Arc<Sess>, why: String) -> anyhow::Error {
+        let mut i = sess.inner.lock().await;
+        i.record.state = "error".into();
+        i.record.ended = Some(paths::now_rfc3339());
+        let _ = sess.space.write_record(&i.record);
+        sess.publish(&i);
+        let record = i.record.clone();
+        drop(i);
+        events::emit(
+            "session.error",
+            Some(&sess.space),
+            Some(&record),
+            json!({"reason": why}),
+        );
+        anyhow!("{why}")
+    }
+
+    /// Start a new session in a space; returns its docket ID.
+    pub async fn start_new(
+        self: &Arc<Self>,
+        space: &Space,
+        harness: Option<&str>,
+        caller: &str,
+        prompt: Option<String>,
+    ) -> Result<String> {
+        let harness = resolve_harness(space, harness)?;
+        let launcher = resolve_launcher(space, &harness)?;
+        let r = self
+            .new_record(space, &harness, launcher.clone(), caller, None)
+            .await?;
+        let sess = self.sess(space, &r.id)?;
+        let start = async {
+            let (conn, caps, pgid, gen, loading, tail) =
+                self.spawn(&sess, &launcher, &r, true).await?;
+            let created = conn
+                .request("session/new", json!({"cwd": space.dir, "mcpServers": []}))
+                .await;
+            match created {
+                Ok(v) => Ok((
+                    conn,
+                    caps,
+                    pgid,
+                    gen,
+                    loading,
+                    v["sessionId"].as_str().unwrap_or("").to_string(),
+                )),
+                Err(e) => {
+                    kill_group(pgid);
+                    let t: Vec<String> = tail.lock().unwrap().iter().cloned().collect();
+                    Err(anyhow!("{e}\n{}", t.join("\n")))
+                }
+            }
+        };
+        let res = tokio::time::timeout(paths::timeout(120), start).await;
+        let (conn, caps, pgid, gen, _loading, acp_id) = match res {
+            Ok(Ok(x)) => x,
+            Ok(Err(e)) => {
+                return Err(self
+                    .fail_start(&sess, format!("the launcher failed: {e:#}"))
+                    .await)
+            }
+            Err(_) => {
+                return Err(self
+                    .fail_start(
+                        &sess,
+                        "the launcher did not create a session within 120 seconds".into(),
+                    )
+                    .await)
+            }
+        };
+        {
+            let mut i = sess.inner.lock().await;
+            i.record.acp_session_id = acp_id;
+            i.record.state = "active".into();
+            sess.space.write_record(&i.record)?;
+            i.proc = Some(Proc {
+                conn,
+                caps,
+                pgid,
+                gen,
+            });
+            sess.publish(&i);
+        }
+        let record = sess.record().await;
+        events::emit("session.started", Some(space), Some(&record), json!({}));
+        if let Some(p) = prompt {
+            self.send(&sess, json!([{"type": "text", "text": p}]), None, None)
+                .await?;
+        }
+        Ok(r.id)
+    }
+
+    /// Resume an `interrupted` session in a new launcher process.
+    async fn resume(self: &Arc<Self>, sess: &Arc<Sess>) -> Result<()> {
+        let record = sess.record().await;
+        let attempt = async {
+            let (conn, caps, pgid, gen, loading, tail) =
+                self.spawn(sess, &record.launcher, &record, true).await?;
+            let params = json!({"sessionId": record.acp_session_id, "cwd": sess.space.dir, "mcpServers": []});
+            let r = if cap(&caps, &["sessionCapabilities", "resume"]) {
+                conn.request("session/resume", params).await
+            } else if cap(&caps, &["loadSession"]) {
+                loading.store(true, Ordering::SeqCst);
+                let r = conn.request("session/load", params).await;
+                loading.store(false, Ordering::SeqCst);
+                r
+            } else {
+                Err(anyhow!("the agent can neither resume nor load sessions"))
+            };
+            match r {
+                Ok(_) => Ok((conn, caps, pgid, gen, loading)),
+                Err(e) => {
+                    kill_group(pgid);
+                    let t: Vec<String> = tail.lock().unwrap().iter().cloned().collect();
+                    Err(anyhow!("{e}\n{}", t.join("\n")))
+                }
+            }
+        };
+        match tokio::time::timeout(paths::timeout(120), attempt).await {
+            Ok(Ok((conn, caps, pgid, gen, _loading))) => {
+                let mut i = sess.inner.lock().await;
+                i.record.state = "active".into();
+                sess.space.write_record(&i.record)?;
+                i.proc = Some(Proc {
+                    conn,
+                    caps,
+                    pgid,
+                    gen,
+                });
+                sess.publish(&i);
+                drop(i);
+                let _ = sess.bcast.send(Push::State("active".into()));
+                Ok(())
+            }
+            Ok(Err(e)) => Err(self.fail_start(sess, format!("cannot resume: {e:#}")).await),
+            Err(_) => Err(self
+                .fail_start(sess, "cannot resume: no answer within 120 seconds".into())
+                .await),
+        }
+    }
+
+    fn state_error(id: &str, state: &str) -> anyhow::Error {
+        let h = handle_of(id);
+        match state {
+            "handed_over" => {
+                anyhow!("session {h} was handed to its TUI; open it with dk session open")
+            }
+            s => anyhow!("session {h} is {s}; start a new one or fork it"),
+        }
+    }
+
+    /// Queue a prompt; resumes an interrupted session first.
+    pub async fn send(
+        self: &Arc<Self>,
+        sess: &Arc<Sess>,
+        blocks: Value,
+        origin: Option<u64>,
+        done: Option<oneshot::Sender<PromptEnd>>,
+    ) -> Result<()> {
+        let (state, running) = {
+            let i = sess.inner.lock().await;
+            (i.record.state.clone(), i.proc.is_some())
+        };
+        match state.as_str() {
+            "active" | "starting" if running => {}
+            "active" | "interrupted" => self.resume(sess).await?,
+            s => return Err(Self::state_error(&sess.id, s)),
+        }
+        {
+            let mut i = sess.inner.lock().await;
+            if i.record.state != "active" {
+                return Err(Self::state_error(&sess.id, &i.record.state.clone()));
+            }
+            i.queue.push_back(Prompt {
+                blocks,
+                origin,
+                done,
+            });
+            sess.publish(&i);
+        }
+        self.kick(sess).await;
+        Ok(())
+    }
+
+    /// Start the next turn when none runs.
+    fn kick<'a>(
+        self: &'a Arc<Self>,
+        sess: &'a Arc<Sess>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let (conn, acp_id, blocks, origin, record) = {
+                let mut i = sess.inner.lock().await;
+                if i.running.is_some() || i.stopping {
+                    return;
+                }
+                let Some(proc) = &i.proc else { return };
+                let conn = proc.conn.clone();
+                let Some(p) = i.queue.pop_front() else { return };
+                i.running = Some(Running { done: p.done });
+                sess.publish(&i);
+                (
+                    conn,
+                    i.record.acp_session_id.clone(),
+                    p.blocks,
+                    p.origin,
+                    i.record.clone(),
+                )
+            };
+            let _ = sess.bcast.send(Push::UserPrompt {
+                origin,
+                blocks: blocks.clone(),
+            });
+            events::emit(
+                "session.working",
+                Some(&sess.space),
+                Some(&record),
+                json!({}),
+            );
+            let host = self.clone();
+            let sess = sess.clone();
+            tokio::spawn(async move {
+                let res = conn
+                    .request(
+                        "session/prompt",
+                        json!({"sessionId": acp_id, "prompt": blocks}),
+                    )
+                    .await;
+                let (running, record) = {
+                    let mut i = sess.inner.lock().await;
+                    let r = i.running.take();
+                    sess.status.send_modify(|s| s.turns += 1);
+                    sess.publish(&i);
+                    (r, i.record.clone())
+                };
+                if let Some(mut r) = running {
+                    let end = match &res {
+                        Ok(v) => PromptEnd::Stop(
+                            v["stopReason"].as_str().unwrap_or("end_turn").to_string(),
+                        ),
+                        Err(e)
+                            if e.to_string().contains("exited")
+                                || e.to_string().contains("gone") =>
+                        {
+                            PromptEnd::Stop("cancelled".into())
+                        }
+                        Err(e) => PromptEnd::Error(format!("{e:#}")),
+                    };
+                    let data = match &end {
+                        PromptEnd::Stop(s) => json!({"stopReason": s}),
+                        PromptEnd::Error(e) => json!({"error": e}),
+                    };
+                    if record.state == "active" {
+                        events::emit("session.done", Some(&sess.space), Some(&record), data);
+                    }
+                    if let Some(d) = r.done.take() {
+                        let _ = d.send(end);
+                    }
+                }
+                host.kick(&sess).await;
+            });
+        })
+    }
+
+    /// Answer the open request. `by` names who answered; the first answer wins.
+    pub async fn answer(
+        &self,
+        sess: &Arc<Sess>,
+        by: &str,
+        rid: Option<u64>,
+        input: Answer,
+    ) -> Result<()> {
+        let mut i = sess.inner.lock().await;
+        let Some(open) = i.open.clone() else {
+            bail!("session {} has no open request", handle_of(&sess.id));
+        };
+        if let Some(r) = rid {
+            if r != open.rid {
+                bail!("that request was already answered");
+            }
+        }
+        let Some(proc) = &i.proc else {
+            bail!("session is not running")
+        };
+        let conn = proc.conn.clone();
+        let (result, summary) = match input {
+            Answer::Raw(v) => {
+                let s = summarize(&open.method, &v);
+                (v, s)
+            }
+            Answer::Text(t) => to_result(&open.method, &open.params, &t)?,
+        };
+        i.open = None;
+        sess.publish(&i);
+        drop(i);
+        conn.respond(open.agent_id, result).await?;
+        let _ = sess.bcast.send(Push::Resolved {
+            rid: open.rid,
+            by: by.into(),
+            answer: summary,
+        });
+        Ok(())
+    }
+
+    /// Cancel the running turn, and the queued prompts of one attached client.
+    pub async fn cancel(&self, sess: &Arc<Sess>, origin: Option<u64>) {
+        let mut i = sess.inner.lock().await;
+        for p in i.queue.iter_mut() {
+            if p.origin.is_some() && p.origin == origin {
+                if let Some(d) = p.done.take() {
+                    let _ = d.send(PromptEnd::Stop("cancelled".into()));
+                }
+            }
+        }
+        i.queue
+            .retain(|p| !(p.origin.is_some() && p.origin == origin));
+        let Some(proc) = &i.proc else { return };
+        let conn = proc.conn.clone();
+        let acp = i.record.acp_session_id.clone();
+        let open = i.open.take();
+        let running = i.running.is_some();
+        sess.publish(&i);
+        drop(i);
+        if let Some(o) = open {
+            let r = if o.method == "elicitation/create" {
+                json!({"action": "cancel"})
+            } else {
+                json!({"outcome": {"outcome": "cancelled"}})
+            };
+            let _ = conn.respond(o.agent_id, r).await;
+            let _ = sess.bcast.send(Push::Resolved {
+                rid: o.rid,
+                by: "cancel".into(),
+                answer: "cancelled".into(),
+            });
+        }
+        if running {
+            let _ = conn
+                .notify("session/cancel", json!({"sessionId": acp}))
+                .await;
+        }
+    }
+
+    /// End the process of a session (close, then kill), without changing its state.
+    async fn end_process(&self, sess: &Arc<Sess>) {
+        let (proc, running) = {
+            let mut i = sess.inner.lock().await;
+            i.stopping = true;
+            (i.proc.take(), i.running.is_some())
+        };
+        if let Some(p) = proc {
+            let acp = sess.record().await.acp_session_id;
+            if running {
+                let _ = p
+                    .conn
+                    .notify("session/cancel", json!({"sessionId": acp}))
+                    .await;
+            }
+            if cap(&p.caps, &["sessionCapabilities", "close"]) {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    p.conn.request("session/close", json!({"sessionId": acp})),
+                )
+                .await;
+            }
+            kill_group(p.pgid);
+        }
+    }
+
+    /// `dk session stop`: cancel, close, end the launcher, mark `ended`.
+    pub async fn stop(self: &Arc<Self>, space: &Space, id: &str) -> Result<()> {
+        let sess = self.sess(space, id)?;
+        let state = sess.record().await.state;
+        if state == "ended" {
+            return Ok(());
+        }
+        self.end_process(&sess).await;
+        let mut i = sess.inner.lock().await;
+        if let Some(mut r) = i.running.take() {
+            if let Some(d) = r.done.take() {
+                let _ = d.send(PromptEnd::Stop("cancelled".into()));
+            }
+        }
+        let h = handle_of(id);
+        for mut p in i.queue.drain(..) {
+            if let Some(d) = p.done.take() {
+                let _ = d.send(PromptEnd::Error(format!("session {h} is ended")));
+            }
+        }
+        i.open = None;
+        i.record.state = "ended".into();
+        i.record.ended = Some(paths::now_rfc3339());
+        sess.space.write_record(&i.record)?;
+        i.stopping = false;
+        sess.publish(&i);
+        let record = i.record.clone();
+        drop(i);
+        let _ = sess.bcast.send(Push::State("ended".into()));
+        events::emit("session.ended", Some(space), Some(&record), json!({}));
+        Ok(())
+    }
+
+    /// `dk session new --fork`: fork in the source's process, close it there, load it in a new one.
+    pub async fn fork(
+        self: &Arc<Self>,
+        space: &Space,
+        source: &str,
+        caller: &str,
+        prompt: Option<String>,
+    ) -> Result<String> {
+        let src = self.sess(space, source)?;
+        let src_rec = src.record().await;
+        if src_rec.state == "handed_over" || src_rec.state == "starting" {
+            bail!(
+                "cannot fork session {}: it is {}",
+                handle_of(source),
+                src_rec.state
+            );
+        }
+        let running = {
+            let i = src.inner.lock().await;
+            i.proc.as_ref().map(|p| (p.conn.clone(), p.caps.clone()))
+        };
+        let fork_params =
+            json!({"sessionId": src_rec.acp_session_id, "cwd": space.dir, "mcpServers": []});
+        let new_acp = match running {
+            Some((conn, caps)) => {
+                if !(cap(&caps, &["sessionCapabilities", "fork"]) && cap(&caps, &["loadSession"])) {
+                    bail!("the agent does not support forking sessions (fork and loadSession)");
+                }
+                let v = conn.request("session/fork", fork_params).await?;
+                let id = v["sessionId"].as_str().unwrap_or("").to_string();
+                if cap(&caps, &["sessionCapabilities", "close"]) {
+                    let _ = conn
+                        .request("session/close", json!({"sessionId": id}))
+                        .await;
+                }
+                id
+            }
+            None => {
+                // Load the source in a temporary process only for the fork.
+                let tmp = self.sess_detached(space, &src_rec);
+                let (conn, caps, pgid, _gen, loading, _tail) =
+                    self.spawn(&tmp, &src_rec.launcher, &src_rec, false).await?;
+                let r: Result<String> = async {
+                    if !(cap(&caps, &["sessionCapabilities", "fork"]) && cap(&caps, &["loadSession"])) {
+                        bail!("the agent does not support forking sessions (fork and loadSession)");
+                    }
+                    loading.store(true, Ordering::SeqCst);
+                    conn.request(
+                        "session/load",
+                        json!({"sessionId": src_rec.acp_session_id, "cwd": space.dir, "mcpServers": []}),
+                    )
+                    .await
+                    .context("loading the source")?;
+                    let v = conn.request("session/fork", fork_params).await?;
+                    Ok(v["sessionId"].as_str().unwrap_or("").to_string())
+                }
+                .await;
+                kill_group(pgid);
+                r?
+            }
+        };
+        let r = self
+            .new_record(
+                space,
+                &src_rec.harness,
+                src_rec.launcher.clone(),
+                caller,
+                Some(src_rec.id.clone()),
+            )
+            .await?;
+        let src_log = space.log_path(&src_rec.id);
+        if src_log.exists() {
+            std::fs::copy(&src_log, space.log_path(&r.id))?;
+        }
+        let sess = self.sess(space, &r.id)?;
+        let load = async {
+            let (conn, caps, pgid, gen, loading, tail) =
+                self.spawn(&sess, &r.launcher, &r, true).await?;
+            loading.store(true, Ordering::SeqCst);
+            let res = conn
+                .request(
+                    "session/load",
+                    json!({"sessionId": new_acp, "cwd": space.dir, "mcpServers": []}),
+                )
+                .await;
+            loading.store(false, Ordering::SeqCst);
+            match res {
+                Ok(_) => Ok((conn, caps, pgid, gen, loading)),
+                Err(e) => {
+                    kill_group(pgid);
+                    let t: Vec<String> = tail.lock().unwrap().iter().cloned().collect();
+                    Err(anyhow!("{e}\n{}", t.join("\n")))
+                }
+            }
+        };
+        let (conn, caps, pgid, gen, _loading) =
+            match tokio::time::timeout(paths::timeout(120), load).await {
+                Ok(Ok(x)) => x,
+                Ok(Err(e)) => {
+                    return Err(self
+                        .fail_start(&sess, format!("loading the fork failed: {e:#}"))
+                        .await)
+                }
+                Err(_) => {
+                    return Err(self
+                        .fail_start(&sess, "loading the fork timed out".into())
+                        .await)
+                }
+            };
+        {
+            let mut i = sess.inner.lock().await;
+            i.record.acp_session_id = new_acp;
+            i.record.state = "active".into();
+            sess.space.write_record(&i.record)?;
+            i.proc = Some(Proc {
+                conn,
+                caps,
+                pgid,
+                gen,
+            });
+            sess.publish(&i);
+        }
+        let record = sess.record().await;
+        events::emit(
+            "session.started",
+            Some(space),
+            Some(&record),
+            json!({"forked_from": src_rec.id}),
+        );
+        if let Some(p) = prompt {
+            self.send(&sess, json!([{"type": "text", "text": p}]), None, None)
+                .await?;
+        }
+        Ok(r.id)
+    }
+
+    /// A runtime not registered in the map, for a temporary process.
+    fn sess_detached(&self, space: &Space, record: &SessionRecord) -> Arc<Sess> {
+        let (status, _) = watch::channel(Status {
+            state: record.state.clone(),
+            activity: "idle".into(),
+            turns: 0,
+        });
+        let (bcast, _) = broadcast::channel(16);
+        Arc::new(Sess {
+            id: record.id.clone(),
+            space: space.clone(),
+            inner: Mutex::new(Inner {
+                record: record.clone(),
+                proc: None,
+                queue: VecDeque::new(),
+                running: None,
+                open: None,
+                stopping: true,
+            }),
+            status,
+            bcast,
+        })
+    }
+
+    /// `dk session open`, steps 1 and 2: hand the session to its TUI for good.
+    /// Returns what the CLI needs to run the TUI.
+    pub async fn handover(self: &Arc<Self>, space: &Space, id: &str) -> Result<Value> {
+        let sess = self.sess(space, id)?;
+        let rec = sess.record().await;
+        let Some(tui) = rec.launcher.tui.clone() else {
+            bail!(
+                "the launcher of session {} has no tui command",
+                handle_of(id)
+            );
+        };
+        if rec.state != "handed_over" {
+            {
+                let i = sess.inner.lock().await;
+                if i.record.state != "active" && i.record.state != "interrupted" {
+                    return Err(Self::state_error(id, &i.record.state.clone()));
+                }
+                if i.running.is_some() || !i.queue.is_empty() {
+                    bail!("session {} is working; wait or stop it", handle_of(id));
+                }
+            }
+            let _l = lock(&space.lock_path(), "the space").await?;
+            self.end_process(&sess).await;
+            let mut i = sess.inner.lock().await;
+            i.record.state = "handed_over".into();
+            sess.space.write_record(&i.record)?;
+            log_note(&space.log_path(id), "handed to its TUI");
+            i.open = None;
+            i.stopping = false;
+            sess.publish(&i);
+            let record = i.record.clone();
+            drop(i);
+            let _ = sess.bcast.send(Push::State("handed_over".into()));
+            events::emit("session.handed_over", Some(space), Some(&record), json!({}));
+        }
+        let rec = sess.record().await;
+        let mut env = session_env(space, &rec);
+        env.push(("DOCKET_ACP_SESSION_ID".into(), rec.acp_session_id.clone()));
+        Ok(json!({
+            "tui": tui,
+            "dir": space.dir,
+            "env": env.into_iter().collect::<HashMap<_, _>>(),
+        }))
+    }
+
+    /// `dk session wait`.
+    pub async fn wait(&self, sess: &Arc<Sess>, timeout: Option<f64>) -> i32 {
+        let mut rx = sess.subscribe_status();
+        let start = rx.borrow().clone();
+        let terminal = |s: &str| matches!(s, "interrupted" | "error" | "ended" | "handed_over");
+        if terminal(&start.state) {
+            return 4;
+        }
+        if start.activity == "waiting" {
+            return 2;
+        }
+        if start.activity == "idle" {
+            return 0;
+        }
+        let fut = async {
+            loop {
+                if rx.changed().await.is_err() {
+                    return 4;
+                }
+                let s = rx.borrow().clone();
+                if terminal(&s.state) {
+                    return 4;
+                }
+                if s.activity == "waiting" {
+                    return 2;
+                }
+                if s.turns > start.turns && s.activity == "idle" {
+                    return 0;
+                }
+                if s.turns > start.turns && s.activity == "working" {
+                    // The next queued turn started; the one we waited for ended.
+                    return 0;
+                }
+            }
+        };
+        match timeout {
+            Some(t) => tokio::time::timeout(std::time::Duration::from_secs_f64(t), fut)
+                .await
+                .unwrap_or(3),
+            None => fut.await,
+        }
+    }
+
+    /// A session export.
+    pub async fn export(&self, space: &Space, id: &str) -> Result<Value> {
+        let record = space.record(id)?;
+        let conversation = read_log(&space.log_path(id));
+        let mut v = json!({
+            "space": space.record_json(),
+            "session": record,
+            "launcher": record.launcher,
+            "conversation": conversation,
+        });
+        if space.kind == Kind::Workspace {
+            let mut repos = serde_json::Map::new();
+            if let Ok(w) = space.workspace_toml() {
+                for (name, st) in w.repos {
+                    let head = crate::git::git(&space.dir.join(&name), &["rev-parse", "HEAD"])
+                        .await
+                        .ok();
+                    repos.insert(
+                        name,
+                        json!({"base": st.base, "base_commit": st.base_commit, "head": head}),
+                    );
+                }
+            }
+            v["repos"] = Value::Object(repos);
+        }
+        Ok(v)
+    }
+
+    pub async fn write_export(&self, space: &Space, id: &str) -> Result<()> {
+        let v = self.export(space, id).await?;
+        paths::write_atomic(&space.export_path(id), &serde_json::to_string_pretty(&v)?)?;
+        Ok(())
+    }
+
+    /// Resume or start a bot's main session; returns its ID. A main session in `ended` or `error` counts as none.
+    pub async fn ensure_main(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
+        if let Some(id) = bot.main_session() {
+            if let Ok(rec) = bot.record(&id) {
+                match rec.state.as_str() {
+                    "handed_over" => return Err(Self::state_error(&id, "handed_over")),
+                    "active" | "starting" | "interrupted" => {
+                        let sess = self.sess(bot, &id)?;
+                        let running = sess.inner.lock().await.proc.is_some();
+                        if running {
+                            return Ok(id);
+                        }
+                        match self.resume(&sess).await {
+                            Ok(()) => return Ok(id),
+                            Err(e) => {
+                                paths::log(&format!(
+                                    "main session {id} of bot {}: {e:#}",
+                                    bot.name
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let id = self.start_new(bot, None, caller, None).await?;
+        bot.set_main(&id)?;
+        Ok(id)
+    }
+
+    /// `dk bot start`.
+    pub async fn bot_start(
+        self: &Arc<Self>,
+        bot: &Space,
+        caller: &str,
+        prompt: Option<String>,
+    ) -> Result<String> {
+        let id = self.ensure_main(bot, caller).await?;
+        if let Some(p) = prompt {
+            let sess = self.sess(bot, &id)?;
+            self.send(&sess, json!([{"type": "text", "text": p}]), None, None)
+                .await?;
+        }
+        Ok(id)
+    }
+
+    /// `dk bot clear`.
+    pub async fn bot_clear(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
+        if let Some(id) = bot.main_session() {
+            if bot.record(&id).is_ok() {
+                self.stop(bot, &id).await?;
+            }
+        }
+        let id = self.start_new(bot, None, caller, None).await?;
+        bot.set_main(&id)?;
+        Ok(id)
+    }
+
+    /// Send a message into a bot's main session, starting it if needed.
+    pub async fn message_bot(self: &Arc<Self>, name: &str, text: &str) -> Result<()> {
+        let cfg = config::load_user()?;
+        let bot = space::find_bot_space(&cfg, name)?;
+        let id = self.ensure_main(&bot, &format!("bot:{name}")).await?;
+        let sess = self.sess(&bot, &id)?;
+        self.send(&sess, json!([{"type": "text", "text": text}]), None, None)
+            .await
+    }
+
+    /// Kill every launcher process, for shutting down. Records stay as they are.
+    pub async fn shutdown(&self) {
+        let all: Vec<Arc<Sess>> = self.sessions.lock().unwrap().values().cloned().collect();
+        for s in all {
+            let mut i = s.inner.lock().await;
+            i.stopping = true;
+            if let Some(p) = i.proc.take() {
+                kill_group(p.pgid);
+            }
+        }
+    }
+}
+
+/// An answer to an open request: from an ACP client as is, or text from `dk session answer`.
+pub enum Answer {
+    Raw(Value),
+    Text(String),
+}
+
+fn summarize(method: &str, v: &Value) -> String {
+    if method == "elicitation/create" {
+        match v["action"].as_str() {
+            Some("accept") => v["content"].to_string(),
+            Some(a) => a.to_string(),
+            None => v.to_string(),
+        }
+    } else {
+        v["outcome"]["optionId"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| v["outcome"]["outcome"].as_str().unwrap_or("?").to_string())
+    }
+}
+
+/// Turn `dk session answer`'s text into the result the agent expects.
+fn to_result(method: &str, params: &Value, text: &str) -> Result<(Value, String)> {
+    if method == "session/request_permission" {
+        let options = params["options"].as_array().cloned().unwrap_or_default();
+        let chosen = options
+            .iter()
+            .find(|o| o["optionId"].as_str() == Some(text))
+            .or_else(|| {
+                text.parse::<usize>()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                    .and_then(|n| options.get(n - 1))
+            })
+            .ok_or_else(|| {
+                let ids: Vec<&str> = options
+                    .iter()
+                    .filter_map(|o| o["optionId"].as_str())
+                    .collect();
+                anyhow!(
+                    "no option {text}; choose 1 to {} or one of {}",
+                    options.len(),
+                    ids.join(", ")
+                )
+            })?;
+        let id = chosen["optionId"].as_str().unwrap_or("").to_string();
+        return Ok((
+            json!({"outcome": {"outcome": "selected", "optionId": id}}),
+            id,
+        ));
+    }
+    let schema = &params["requestedSchema"];
+    let props = schema["properties"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let content = if props.len() == 1
+        && props
+            .values()
+            .next()
+            .map(|p| p["type"] == "string")
+            .unwrap_or(false)
+    {
+        let key = props.keys().next().unwrap().clone();
+        json!({ key: text })
+    } else {
+        let v: Value = serde_json::from_str(text)
+            .map_err(|_| anyhow!("this question has several fields; answer with a JSON object"))?;
+        let obj = v
+            .as_object()
+            .ok_or_else(|| anyhow!("answer with a JSON object"))?;
+        for k in obj.keys() {
+            if !props.contains_key(k) {
+                bail!("the question has no field {k}");
+            }
+        }
+        for r in schema["required"].as_array().cloned().unwrap_or_default() {
+            if let Some(r) = r.as_str() {
+                if !obj.contains_key(r) {
+                    bail!("the answer needs field {r}");
+                }
+            }
+        }
+        v
+    };
+    let s = content.to_string();
+    Ok((json!({"action": "accept", "content": content}), s))
+}
+
+/// The entries of a session log.
+pub fn read_log(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// The text of content blocks.
+pub fn blocks_text(blocks: &Value) -> String {
+    blocks
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|b| match b["type"].as_str() {
+                    Some("text") => b["text"].as_str().unwrap_or("").to_string(),
+                    Some("resource_link") => format!("[{}]", b["uri"].as_str().unwrap_or("")),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default()
+}
+
+/// `dk session read`: the last turn's agent text, or the whole conversation.
+pub fn render_log(entries: &[Value], all: bool) -> String {
+    let start = if all {
+        0
+    } else {
+        entries
+            .iter()
+            .rposition(|e| e["message"]["method"] == "session/prompt")
+            .unwrap_or(0)
+    };
+    let mut out = String::new();
+    let mut text = String::new();
+    let flush = |out: &mut String, text: &mut String| {
+        if !text.is_empty() {
+            out.push_str(text.trim_end());
+            out.push('\n');
+            text.clear();
+        }
+    };
+    for e in &entries[start..] {
+        let m = &e["message"];
+        if let Some(n) = e["note"].as_str() {
+            flush(&mut out, &mut text);
+            out.push_str(&format!("({n})\n"));
+            continue;
+        }
+        match m["method"].as_str() {
+            Some("session/prompt") => {
+                if all {
+                    flush(&mut out, &mut text);
+                    out.push_str(&format!("> {}\n", blocks_text(&m["params"]["prompt"])));
+                }
+            }
+            Some("session/update") => {
+                let u = &m["params"]["update"];
+                match u["sessionUpdate"].as_str() {
+                    Some("agent_message_chunk") => {
+                        text.push_str(u["content"]["text"].as_str().unwrap_or(""));
+                    }
+                    Some("tool_call") if all => {
+                        flush(&mut out, &mut text);
+                        out.push_str(&format!("[{}]\n", u["title"].as_str().unwrap_or("tool")));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(&mut out, &mut text);
+    out
+}
+
+/// The open request, as `dk session read` shows it.
+pub fn render_request(method: &str, params: &Value) -> String {
+    if method == "session/request_permission" {
+        let mut s = format!(
+            "Permission: {}\n",
+            params["toolCall"]["title"]
+                .as_str()
+                .unwrap_or("a tool call")
+        );
+        for (n, o) in params["options"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            s.push_str(&format!(
+                "  {}. {} ({})\n",
+                n + 1,
+                o["name"].as_str().unwrap_or(""),
+                o["optionId"].as_str().unwrap_or("")
+            ));
+        }
+        s
+    } else {
+        let mut s = format!("Question: {}\n", params["message"].as_str().unwrap_or(""));
+        if let Some(p) = params["requestedSchema"]["properties"].as_object() {
+            for (k, v) in p {
+                s.push_str(&format!("  {k}: {}\n", v["title"].as_str().unwrap_or("")));
+            }
+        }
+        s
+    }
+}
+
+pub fn session_summary(space: &Space, r: &SessionRecord, activity: &str, handle: &str) -> Value {
+    let mut v = session_json(r);
+    v["handle"] = json!(handle);
+    v["activity"] = json!(activity);
+    v["space"] = json!(space.label());
+    v["main"] = json!(space.main_session().as_deref() == Some(r.id.as_str()));
+    v
+}
