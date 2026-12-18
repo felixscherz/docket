@@ -60,7 +60,7 @@ and bots for other parts of work and life too. Nothing in it may rule out a team
   and others. It can copy configuration files into workspaces and launch agents the way a project says; the rest is the harness's. [D]
 - **Wrapping harness TUIs.** Agents are hosted over ACP only; docket never wraps or scrapes a TUI while it hosts a
   session. The one exception is an explicit escape hatch: handing a session to its harness's own TUI, released by
-  docket, and taking it back when the TUI exits. [D]
+  docket, and taking it back when the TUI exits. Per-harness adapters may only discover sessions I start by hand. [D]
 - **Built-in behaviour.** Catch-up summaries, briefing styles, stacked PRs and similar workflows are skills, not features. [D]
 - **Built-in integrations with outside services** other than the forge. Incoming events reach the ADE through its CLI
   (later a webhook) and fire a configured trigger; outgoing calls (Jira, Teams) are the MCP servers and CLI tools a bot is given. [D]
