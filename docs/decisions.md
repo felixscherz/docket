@@ -69,3 +69,22 @@ A decision is revised by a later dated entry, not silently edited.
   but the design assumes several machines from the start.
 - **A bot without a project is just a bot.** The ADE does not treat non-code bots (the lunch-spot example) differently;
   a bot's reach comes from its own configuration, not from a project.
+
+## 2026-12-18, from the vision ([vision.md](vision.md))
+
+- **For me first, with nothing ruling out a team later.**
+- **No rebuilt editor, diff viewer or file browser.**
+- **Outside events come in through the ADE's CLI** (later a webhook) and fire a configured trigger.
+  Outgoing integrations are a bot's MCP servers and CLI tools, not part of the ADE.
+- **The forge is the one built-in integration**: PRs created and merged, with links, through `gh` or `glab`,
+  with forge and host set per project.
+- **Configuring harnesses is a non-goal.** The ADE copies configuration into workspaces and launches agents as a project says;
+  logging in to providers and harness setup stay with the harness.
+- **Trust over micromanagement.** A bot filters what reaches me.
+- **Build on AHP or something like it**, extending or implementing it ourselves if needed. The protocol is not where the ADE differs.
+- **Bots act fully, whatever woke them.** A bot with an outside trigger is scoped by whoever creates it.
+  Revises the open question on the "lethal trifecta" in [challenges.md](challenges.md).
+- **Sandboxing belongs to the workspace** *(direction, needs design)*: how a project creates workspaces decides whether
+  a workspace is a sandbox and how its agent is launched inside it.
+- **An overview of work in flight, organized by project**: each project lists its workspaces with their state.
+- **A bot is fully described by files**, so bots can set up other bots.

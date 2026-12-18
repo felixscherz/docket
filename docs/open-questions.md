@@ -3,16 +3,20 @@
 What is still open after the walk-through on 2026-12-18. What was settled is in [decisions.md](decisions.md);
 the conversations that settled it are in [bots.md](bots.md) and [days.md](days.md).
 
-## 1. Bots acting on outside input with my credentials
+## 1. Sandboxing through the workspace
 
-New, raised by the bug-report bot: a message from anyone in a Teams channel wakes a bot that holds my credentials,
-can read private code and data, and can open PRs and post replies.
-That is all three parts of Simon Willison's "lethal trifecta": private data, untrusted content, and a way to send things out.
-A crafted bug report could steer the bot.
+Decided as a direction: bots act fully whatever woke them, and whoever creates a bot scopes its blast radius
+([decisions.md](decisions.md)). The tool for that is the workspace: how a project creates workspaces decides whether
+each one is a sandbox, and how its agent is launched inside it (opencode in a container that mounts the workspace).
 
-- Which triggers carry untrusted content (chat from others, tickets from customers) and which do not (my messages, schedules)?
-- Does a bot woken by untrusted content get less authority for that thread?
-- Is this a reason to push for bots' own credentials, scoped narrowly, sooner rather than later?
+- **Launch per workspace**: the project says how to start the ACP agent (a plain command, `direnv exec`, `docker run ...`).
+  This also answers Orca's host-wide launch setting and the `ocenv` problem.
+- **Going deep into a sandbox**: the terminal opens inside the container, not on the host; my editor reaches its files through the mount.
+- **Discovery adapters** must look inside the sandbox to find sessions I start there.
+- **Bots**: a bot's own sessions run somewhere too. If a bot's folder is launched the same way as a workspace,
+  bots get sandboxing for free, which argues for bots and workspaces sharing one mechanism (3).
+- **Credentials and network**: what goes into the sandbox, and what stays outside (glovebox kept credentials outside).
+- Prior art: glovebox, Dagger container-use.
 
 ## 2. Several machines
 
@@ -61,7 +65,6 @@ on the same machines and bots, or is it personal by design?
 ## 8. Smaller questions
 
 - **One harness per project**: docket required it. With ACP hosting, is it still needed?
-- **Sandboxing**: worktrees on the host, or a container per workspace? It matters more once bots act on outside input (1).
 - **Measuring**: how would I know the ADE helps? Work in flight at once, time agents wait on me,
   how often I must open a session to understand what a bot did.
 - **Absorption check**: harnesses are moving towards long-lived agents and remote control. Re-check which parts they absorb.

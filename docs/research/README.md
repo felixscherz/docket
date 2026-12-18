@@ -6,6 +6,8 @@ which primitives it might need, and which of my assumptions need challenging. It
 
 Started 2026-12-18 from docket, a day with Orca, the Infinitary demo, and my notes.
 
+Start with [docs/vision.md](docs/vision.md): what the ADE is for, its goals and non-goals.
+
 ## Read in this order
 
 1. [docs/learnings.md](docs/learnings.md): what I bring from docket, Orca, and about 15 tools I built and dropped.
