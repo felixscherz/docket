@@ -80,6 +80,28 @@ Also seen in the capabilities: both advertise `list`, `resume`, `close`, `delete
 (several working directories, which fits multi-repo workspaces). The Claude Code adapter also advertises a
 `systemPrompt` override, which could carry a bot's role; opencode does not.
 
+## Moving a fork to its own process
+
+The spaces spec in docket gives every session its own agent process. A fork is made in the source's process, so it
+has to move: fork there, close the fork there, and load it in a new process. A stopped session is forked by loading
+it in a temporary process only for the fork. Tested with
+[`spikes/ahp/fork-handover.mjs`](../spikes/ahp/fork-handover.mjs) (opencode 2.6.1, Claude Code adapter via `npx`).
+
+| Step | opencode | Claude Code (adapter) |
+| --- | --- | --- |
+| Fork in process A, `session/close` the fork in A | ok | ok |
+| `session/load` the fork in process B; it knows the codeword | yes (PELICAN) | yes (PELICAN) |
+| Change the codeword in B; main in A unchanged | yes (ZEBRA, PELICAN) | yes |
+| The closed fork is gone from A | yes ("session not found") | yes ("Resource not found") |
+| The fork in B keeps working after A is killed | yes | yes |
+| Stopped main: load it in C, fork, kill C, load the fork in D | yes (PELICAN) | yes (PELICAN) |
+| The source is unchanged after being forked from C | yes | yes |
+
+Both work as the spec designs, with no turn needed between fork and load.
+Loading replays history as `session/update` notifications, in different granularity
+(opencode 6 to 8 per two turns, Claude 2 to 4), so docket's session log must skip the replay rather than
+deduplicate it. Both now advertise `resume`, `close`, `loadSession` and `fork`.
+
 ## Open after the spike
 
 - Own AHP host, or fork the gateway and add queueing and release?
