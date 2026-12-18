@@ -7,6 +7,7 @@ so bots can do what you can.
 
 - [docs/vision.md](docs/vision.md): what it is for and what it will not do
 - [docs/specs/spaces.md](docs/specs/spaces.md): projects, workspaces, bots and their sessions, as built
+- [docs/files.md](docs/files.md): the files docket writes
 
 The earlier docket, built around goals, is on `main`.
 

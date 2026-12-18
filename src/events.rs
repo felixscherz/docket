@@ -134,15 +134,23 @@ async fn run_handler(h: &Handler, event: &str, ev: &Value, cwd: &std::path::Path
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true);
     for v in crate::names::IDENTITY_VARS {
         cmd.env_remove(v);
     }
     let mut child = cmd.spawn()?;
+    let pgid = child.id().unwrap_or(0) as i32;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(ev.to_string().as_bytes()).await;
     }
-    match tokio::time::timeout(paths::timeout(10), child.wait_with_output()).await {
+    let res = tokio::time::timeout(paths::timeout(10), child.wait_with_output()).await;
+    if res.is_err() && pgid > 0 {
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+    match res {
         Ok(Ok(out)) if out.status.success() => Ok(()),
         Ok(Ok(out)) => bail!(
             "exit {}: {}",

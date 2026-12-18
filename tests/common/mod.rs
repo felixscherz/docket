@@ -85,7 +85,7 @@ impl Env {
         // The fake launcher: records its environment and folder, then runs the fake agent
         // (or fails, when FAKE_LAUNCHER_FAIL is set).
         let script = format!(
-            "#!/bin/sh\nenv | grep '^DOCKET_' | sort > \"{root}/launcher-env-$DOCKET_SESSION\"\npwd > \"{root}/launcher-cwd-$DOCKET_SESSION\"\n\
+            "#!/bin/sh\nenv | grep '^DOCKET_' | sort > \"{root}/launcher-env-$DOCKET_SESSION\"\npwd > \"{root}/launcher-cwd-$DOCKET_SESSION\"\necho $$ > \"{root}/launcher-pid-$DOCKET_SESSION\"\n\
              if [ -n \"$FAKE_LAUNCHER_FAIL\" ]; then echo \"launcher broke: $FAKE_LAUNCHER_FAIL\" >&2; exit 7; fi\n\
              if [ -n \"$FAKE_LAUNCHER_HANG\" ]; then sleep 30; fi\n\
              exec \"{dk}\" __fake-agent\n",
@@ -294,6 +294,42 @@ impl Env {
         let s =
             std::fs::read_to_string(space_dir.join(format!(".docket/sessions/{id}.toml"))).unwrap();
         toml::from_str(&s).unwrap()
+    }
+
+    /// Whether the launcher process of a session (the fake agent, after exec) is still alive.
+    pub fn launcher_alive(&self, id: &str) -> bool {
+        let pid = std::fs::read_to_string(self.root().join(format!("launcher-pid-{id}"))).unwrap();
+        Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// Event handlers that append each event (one JSON line) to `events.jsonl`.
+    pub fn capture_events(&self) {
+        self.append_config(&format!(
+            "\n[[on]]\nevent = \"*\"\nrun = \"x=$(cat); printf '%s\\\\n' \\\"$x\\\" >> '{root}/events.jsonl'\"\n",
+            root = self.root().display()
+        ));
+    }
+
+    pub fn events(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.root().join("events.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+            .collect()
+    }
+
+    pub fn wait_event(&self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+        let mut found = None;
+        self.until(what, || {
+            found = self.events().into_iter().find(|v| f(v));
+            found.is_some()
+        });
+        found.unwrap()
     }
 
     pub fn state_of(&self, space_dir: &Path, id: &str) -> String {

@@ -489,10 +489,31 @@ pub async fn ws_rm(
     }
     let pc = config::load_project(&project)?;
     let _l = lock(&space.lock_path(), "the workspace").await?;
-    let mut ws = space.workspace_toml()?;
+    let mut ws = match space.workspace_toml() {
+        Ok(ws) => ws,
+        // An earlier run removed part of the folder: finish removing it.
+        Err(_)
+            if space.docket_dir().join("removing").exists()
+                || !space.docket_dir().join("workspace.toml").exists() =>
+        {
+            std::fs::remove_dir_all(&space.dir)
+                .with_context(|| format!("removing {}", space.dir.display()))?;
+            events::emit_as(
+                "workspace.deleted",
+                Some(&space),
+                None,
+                None,
+                json!({"by": caller}),
+            );
+            return Ok(format!("deleted workspace {slug}"));
+        }
+        Err(e) => return Err(e),
+    };
     let created_by = ws.created_by.clone();
     let mut warnings = Vec::new();
-    if ws.state != "creating" {
+    // Set before step 6, so a rerun after a failed removal goes on from there.
+    let removing = space.docket_dir().join("removing");
+    if ws.state != "creating" && !removing.exists() {
         ws.state = "deleting".into();
         space::write_workspace(&space.dir, &ws)?;
         // 2. Stop every session.
@@ -554,6 +575,7 @@ pub async fn ws_rm(
             }
         }
     }
+    std::fs::write(&removing, "")?;
     // 6. Worktrees and local branches.
     let mut left = Vec::new();
     for repo in ws.repos.keys() {
