@@ -329,3 +329,153 @@ impl Drop for Env {
         }
     }
 }
+
+/// A scripted ACP client driving `dk acp`.
+pub struct AcpClient {
+    pub child: Child,
+    rx: std::sync::mpsc::Receiver<Value>,
+    pub seen: Vec<Value>,
+    next: u64,
+}
+
+impl AcpClient {
+    pub fn start(env: &Env, cwd: &Path, args: &[&str]) -> AcpClient {
+        let mut all = vec!["acp"];
+        all.extend_from_slice(args);
+        let mut child = env.spawn_dk(cwd, &all);
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    if tx.send(v).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        AcpClient {
+            child,
+            rx,
+            seen: Vec::new(),
+            next: 1,
+        }
+    }
+
+    pub fn send(&mut self, v: Value) {
+        use std::io::Write;
+        let stdin = self.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{v}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Send a request; returns its ID.
+    pub fn request(&mut self, method: &str, params: Value) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        self.send(
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        );
+        id
+    }
+
+    /// Wait for a message matching `f`, keeping everything seen.
+    pub fn wait_for(&mut self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+        if let Some(v) = self.seen.iter().find(|v| f(v)) {
+            return v.clone();
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(v) => {
+                    self.seen.push(v.clone());
+                    if f(&v) {
+                        return v;
+                    }
+                }
+                Err(_) => panic!("timed out waiting for {what}; seen:\n{}", self.dump()),
+            }
+        }
+    }
+
+    pub fn response(&mut self, id: u64) -> Value {
+        self.wait_for(&format!("response {id}"), |v| {
+            v["id"] == id && v.get("method").is_none()
+        })
+    }
+
+    /// Call and wait for the result (panics on an error response).
+    pub fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.request(method, params);
+        let r = self.response(id);
+        assert!(r.get("error").is_none(), "{method} failed: {r}");
+        r["result"].clone()
+    }
+
+    pub fn init(&mut self, elicitation: bool) -> Value {
+        let mut caps = serde_json::json!({});
+        if elicitation {
+            caps["elicitation"] = serde_json::json!({"form": {}});
+        }
+        self.call(
+            "initialize",
+            serde_json::json!({"protocolVersion": 1, "clientCapabilities": caps}),
+        )
+    }
+
+    /// The text of every agent_message_chunk seen so far.
+    pub fn agent_text(&self) -> String {
+        self.updates("agent_message_chunk")
+    }
+
+    pub fn updates(&self, kind: &str) -> String {
+        self.seen
+            .iter()
+            .filter(|v| {
+                v["method"] == "session/update" && v["params"]["update"]["sessionUpdate"] == kind
+            })
+            .map(|v| {
+                v["params"]["update"]["content"]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// Drain what has arrived so far, without waiting long.
+    pub fn settle(&mut self) {
+        while let Ok(v) = self.rx.recv_timeout(Duration::from_millis(300)) {
+            self.seen.push(v);
+        }
+    }
+
+    pub fn dump(&self) -> String {
+        self.seen
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Whether `dk acp` exited within the time given.
+    pub fn exits_within(&mut self, secs: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Drop for AcpClient {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

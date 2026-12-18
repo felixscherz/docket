@@ -11,7 +11,7 @@
 //! - anything else: a tool call, then `echo: <text>`
 //!
 //! Switches: `DOCKET_FAKE_NO_FORK` stops advertising fork; `DOCKET_FAKE_NO_RESUME` rejects
-//! `session/resume` and `session/load`.
+//! `session/resume` and `session/load`; `DOCKET_FAKE_LOAD_ONLY` stops advertising resume, so sessions are loaded.
 
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -232,6 +232,7 @@ pub fn run() -> i32 {
     });
     let no_fork = std::env::var_os("DOCKET_FAKE_NO_FORK").is_some();
     let no_resume = std::env::var_os("DOCKET_FAKE_NO_RESUME").is_some();
+    let load_only = std::env::var_os("DOCKET_FAKE_LOAD_ONLY").is_some();
     let mut a = Agent {
         rx,
         backlog: VecDeque::new(),
@@ -243,7 +244,10 @@ pub fn run() -> i32 {
         let sid = m["params"]["sessionId"].as_str().unwrap_or("").to_string();
         match m["method"].as_str().unwrap_or("") {
             "initialize" => {
-                let mut sc = json!({"close": {}, "resume": {}});
+                let mut sc = json!({"close": {}});
+                if !load_only {
+                    sc["resume"] = json!({});
+                }
                 if !no_fork {
                     sc["fork"] = json!({});
                 }

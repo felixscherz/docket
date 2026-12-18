@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{broadcast, oneshot, watch, Mutex};
@@ -96,6 +96,22 @@ pub struct Sess {
     inner: Mutex<Inner>,
     status: watch::Sender<Status>,
     pub bcast: broadcast::Sender<Push>,
+    /// The process group of the launcher started last, so a start that times out can end it.
+    last_pgid: AtomicU32,
+    /// The last 20 lines of that launcher's stderr.
+    stderr_tail: Arc<StdMutex<VecDeque<String>>>,
+}
+
+impl Sess {
+    fn tail(&self) -> String {
+        self.stderr_tail
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 impl Sess {
@@ -307,6 +323,8 @@ impl Host {
             }),
             status,
             bcast,
+            last_pgid: AtomicU32::new(0),
+            stderr_tail: Arc::default(),
         });
         map.insert(id.to_string(), s.clone());
         Ok(s)
@@ -354,9 +372,11 @@ impl Host {
             .spawn()
             .with_context(|| format!("starting launcher {}", launcher.acp.join(" ")))?;
         let pgid = child.id().unwrap_or(0);
+        sess.last_pgid.store(pgid, Ordering::SeqCst);
         let conn = Arc::new(Conn::new(child.stdin.take().unwrap()));
         let loading = Arc::new(AtomicBool::new(false));
-        let stderr_tail = Arc::new(StdMutex::new(VecDeque::new()));
+        let stderr_tail = sess.stderr_tail.clone();
+        stderr_tail.lock().unwrap().clear();
         if tap {
             let path = sess.space.log_path(&sess.id);
             let loading = loading.clone();
@@ -449,6 +469,7 @@ impl Host {
             Ok(v) => v["agentCapabilities"].clone(),
             Err(e) => {
                 kill_group(pgid);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 let tail: Vec<String> = stderr_tail.lock().unwrap().iter().cloned().collect();
                 bail!("{e}\n{}", tail.join("\n"));
             }
@@ -581,6 +602,10 @@ impl Host {
     }
 
     async fn fail_start(&self, sess: &Arc<Sess>, why: String) -> anyhow::Error {
+        let pgid = sess.last_pgid.load(Ordering::SeqCst);
+        if pgid != 0 && sess.inner.lock().await.proc.as_ref().map(|p| p.pgid) != Some(pgid) {
+            kill_group(pgid);
+        }
         let mut i = sess.inner.lock().await;
         i.record.state = "error".into();
         i.record.ended = Some(paths::now_rfc3339());
@@ -645,7 +670,10 @@ impl Host {
                 return Err(self
                     .fail_start(
                         &sess,
-                        "the launcher did not create a session within 120 seconds".into(),
+                        format!(
+                            "the launcher did not create a session within 120 seconds\n{}",
+                            sess.tail()
+                        ),
                     )
                     .await)
             }
@@ -716,7 +744,13 @@ impl Host {
             }
             Ok(Err(e)) => Err(self.fail_start(sess, format!("cannot resume: {e:#}")).await),
             Err(_) => Err(self
-                .fail_start(sess, "cannot resume: no answer within 120 seconds".into())
+                .fail_start(
+                    sess,
+                    format!(
+                        "cannot resume: no answer within 120 seconds\n{}",
+                        sess.tail()
+                    ),
+                )
                 .await),
         }
     }
@@ -1138,6 +1172,8 @@ impl Host {
             }),
             status,
             bcast,
+            last_pgid: AtomicU32::new(0),
+            stderr_tail: Arc::default(),
         })
     }
 
