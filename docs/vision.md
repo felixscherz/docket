@@ -1,91 +1,88 @@
-# docket: vision
+# Vision
 
-Status: Confirmed
-Date: 2026-12-16
+Status: Confirmed, 2026-12-18.
+Sources in brackets are documents in the `what-are-ades` repository (`~/workspaces/personal/what-are-ades/docs/`):
+[D] `decisions.md`, [B] `bots.md`, [T] `days.md`, [P] `protocol-brief.md`, [L] `learnings.md`;
+[dk] is the earlier docket's `docs/vision.md` on `main`.
 
-Read this before designing a feature,
-and whenever a task raises a question of scope.
-The problem, the decisions, and what was checked are in [direction.md](direction.md);
-the design is in [specs/docket.md](specs/docket.md).
+Read this before designing a feature, and whenever a task raises a question of scope.
 
 ## Purpose
 
-docket organizes agent work around goals.
-What matters is telling an agent what I want and enabling it to do it.
-A goal says what I want: something I declare, usually a ticket, done when its PR merges.
-A workspace enables it: the goal's folder, a worktree per repository,
-and everything an agent needs to work there without me setting anything up.
-A project defines the world both come from:
-its repositories, its forge, and the agent context.
-docket shows me every goal with its sessions, PRs, and CI,
-so that I know what is in flight and what waits on me.
-It is for me first, a developer running a few goals in parallel, each with a few agents.
+The ADE is where I direct agent work through bots.
+I talk to bots; they create workspaces from my projects, start agents there, and follow the work,
+and they bring me only what needs me. [D, B]
+When I want to, I go into any workspace and work there myself. [D, T]
+It is for me first: a developer with several large projects and many streams of work,
+and bots for other parts of work and life too. Nothing in it may rule out a team later. [T, D]
 
 ## The bet
 
-The harness is becoming a detail.
-Today the harness's features matter: its TUI, file browsing, its own session view.
-Teams already run agents from Slack threads with none of that,
-and I expect that to spread:
-what remains is a conversation with an agent, working somewhere on some code, toward some outcome.
-So docket's lasting value is the organization (project, goal, workspace, outcome),
-not any harness's features,
-and docket treats the harness as an interchangeable part behind one interface.
-
-What follows from the bet:
-
-- The core, projects, goals, workspaces, and the forge, knows nothing of agents or harnesses.
-  The agent layer builds on the core; the CLI and the web UI build on both.
-  It is one product in one binary; the boundary is inside it.
-- A session belongs to a goal because it works in the goal's folder,
-  whoever or whatever started it, me included.
-- docket talks to agents as a conversation:
-  messages, questions, and permission requests.
-  It does not copy a harness's other features.
-- docket's web UI is the main place I work with agents.
-  A harness's own TUI is a fallback, and may be dropped entirely later.
-- A project commits to one harness, and switching harnesses must stay cheap:
-  one more implementation of the harness interface, not changes across docket.
+- **The harness is becoming a detail.** Agents are interchangeable behind ACP; what lasts is the organization
+  (projects, workspaces, bots) and the conversation. [dk, D]
+- **The protocol is not the product.** How clients and agents talk is solved by ACP and AHP (or something like AHP),
+  even if the ADE has to extend or implement them itself. The ADE's value is its organization and primitives. [P, D]
+- **Models get better at coordinating.** The ADE provides mechanisms (workspaces, sessions, messages, triggers,
+  notifications); how bots brief, summarize and orchestrate is left to the models and to skills. [D, B]
 
 ## Direction
 
-- **Now:** the experience where I define goals and start sessions in them:
-  creating and closing goals safely, starting, reading, and answering sessions in the web UI and the CLI,
-  and seeing PRs and CI per goal.
-  Getting the core and agent layers apart serves this.
-- **Later:** working in a team, from a project definition shared through git
-  to a shared server where everyone sees the same goals and answers the same agents.
-- **Later:** automation, such as a bot that watches CI and proposes fixes, and sessions that run unattended.
-  Nothing now may rule them out, but nothing is built for them yet.
+- **Now:** on one machine, a bot creates a workspace from a project, starts ACP agents that report back to it
+  through a CLI, and notifies me only when it needs me.
+- **Next:** several machines, so work survives my laptop closing, and talking to bots from my phone. [D, T]
+- **Later:** a team: colleagues on shared machines, seeing and talking to the same bots. [D]
 
 ## Goals
 
-- I see every goal of a project, with those needing me first, in one view.
-- An agent waiting on me is visible without my looking for it.
-- From a goal I reach its conversations, its checkouts, and its PRs.
-- An agent started in a goal's workspace finds the goal and the project's agent context there,
-  in whichever harness it runs.
-- Closing a goal never loses uncommitted or unpushed work unless I force it.
-- A session started by hand in a goal's folder shows up like one docket started.
-- Supporting another harness touches only the harness layer.
+- I spend most of my day talking to bots; I open a workspace only when I choose to go deep. [T]
+- I see all work in flight organized by project: each project lists its workspaces with their state
+  (sessions working or waiting, who is working there, PRs). [D]
+- A bot can take work from a request or a trigger to a PR without me: create the workspace, brief and start agents,
+  answer their questions or pass them to me. [B]
+- A bot wakes on its own: on a schedule, another bot's message, mine, or an outside event handed to the ADE
+  (a CLI call at first, a webhook later). [B, D]
+- What needs me arrives as a notification I work through as a stack; sessions a bot is the counterpart of never notify me. [D]
+- In any workspace I can open a terminal, my editor, and my own sessions next to a bot's. [D, T]
+- I see a workspace's PRs on its forge, created and merged, with links, through `gh` or `glab`,
+  with the forge and its host set per project (GitHub Enterprise hosts differ). [D]
+- Any ACP agent can run in the ADE; supporting another harness changes nothing in the ADE. [D]
+- How a project creates its workspaces decides how isolated they are: a workspace can be a sandbox, with the agent
+  launched inside it (opencode in a container that mounts the workspace, say). Needs design. [D]
+- Everything I configure is a file I can version, and everything the UI can do, the CLI can, and so bots can. [D]
+- A bot is fully described by files: role, MCP servers, environment, credentials, triggers.
+  Writing them is all it takes to set one up, so bots can set up other bots. [L, D]
+- Work keeps running when I close my laptop, and I can reach bots from my phone. [D] (Next, not now.)
 
 ## Non-goals
 
-- **Being a harness.** docket does not run models or tools itself; harnesses do,
-  and docket bets on them becoming interchangeable.
-- **Rebuilding harness features** such as file browsers, diff viewers, or editors.
-  My editor and the forge do those; docket links to them.
-- **Tracking every session.** Research and one-off sessions stay off the list; a goal is declared.
-- **Coordinating agents with each other** through shared memory or claims.
-  It did not help: my bottleneck is my view of the work, not theirs.
-- **Owning tickets.** Ticket systems vary and can feed goals in; git and the forge are the constant.
-- **Bots and unattended runs, for now.** Later, see Direction.
+- **Being a harness.** The ADE runs no models and no tools of its own; harnesses do. [dk]
+- **Configuring harnesses.** The ADE does not offer its own way to log in to providers or set up opencode, Claude Code
+  and others. It can copy configuration files into workspaces and launch agents the way a project says; the rest is the harness's. [D]
+- **Wrapping harness TUIs.** Agents are hosted over ACP only; per-harness adapters may only discover sessions I start by hand. [D]
+- **Built-in behaviour.** Catch-up summaries, briefing styles, stacked PRs and similar workflows are skills, not features. [D]
+- **Built-in integrations with outside services** other than the forge. Incoming events reach the ADE through its CLI
+  (later a webhook) and fire a configured trigger; outgoing calls (Jira, Teams) are the MCP servers and CLI tools a bot is given. [D]
+- **Tracking goals or owning tickets.** The bot that created a workspace, with the ticket, knows what it is for. [D]
+- **Structured coordination between agents** (task boards, claims). Agents and bots talk through messages. [D]
+- **Policing bots.** The ADE does not cut a bot's authority because of what woke it. Whoever creates a bot with an outside
+  trigger scopes its permissions and blast radius. [D]
+- **Guarding workspaces against deletion.** Tearing down deletes, even with unpushed work. [D]
+- **A card system.** Richer ways for agents to reach me are welcome; a card framework is not the goal. [D]
+- **Rebuilding an editor, diff viewer or file browser.** My editor and the forge do that; the ADE gets me there. [dk, D]
+
+## Scope
+
+- **In now:** projects, workspaces on one machine, ACP sessions with counterparts, bots with threads and triggers,
+  the messaging CLI, notifications, a terminal into any workspace, forge PR status.
+- **Later:** several machines, a phone client, a webhook for outside triggers, sandboxed workspaces, bots with their own credentials. [D]
+- **Out:** everything under non-goals.
 
 ## Trade-offs
 
-- Organization over harness depth:
-  when a feature would tie docket to one harness's specifics, prefer the neutral version or leave it out.
-- Not losing work over convenience: refuse and explain rather than guess. (direction.md)
-- Plain files in the project over a database or an account:
-  the files are the source of truth, and what `dk serve` keeps is derived. (direction.md, spec)
-- State that is current over state that is cheap: a record a killed session leaves behind must not mislead. (direction.md)
+- **Trust over micromanagement:** agents and bots get room to act; a bot filters what reaches me, even if I see less
+  of what its agents do. Micromanagement does not scale. [D]
+- **Mechanisms over behaviour:** when in doubt, build the mechanism and leave the behaviour to a skill. [D]
+- **Messages over structure:** prefer a message to a schema when agents coordinate. [D]
+- **Neutral over harness depth:** a feature that ties the ADE to one harness is left out or made neutral. [dk]
+- **Files over app settings:** configuration is never only in the app. [D]
+- **Existing protocols over our own:** build on ACP and AHP, extending them where needed, rather than inventing a protocol. [D]
