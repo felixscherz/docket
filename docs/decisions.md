@@ -93,3 +93,15 @@ A decision is revised by a later dated entry, not silently edited.
 
 - **A bot's threads are separate sessions**, one of them marked by the ADE as the main session. No multiple chats per session needed.
 - **A bot thread may start empty or as a fork of the main session** (ACP `session/fork`, works with opencode and Claude Code).
+
+## 2026-12-18, from the spaces design (docket branch `ade`, `docs/specs/spaces.md`)
+
+- **The ADE is docket's next version**, on the branch `ade`, taking over the repository; `dk` stays the command.
+- **Workspaces and bots share one mechanism** (a space: a folder with sessions and a launcher).
+- **Bots live anywhere and are found through an inventory** of paths and globs; projects too.
+- **A bot's role is its `AGENTS.md`**; memory is not guarded against concurrent edits.
+- **Harness per session**, with a project default; one harness per project is dropped.
+- **Launchers are commands run with `DOCKET_*` environment variables**, not placeholders.
+- **Deleting exports every session and runs `before_delete` hooks**; a failure stops the delete until `--force`.
+- **`dk bot rm` keeps the bot's folder** unless `--delete`.
+- **Clean break from docket's goals**; no migration.
