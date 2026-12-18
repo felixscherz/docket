@@ -1,0 +1,513 @@
+//! The `dk` command line.
+
+use crate::client::{request, request_exit};
+use anyhow::{bail, Result};
+use clap::{Parser, Subcommand};
+use serde_json::{json, Value};
+
+#[derive(Parser)]
+#[command(
+    name = "dk",
+    version,
+    about = "docket: direct agent work through bots, workspaces and sessions"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the host in the foreground; `stop` or `restart` it.
+    Serve {
+        #[arg(value_parser = ["stop", "restart"])]
+        action: Option<String>,
+    },
+    /// Make this folder a project and add it to the inventory.
+    Init,
+    /// Repositories of a project.
+    Repo {
+        #[command(subcommand)]
+        cmd: RepoCmd,
+    },
+    /// Workspaces.
+    Ws {
+        #[command(subcommand)]
+        cmd: WsCmd,
+    },
+    /// Bots.
+    Bot {
+        #[command(subcommand)]
+        cmd: BotCmd,
+    },
+    /// Sessions.
+    Session {
+        #[command(subcommand)]
+        cmd: SessionCmd,
+    },
+    /// Send a notification (a `notify` event) from the caller.
+    Notify { text: Vec<String> },
+    /// An ACP agent on stdio that attaches to sessions hosted by dk serve.
+    Acp {
+        /// A session ID or handle, bot:<name>, or a workspace slug.
+        target: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    #[command(name = "__fake-agent", hide = true)]
+    FakeAgent,
+    #[command(name = "__notify", hide = true)]
+    NotifyMac,
+}
+
+#[derive(Subcommand)]
+enum RepoCmd {
+    /// Add a bare clone of a repository to the project.
+    Add {
+        url: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum WsCmd {
+    /// Create a workspace with a worktree per repository.
+    New {
+        slug: String,
+        #[arg(long = "repo", required = true)]
+        repos: Vec<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long = "ref")]
+        ref_: Option<String>,
+    },
+    /// Add repositories to a workspace.
+    Add {
+        slug: String,
+        #[arg(required = true)]
+        repos: Vec<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// List workspaces.
+    Ls {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Delete a workspace, its sessions and its worktrees, even with unpushed work.
+    Rm {
+        slug: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum BotCmd {
+    /// Create a bot folder and add it to the inventory.
+    New {
+        path: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        harness: Option<String>,
+    },
+    /// Add an existing bot folder to the inventory.
+    Add { path: String },
+    /// List bots.
+    Ls,
+    /// Remove a bot from the inventory (and with --delete, its folder).
+    Rm {
+        name: String,
+        #[arg(long)]
+        delete: bool,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Resume or start the bot's main session.
+    Start {
+        name: String,
+        #[arg(long)]
+        prompt: Option<String>,
+    },
+    /// Stop the main session and start a new one.
+    Clear { name: String },
+}
+
+#[derive(Subcommand)]
+enum SessionCmd {
+    /// Start a session in a space (bot:<name> or a workspace slug).
+    New {
+        space: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        harness: Option<String>,
+        #[arg(long)]
+        fork: Option<String>,
+        #[arg(long)]
+        prompt: Option<String>,
+    },
+    /// List sessions.
+    Ls {
+        space: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// The agent's text from the last turn and any open request.
+    Read {
+        id: String,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Send a prompt; queued while a turn runs.
+    Send { id: String, text: Vec<String> },
+    /// Wait until the turn ends (0), the session waits on an answer (2), timeout (3), or it is not running (4).
+    Wait {
+        id: String,
+        #[arg(long)]
+        timeout: Option<f64>,
+    },
+    /// Answer the open permission request (option ID or number) or question (text or JSON).
+    Answer { id: String, answer: Vec<String> },
+    /// Stop a session.
+    Stop { id: String },
+    /// Hand the session to its harness's TUI for good, and open the TUI here.
+    Open { id: String },
+    /// Write the session export.
+    Export {
+        id: String,
+        #[arg(long)]
+        out: Option<String>,
+    },
+}
+
+pub fn main() -> i32 {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("dk: {e:#}");
+            1
+        }
+    }
+}
+
+fn print_data(v: &Value) {
+    match v {
+        Value::String(s) => println!("{s}"),
+        Value::Null => {}
+        other => println!(
+            "{}",
+            serde_json::to_string_pretty(other).unwrap_or_default()
+        ),
+    }
+}
+
+fn simple(req: Value) -> Result<i32> {
+    print_data(&request(req)?);
+    Ok(0)
+}
+
+fn run(cli: Cli) -> Result<i32> {
+    match cli.cmd {
+        Cmd::Serve { action } => serve(action),
+        Cmd::Init => simple(json!({"op": "init"})),
+        Cmd::Repo {
+            cmd: RepoCmd::Add { url, project },
+        } => simple(json!({"op": "repo_add", "url": url, "project": project})),
+        Cmd::Ws { cmd } => ws(cmd),
+        Cmd::Bot { cmd } => bot(cmd),
+        Cmd::Session { cmd } => session(cmd),
+        Cmd::Notify { text } => simple(json!({"op": "notify", "text": text.join(" ")})),
+        Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
+        Cmd::FakeAgent => Ok(crate::fake_agent::run()),
+        Cmd::NotifyMac => Ok(crate::events::notify_mac()),
+    }
+}
+
+fn serve(action: Option<String>) -> Result<i32> {
+    match action.as_deref() {
+        None => {
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(crate::server::serve())?;
+            Ok(0)
+        }
+        Some("stop") => {
+            request(json!({"op": "stop"}))?;
+            wait_gone();
+            println!("dk serve stopped");
+            Ok(0)
+        }
+        Some("restart") => {
+            if crate::client::connect().is_ok() {
+                request(json!({"op": "stop"}))?;
+                wait_gone();
+            }
+            spawn_detached()?;
+            println!(
+                "dk serve restarted; it logs to {}",
+                crate::paths::server_log().display()
+            );
+            Ok(0)
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn wait_gone() {
+    for _ in 0..200 {
+        if crate::client::connect().is_err() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn spawn_detached() -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    std::fs::create_dir_all(crate::paths::state_dir())?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(crate::paths::server_log())?;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.arg("serve")
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    for v in crate::names::IDENTITY_VARS {
+        cmd.env_remove(v);
+    }
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn()?;
+    for _ in 0..100 {
+        if crate::client::connect().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    bail!(
+        "dk serve did not start; see {}",
+        crate::paths::server_log().display()
+    )
+}
+
+fn ws(cmd: WsCmd) -> Result<i32> {
+    match cmd {
+        WsCmd::New {
+            slug,
+            repos,
+            project,
+            title,
+            ref_,
+        } => {
+            let v = request(
+                json!({"op": "ws_new", "slug": slug, "repos": repos, "project": project, "title": title, "ref": ref_}),
+            )?;
+            println!(
+                "created workspace {slug} in {}",
+                v["dir"].as_str().unwrap_or("")
+            );
+            Ok(0)
+        }
+        WsCmd::Add {
+            slug,
+            repos,
+            project,
+        } => {
+            request(json!({"op": "ws_add", "slug": slug, "repos": repos, "project": project}))?;
+            println!("added {} to {slug}", repos.join(", "));
+            Ok(0)
+        }
+        WsCmd::Ls { project } => {
+            let v = request(json!({"op": "ws_ls", "project": project}))?;
+            for p in v.as_array().cloned().unwrap_or_default() {
+                println!("{}", p["project"].as_str().unwrap_or(""));
+                for w in p["workspaces"].as_array().cloned().unwrap_or_default() {
+                    let state = match w["state"].as_str() {
+                        Some("creating") => "incomplete (creating)",
+                        Some(s) => s,
+                        None => "?",
+                    };
+                    let repos: Vec<String> = w["repos"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|r| r.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    println!(
+                        "  {:<24} {:<22} {:<10} sessions {:<3} {}",
+                        w["slug"].as_str().unwrap_or(""),
+                        state,
+                        w["created_by"].as_str().unwrap_or(""),
+                        w["sessions"].as_u64().unwrap_or(0),
+                        repos.join(",")
+                    );
+                }
+            }
+            Ok(0)
+        }
+        WsCmd::Rm {
+            slug,
+            project,
+            force,
+        } => simple(json!({"op": "ws_rm", "slug": slug, "project": project, "force": force})),
+    }
+}
+
+fn bot(cmd: BotCmd) -> Result<i32> {
+    match cmd {
+        BotCmd::New {
+            path,
+            name,
+            project,
+            harness,
+        } => simple(
+            json!({"op": "bot_new", "path": path, "name": name, "project": project, "harness": harness}),
+        ),
+        BotCmd::Add { path } => simple(json!({"op": "bot_add", "path": path})),
+        BotCmd::Ls => {
+            let v = request(json!({"op": "bot_ls"}))?;
+            for b in v.as_array().cloned().unwrap_or_default() {
+                match b["status"].as_str() {
+                    Some(st) => println!(
+                        "{:<16} {}  {st}: {}",
+                        b["name"].as_str().unwrap_or("?"),
+                        b["path"].as_str().unwrap_or(""),
+                        match &b["reason"] {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        }
+                    ),
+                    None => println!(
+                        "{:<16} {}  project {}  main {} {} {}",
+                        b["name"].as_str().unwrap_or(""),
+                        b["path"].as_str().unwrap_or(""),
+                        b["project"].as_str().unwrap_or("-"),
+                        b["main"].as_str().unwrap_or("-"),
+                        b["state"].as_str().unwrap_or(""),
+                        b["activity"].as_str().unwrap_or("")
+                    ),
+                }
+            }
+            Ok(0)
+        }
+        BotCmd::Rm {
+            name,
+            delete,
+            force,
+        } => simple(json!({"op": "bot_rm", "name": name, "delete": delete, "force": force})),
+        BotCmd::Start { name, prompt } => {
+            simple(json!({"op": "bot_start", "name": name, "prompt": prompt}))
+        }
+        BotCmd::Clear { name } => simple(json!({"op": "bot_clear", "name": name})),
+    }
+}
+
+fn session(cmd: SessionCmd) -> Result<i32> {
+    match cmd {
+        SessionCmd::New {
+            space,
+            project,
+            harness,
+            fork,
+            prompt,
+        } => simple(json!({
+            "op": "session_new", "space": space, "project": project, "harness": harness, "fork": fork, "prompt": prompt
+        })),
+        SessionCmd::Ls {
+            space,
+            project,
+            all,
+        } => {
+            let v = request(
+                json!({"op": "session_ls", "space": space, "project": project, "all": all}),
+            )?;
+            for g in v.as_array().cloned().unwrap_or_default() {
+                println!("{}", g["space"].as_str().unwrap_or(""));
+                for s in g["sessions"].as_array().cloned().unwrap_or_default() {
+                    println!(
+                        "  {:<8} {:<12} {:<8} {:<10} {}{}",
+                        s["handle"].as_str().unwrap_or(""),
+                        s["state"].as_str().unwrap_or(""),
+                        s["activity"].as_str().unwrap_or(""),
+                        s["harness"].as_str().unwrap_or(""),
+                        s["started_by"].as_str().unwrap_or(""),
+                        if s["main"].as_bool() == Some(true) {
+                            "  (main)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+            }
+            Ok(0)
+        }
+        SessionCmd::Read { id, all } => {
+            let v = request(json!({"op": "session_read", "id": id, "all": all}))?;
+            print!("{}", v.as_str().unwrap_or(""));
+            Ok(0)
+        }
+        SessionCmd::Send { id, text } => {
+            simple(json!({"op": "session_send", "id": id, "text": text.join(" ")}))
+        }
+        SessionCmd::Wait { id, timeout } => {
+            let (v, code) =
+                request_exit(json!({"op": "session_wait", "id": id, "timeout": timeout}))?;
+            print_data(&v);
+            Ok(code.unwrap_or(0))
+        }
+        SessionCmd::Answer { id, answer } => {
+            simple(json!({"op": "session_answer", "id": id, "answer": answer.join(" ")}))
+        }
+        SessionCmd::Stop { id } => simple(json!({"op": "session_stop", "id": id})),
+        SessionCmd::Open { id } => open(&id),
+        SessionCmd::Export { id, out } => {
+            let v = request(json!({"op": "session_export", "id": id}))?;
+            let text = serde_json::to_string_pretty(&v)?;
+            match out {
+                Some(f) => std::fs::write(f, text + "\n")?,
+                None => println!("{text}"),
+            }
+            Ok(0)
+        }
+    }
+}
+
+/// `dk session open`: hand over in dk serve, then run the TUI here in the foreground.
+fn open(id: &str) -> Result<i32> {
+    let v = request(json!({"op": "session_open", "id": id}))?;
+    let tui: Vec<String> = serde_json::from_value(v["tui"].clone())?;
+    let Some((prog, args)) = tui.split_first() else {
+        bail!("empty tui command")
+    };
+    let mut cmd = std::process::Command::new(prog);
+    cmd.args(args).current_dir(v["dir"].as_str().unwrap_or("."));
+    for var in crate::names::IDENTITY_VARS {
+        cmd.env_remove(var);
+    }
+    if let Some(env) = v["env"].as_object() {
+        for (k, val) in env {
+            cmd.env(k, val.as_str().unwrap_or(""));
+        }
+    }
+    let status = cmd.status()?;
+    Ok(status.code().unwrap_or(1))
+}

@@ -14,6 +14,18 @@ repos:
 
   - repo: local
     hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        language: system
+        types: [rust]
+        pass_filenames: false
+        entry: cargo fmt --check
+      - id: cargo-clippy
+        name: cargo clippy
+        language: system
+        types: [rust]
+        pass_filenames: false
+        entry: cargo clippy --all-targets -- -D warnings
       # git-cliff builds release notes from conventional commits, so
       # enforce the format on every commit message.
       - id: conventional-commit

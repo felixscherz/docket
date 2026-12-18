@@ -1,0 +1,17 @@
+//! docket: an agentic development environment. See `docs/specs/spaces.md`.
+
+pub mod acp;
+pub mod acp_agent;
+pub mod cli;
+pub mod client;
+pub mod config;
+pub mod events;
+pub mod fake_agent;
+pub mod git;
+pub mod host;
+pub mod inventory;
+pub mod names;
+pub mod paths;
+pub mod server;
+pub mod space;
+pub mod workspaces;
