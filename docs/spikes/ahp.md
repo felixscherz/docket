@@ -62,9 +62,26 @@ worth reading before designing triggers.
 permissions depend on the harness's own configuration (opencode asked only after a workspace `opencode.json` said so).
 That fits the non-goal on configuring harnesses: the project's workspace setup decides, through the harness's own files.
 
+## Fork, tested directly over ACP
+
+`session/fork` was tested without the gateway, with a raw ACP client ([`spikes/ahp/fork.mjs`](../spikes/ahp/fork.mjs)):
+tell the main session a codeword, fork it, ask the fork, change the codeword in the fork, ask both.
+
+| | opencode | Claude Code (adapter) |
+| --- | --- | --- |
+| Advertises `fork` | yes | yes |
+| Fork knows the main session's conversation | yes (PELICAN) | yes (PELICAN) |
+| Main and fork stay independent afterwards | yes (main PELICAN, fork ZEBRA) | yes |
+
+So a bot can open a thread either empty, relying on its memory files, or as a fork of its main session,
+starting with the main session's context. Both work with both harnesses today.
+
+Also seen in the capabilities: both advertise `list`, `resume`, `close`, `delete` and `additionalDirectories`
+(several working directories, which fits multi-repo workspaces). The Claude Code adapter also advertises a
+`systemPrompt` override, which could carry a bot's role; opencode does not.
+
 ## Open after the spike
 
 - Own AHP host, or fork the gateway and add queueing and release?
-- Whether ACP `session/fork` is useful to start a bot thread from the main session's context (not tested).
 - Read the AHP automation channel before designing triggers.
 - Retest Claude Code permissions with a workspace that sets its own permission mode.

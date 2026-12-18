@@ -92,3 +92,4 @@ A decision is revised by a later dated entry, not silently edited.
 ## 2026-12-18, from the AHP spike ([spike-ahp.md](spike-ahp.md))
 
 - **A bot's threads are separate sessions**, one of them marked by the ADE as the main session. No multiple chats per session needed.
+- **A bot thread may start empty or as a fork of the main session** (ACP `session/fork`, works with opencode and Claude Code).
