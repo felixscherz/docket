@@ -1,0 +1,64 @@
+{
+ "hooks": {
+  "SessionStart": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "python3 -c \"import sys,json,os;d=json.load(sys.stdin);d['_docket_session']=os.environ.get('DOCKET_SESSION');open('$SCRATCH/tui-logs/cl-hooks.jsonl','a').write(json.dumps(d)+'\\n')\""
+     }
+    ]
+   }
+  ],
+  "UserPromptSubmit": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "python3 -c \"import sys,json,os;d=json.load(sys.stdin);d['_docket_session']=os.environ.get('DOCKET_SESSION');open('$SCRATCH/tui-logs/cl-hooks.jsonl','a').write(json.dumps(d)+'\\n')\""
+     }
+    ]
+   }
+  ],
+  "Notification": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "python3 -c \"import sys,json,os;d=json.load(sys.stdin);d['_docket_session']=os.environ.get('DOCKET_SESSION');open('$SCRATCH/tui-logs/cl-hooks.jsonl','a').write(json.dumps(d)+'\\n')\""
+     }
+    ]
+   }
+  ],
+  "PermissionRequest": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "python3 -c \"import sys,json,os;d=json.load(sys.stdin);d['_docket_session']=os.environ.get('DOCKET_SESSION');open('$SCRATCH/tui-logs/cl-hooks.jsonl','a').write(json.dumps(d)+'\\n')\""
+     }
+    ]
+   }
+  ],
+  "Stop": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "python3 -c \"import sys,json,os;d=json.load(sys.stdin);d['_docket_session']=os.environ.get('DOCKET_SESSION');open('$SCRATCH/tui-logs/cl-hooks.jsonl','a').write(json.dumps(d)+'\\n')\""
+     }
+    ]
+   }
+  ],
+  "SessionEnd": [
+   {
+    "hooks": [
+     {
+      "type": "command",
+      "command": "python3 -c \"import sys,json,os;d=json.load(sys.stdin);d['_docket_session']=os.environ.get('DOCKET_SESSION');open('$SCRATCH/tui-logs/cl-hooks.jsonl','a').write(json.dumps(d)+'\\n')\""
+     }
+    ]
+   }
+  ]
+ }
+}

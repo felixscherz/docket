@@ -18,6 +18,8 @@ Start with [docs/vision.md](docs/vision.md): what the ADE is for, its goals and 
 6. [docs/bots.md](docs/bots.md) and [docs/days.md](docs/days.md): concrete bots and a typical day, used to test the ideas.
 7. [docs/protocol-brief.md](docs/protocol-brief.md): AHP and ACP for several clients and machines.
 8. [docs/spike-ahp.md](docs/spike-ahp.md): what happened when two clients shared Claude Code and opencode sessions over AHP.
+9. [docs/spike-acp-proxy.md](docs/spike-acp-proxy.md): docket sessions exposed over ACP, used from Toad alongside another client.
+10. [docs/spike-tui-handover.md](docs/spike-tui-handover.md): handing a hosted session to the harness's own TUI and back, with hooks and plugins for notifications.
 
 ## Working definition
 

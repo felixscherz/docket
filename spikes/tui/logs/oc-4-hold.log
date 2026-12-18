@@ -1,0 +1,18 @@
+replay: 14 updates
+  user_message_chunk: Remember the codeword PELICAN. Reply only: ok
+  agent_thought_chunk
+  tool_call: skill
+  tool_call_update
+  agent_thought_chunk
+  agent_message_chunk: ok
+  user_message_chunk: What codeword did I give you? Reply with the word only.
+  agent_message_chunk: PELICAN
+  user_message_chunk: The codeword is now ZEBRA. Also create a file named zebra.tx
+  tool_call: patch
+  tool_call_update
+  agent_message_chunk: Created `zebra.txt` containing `ZEBRA`.
+  user_message_chunk: What codeword did I give you? Reply with the word only.
+  agent_message_chunk: ZEBRA
+before: ZEBRA
+holding 60s
+after: OTTER
