@@ -124,3 +124,11 @@ A decision is revised by a later dated entry, not silently edited.
 - **docket adds nothing to a session's context**: no system prompt, instructions or MCP servers; skills come later.
 - **Configuration is re-read on every use**, so edits (later from a GUI) apply at once; a setting that needs a restart
   says so.
+
+## 2026-12-18, from the chat and TUI spikes
+
+- **No built-in chat.** `dk acp` lets ACP clients (Toad, CodeCompanion, Zed) attach to hosted sessions; it passes
+  nothing from the client through, and does not support mode, model or config changes on shared sessions.
+- **Handing a session to its harness's TUI is a one-way escape hatch.** docket releases the session for good and
+  never takes it back; work taken into a TUI is finished there. Notification hooks for TUIs live in launcher scripts,
+  not in docket.
