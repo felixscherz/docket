@@ -88,6 +88,18 @@ pub fn run(target: Option<String>, project: Option<String>) -> Result<i32> {
             shown: HashSet::new(),
             next_out: 1,
         }));
+        // When dk serve stops or cannot be reached, exit, so the client sees its agent end.
+        tokio::spawn(async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if UnixStream::connect(crate::paths::socket_path())
+                    .await
+                    .is_err()
+                {
+                    std::process::exit(0);
+                }
+            }
+        });
         let mut lines = BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
