@@ -358,6 +358,23 @@ function loadGhostty() {
   return ghostty;
 }
 
+// ghostty-web draws each row's background at whole CSS pixels, scaled by the device pixel ratio it reads when the
+// terminal opens. At a fractional ratio (browser zoom, scaled displays) row edges fall between device pixels and
+// leave faint lines between rows. So the terminal opens at the next whole ratio, and the browser scales the
+// finished canvas down evenly.
+function openAtWholePixelRatio(t, el) {
+  const real = window.devicePixelRatio || 1;
+  if (Number.isInteger(real)) return t.open(el);
+  const own = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => Math.ceil(real) });
+  try {
+    return t.open(el);
+  } finally {
+    if (own) Object.defineProperty(window, 'devicePixelRatio', own);
+    else delete window.devicePixelRatio;
+  }
+}
+
 function bytesOf(b64) {
   const s = atob(b64);
   const out = new Uint8Array(s.length);
@@ -392,7 +409,7 @@ function TerminalView({ id, visible, up, close }) {
       });
       const f = new g.FitAddon();
       t.loadAddon(f);
-      t.open(box.current);
+      openAtWholePixelRatio(t, box.current);
       term.current = t; fit.current = f;
       try { f.fit(); } catch {}
       f.observeResize();
