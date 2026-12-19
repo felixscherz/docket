@@ -26,6 +26,7 @@ fn env_with_fakes() -> Env {
         &root.join("bin/gh"),
         &format!(
             "#!/bin/sh\necho \"$@\" > '{r}/gh-args'\npwd > '{r}/gh-cwd'\n\
+             if [ -f '{r}/gh-slow' ]; then sleep 2; fi\n\
              if [ -f '{r}/gh-fail' ]; then echo 'gh: not logged in' >&2; exit 4; fi\ncat '{r}/gh-out.json'\n",
             r = root.display()
         ),
@@ -287,4 +288,61 @@ fn deleting_a_workspace_ends_its_terminals() {
     e.dk_in(&e.root().join("proj"), &["ws", "rm", "feat"]).ok();
     a.wait("exit", None);
     assert!(!e.dk(&["term", "ls"]).stdout.contains(&id));
+}
+
+#[test]
+fn a_poll_that_ends_after_its_workspace_is_deleted_writes_nothing() {
+    let e = env_with_fakes();
+    let ws = workspace(&e, "gh");
+    std::fs::write(e.root().join("gh-out.json"), gh_pr("OPEN").to_string()).unwrap();
+    std::fs::write(e.root().join("gh-slow"), "").unwrap();
+    let poll = e.spawn_dk(&ws, &["pr", "ls", "feat", "--refresh"]);
+    e.until("gh to be asked", || e.root().join("gh-args").exists());
+    e.dk_in(&e.root().join("proj"), &["ws", "rm", "feat"]).ok();
+    let out = poll.wait_with_output().unwrap();
+    assert!(out.status.success());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !ws.exists(),
+        "the poll made the deleted workspace's folder again"
+    );
+}
+
+#[test]
+fn a_client_that_falls_behind_gets_a_reset_and_the_recent_output() {
+    let e = env_with_fakes();
+    let ws = workspace(&e, "none");
+    let out = e.dk_in(&ws, &["term", "new", "feat"]).ok().stdout.clone();
+    let id = out.split_whitespace().nth(2).unwrap().to_string();
+    // Attach, ask for a flood of output, and read nothing for a while.
+    let mut s = UnixStream::connect(e.root().join("state/dk.sock")).unwrap();
+    let req = json!({"op": "term_attach", "id": id,
+        "ctx": {"cwd": e.root(), "caller": "me", "session": null, "dir": null}});
+    writeln!(s, "{req}").unwrap();
+    let input = json!({"type": "input", "data": "head -c 40000000 /dev/zero | tr '\\0' x; echo; echo FLOOD-DONE\n"});
+    writeln!(s, "{input}").unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut reset = false;
+    let mut tail = String::new();
+    for l in BufReader::new(s).lines() {
+        let Ok(l) = l else { break };
+        let m: Value = serde_json::from_str(&l).unwrap();
+        if m["type"] == "reset" {
+            reset = true;
+        }
+        if m["type"] == "output" {
+            let b = base64::engine::general_purpose::STANDARD
+                .decode(m["data"].as_str().unwrap())
+                .unwrap();
+            tail.push_str(&String::from_utf8_lossy(&b));
+            if tail.len() > 4096 {
+                tail = tail[tail.len() - 4096..].to_string();
+            }
+            if reset && tail.contains("FLOOD-DONE\r\n") {
+                return;
+            }
+        }
+    }
+    panic!("no reset, or the output did not finish (reset: {reset})");
 }

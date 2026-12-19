@@ -790,7 +790,7 @@ fn terminals_of(sp: &Space) -> Vec<Value> {
 }
 
 /// Spike (docs/spikes/terminal.md): a client attached to a terminal. It gets `attached`, the recent output and
-/// live output as `output` (base64), and `exit`; it sends `input` (text) and `resize`.
+/// live output as `output` (base64), `reset` when it fell behind (the recent output follows), and `exit`; it sends `input` (text) and `resize`.
 async fn term_attach(
     req: Value,
     mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
@@ -824,7 +824,16 @@ async fn term_attach(
                     let _ = write_line(&mut w, &json!({"type": "exit", "code": code})).await;
                     break;
                 }
-                Err(RecvError::Lagged(_)) => {}
+                // The client fell behind and missed output: start its screen again from the recent output.
+                Err(RecvError::Lagged(_)) => {
+                    let (backlog, again, _) = t.subscribe();
+                    rx = again;
+                    if write_line(&mut w, &json!({"type": "reset"})).await.is_err()
+                        || write_line(&mut w, &json!({"type": "output", "data": b64(&backlog)})).await.is_err()
+                    {
+                        break;
+                    }
+                }
                 Err(RecvError::Closed) => break,
             },
             l = lines.next_line() => match l {

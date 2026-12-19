@@ -387,6 +387,7 @@ function TerminalView({ id, visible, up, close }) {
           (m) => {
             if (m.type === 'attached') { t.reset(); setStatus('up'); setMsg(''); sendSize(); }
             else if (m.type === 'output') t.write(bytesOf(m.data));
+            else if (m.type === 'reset') t.reset();
             else if (m.type === 'exit') { done = true; setStatus('exited'); setMsg(`The shell exited${m.code != null ? ` with ${m.code}` : ''}.`); }
             else if (m.type === 'fatal' && m.message !== NOT_RUNNING) { done = true; setStatus('gone'); setMsg(m.message); }
           },
