@@ -177,3 +177,12 @@ From [research/orca-features.md](research/orca-features.md).
   integrations with outside services, account management, harness-specific modes, plugins and artifact publishing
   stay out**, as the vision's non-goals say. The embedded browser and diff tabs stay out while the GUI is a page,
   and may be revisited once docket is a GUI app.
+
+## 2026-12-19, the core's requests
+
+- **Requests to `dk serve` are typed, and a request with a field its operation does not have is refused.** Each
+  operation's fields are defined once, in `src/protocol.rs`, and `dk`, `dk acp`, `dk serve` and `dk-web` build and
+  read requests through it. Before, each wrote the JSON out by hand, and a misspelled or missing field was read as
+  `""`, `false` or a default, so the mistake surfaced far from its cause or not at all. The page cannot share the
+  types; a test checks that it sends only operations the core defines, and its Playwright tests catch a wrong field,
+  since `dk serve` now refuses it. Replies stay untyped for now.
