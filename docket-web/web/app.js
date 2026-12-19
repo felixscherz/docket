@@ -122,7 +122,7 @@ function App() {
   const [snap, setSnap] = useState(null);
   const [conn, setConn] = useState('connecting'); // connecting | up | down | login
   const [notices, setNotices] = useState([]);
-  const [done, setDone] = useState({}); // session ID -> number of session.done events seen
+  const [done, setDone] = useState({}); // session ID -> {n: session.done events seen, data: the last one's data}
   const initial = useMemo(loadTabs, []);
   const [tabs, setTabs] = useState(initial.tabs);
   const [active, setActive] = useState(initial.active);
@@ -146,7 +146,7 @@ function App() {
               setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, time: ev.time, text: ev.data?.text, from: ev.data?.from, space: ev.space }, ...n]);
             }
             if (ev.event === 'session.done' && ev.session) {
-              setDone((d) => ({ ...d, [ev.session.id]: (d[ev.session.id] || 0) + 1 }));
+              setDone((d) => ({ ...d, [ev.session.id]: { n: (d[ev.session.id]?.n || 0) + 1, data: ev.data || {} } }));
             }
           }
         },
@@ -208,7 +208,7 @@ function App() {
                 ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
                 : isProject(k)
                 ? html`<${ProjectView} path=${k.slice(8)} up=${up} visible=${k === active} />`
-                : html`<${Chat} id=${k} info=${sessions[k]} up=${up} doneTick=${done[k] || 0} />`}
+                : html`<${Chat} id=${k} info=${sessions[k]} up=${up} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
             </div>`)}
         </div>
       </div>
@@ -630,6 +630,102 @@ function Needs({ needs, notices, open, dismiss }) {
 
 let nextPid = 1;
 
+// A tool call's fields from a tool_call or tool_call_update: a field that is present replaces the old one.
+function toolFields(it, u) {
+  const out = { ...it };
+  for (const k of ['title', 'status', 'kind', 'content', 'locations', 'rawInput', 'rawOutput']) {
+    if (u[k] !== undefined && u[k] !== null) out[k] = u[k];
+  }
+  return out;
+}
+
+// What a turn's stop reason says, or nothing for an ordinary end.
+const STOP_REASONS = {
+  cancelled: 'Turn cancelled.',
+  max_tokens: 'Turn stopped: the agent reached its token limit.',
+  max_turn_requests: 'Turn stopped: the agent reached its limit of requests in one turn.',
+  refusal: 'The agent refused to continue.',
+};
+const stopNote = (reason) => (!reason || reason === 'end_turn' ? '' : STOP_REASONS[reason] || `Turn stopped: ${reason}.`);
+
+// A line diff of two texts, as [kind, line] with kind ' ', '-' or '+'.
+function diffLines(oldText, newText) {
+  const a = oldText ? oldText.replace(/\n$/, '').split('\n') : [];
+  const b = newText ? newText.replace(/\n$/, '').split('\n') : [];
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  const x = a.slice(pre, a.length - suf);
+  const y = b.slice(pre, b.length - suf);
+  let mid;
+  if (x.length * y.length > 4_000_000) {
+    mid = [...x.map((l) => ['-', l]), ...y.map((l) => ['+', l])];
+  } else {
+    // The longest common subsequence, then a walk along it.
+    const n = x.length, m = y.length;
+    const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+      L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    }
+    mid = [];
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && x[i] === y[j]) { mid.push([' ', x[i]]); i++; j++; }
+      else if (i < n && (j === m || L[i + 1][j] >= L[i][j + 1])) { mid.push(['-', x[i]]); i++; }
+      else { mid.push(['+', y[j]]); j++; }
+    }
+  }
+  return [...a.slice(0, pre).map((l) => [' ', l]), ...mid, ...a.slice(a.length - suf).map((l) => [' ', l])];
+}
+
+// A run of unchanged lines longer than CONTEXT on each side of a change is folded to one line.
+const CONTEXT = 3;
+function foldContext(lines) {
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i][0] !== ' ') { out.push(lines[i++]); continue; }
+    let j = i;
+    while (j < lines.length && lines[j][0] === ' ') j++;
+    const head = i === 0 ? 0 : CONTEXT;
+    const tail = j === lines.length ? 0 : CONTEXT;
+    if (j - i > head + tail + 1) {
+      out.push(...lines.slice(i, i + head), ['…', `${j - i - head - tail} unchanged lines`], ...lines.slice(j - tail, j));
+    } else out.push(...lines.slice(i, j));
+    i = j;
+  }
+  return out;
+}
+
+function Diff({ d }) {
+  const lines = foldContext(diffLines(d.oldText, d.newText));
+  return html`<div class="diff" data-testid="diff">
+    <div class="path">${d.oldText == null ? 'new file ' : ''}${d.path}</div>
+    <pre>${lines.map(([k, l]) => html`<div class=${k === '+' ? 'add' : k === '-' ? 'del' : k === '…' ? 'fold' : ''}>${k === '…' ? `⋯ ${l}` : `${k} ${l}`}</div>`)}</pre>
+  </div>`;
+}
+
+const hasDetails = (t) => (t.content && t.content.length) || (t.locations && t.locations.length) || t.rawInput !== undefined;
+
+// A tool call's locations, its content and, when it has no content, its raw input.
+function ToolDetails({ t }) {
+  return html`<div class="tool-details" data-testid="tool-details">
+    ${(t.locations || []).length > 0 && html`<div class="locs">${t.locations.map((l) => html`<code>${l.path}${l.line ? `:${l.line}` : ''}</code> `)}</div>`}
+    ${(t.content || []).map((c) => (c.type === 'diff'
+    ? html`<${Diff} d=${c} />`
+    : c.type === 'terminal'
+      ? html`<div class="note">Terminal ${c.terminalId} (not shown)</div>`
+      : html`<pre class="out">${c.content?.type === 'text' ? c.content.text : `[${c.content?.type || c.type}]`}</pre>`))}
+    ${!(t.content || []).length && t.rawInput !== undefined && html`<pre class="out">${JSON.stringify(t.rawInput, null, 2)}</pre>`}
+  </div>`;
+}
+
+function changes(t) {
+  const n = (t.content || []).filter((c) => c.type === 'diff').length;
+  return n ? `${n} ${n === 1 ? 'file' : 'files'}` : '';
+}
+
 // Fold one ACP session/update into the chat's items.
 function applyUpdate(items, u) {
   const last = items[items.length - 1];
@@ -645,10 +741,9 @@ function applyUpdate(items, u) {
       return [...items, { kind, text }];
     }
     case 'tool_call':
-      return [...items, { kind: 'tool', id: u.toolCallId, title: u.title || 'tool call', status: u.status || 'pending' }];
+      return [...items, { ...toolFields({}, u), kind: 'tool', id: u.toolCallId, title: u.title || 'tool call', status: u.status || 'pending' }];
     case 'tool_call_update':
-      return items.map((it) => (it.kind === 'tool' && it.id === u.toolCallId
-        ? { ...it, title: u.title || it.title, status: u.status || it.status } : it));
+      return items.map((it) => (it.kind === 'tool' && it.id === u.toolCallId ? toolFields(it, u) : it));
     case 'plan':
       if (last?.kind === 'plan') return [...items.slice(0, -1), { kind: 'plan', entries: u.entries || [] }];
       return [...items, { kind: 'plan', entries: u.entries || [] }];
@@ -662,8 +757,11 @@ function Markdown({ text }) {
   return html`<div class="msg agent" dangerouslySetInnerHTML=${{ __html: h }}></div>`;
 }
 
-function Chat({ id, info, up, doneTick }) {
+function Chat({ id, info, up, doneTick, doneData }) {
   const [items, setItems] = useState([]);
+  const [commands, setCommands] = useState([]);
+  const [pick, setPick] = useState(0);
+  const [menuOff, setMenuOff] = useState(false);
   const [state, setState] = useState(null);
   const [conn, setConn] = useState('connecting');
   const [text, setText] = useState('');
@@ -684,12 +782,16 @@ function Chat({ id, info, up, doneTick }) {
     const connect = () => {
       setConn('connecting');
       setItems([]);
+      setCommands([]);
       pending.current = [];
       ws.current = stream(
         { op: 'attach', id },
         (m) => {
           switch (m.type) {
-            case 'update': setItems((its) => applyUpdate(its, m.update)); break;
+            case 'update':
+              if (m.update.sessionUpdate === 'available_commands_update') setCommands(m.update.availableCommands || []);
+              else setItems((its) => applyUpdate(its, m.update));
+              break;
             case 'user': setItems((its) => [...its, { kind: 'user', text: blocksText(m.blocks), other: true }]); break;
             case 'attached': setState(m.state); setConn('up'); break;
             case 'state': setState(m.state); break;
@@ -724,8 +826,17 @@ function Chat({ id, info, up, doneTick }) {
     return () => { alive = false; clearTimeout(timer); ws.current && ws.current.close(); };
   }, [id]);
 
-  // A turn ended somewhere (another client's, or ours before its end arrives): the next of ours runs.
-  useEffect(() => { if (doneTick) unqueueFirst(); }, [doneTick]);
+  // A turn ended somewhere (another client's, or ours before its end arrives): the next of ours runs,
+  // and a turn that did not end normally says why. Turns that ended before the tab opened are not shown.
+  const seenTick = useRef(doneTick);
+  useEffect(() => {
+    if (!doneTick) return;
+    unqueueFirst();
+    if (doneTick === seenTick.current) return;
+    seenTick.current = doneTick;
+    const note = stopNote(doneData?.stopReason);
+    if (note) setItems((its) => [...its, { kind: 'stop', text: note }]);
+  }, [doneTick]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -736,6 +847,22 @@ function Chat({ id, info, up, doneTick }) {
   const readOnly = READ_ONLY[st] || '';
   const canSend = up && conn === 'up' && !READ_ONLY[st];
   const working = info?.activity === 'working';
+
+  // The slash command menu: while the text is `/` and the start of a name.
+  const slash = /^\/(\S*)$/.exec(text);
+  const matches = slash && !menuOff ? commands.filter((c) => c.name.startsWith(slash[1])) : [];
+  const sel = Math.min(pick, matches.length - 1);
+  const complete = (c) => { setText(`/${c.name} `); setPick(0); };
+  const onKey = (e) => {
+    if (matches.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setPick((sel + 1) % matches.length); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setPick((sel + matches.length - 1) % matches.length); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setMenuOff(true); return; }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); complete(matches[sel]); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  };
+  const chosen = commands.find((c) => text.startsWith(`/${c.name} `));
 
   const send = () => {
     if (!text.trim() || !canSend) return;
@@ -751,16 +878,22 @@ function Chat({ id, info, up, doneTick }) {
   return html`
     <div class="chat" ref=${scroller} data-testid="chat">
       ${items.length === 0 && conn === 'up' && html`<div class="msg note">No messages yet.</div>`}
-      ${items.map((it, n) => html`<${Item} it=${it} key=${n} sessionId=${id} up=${up}
+      ${items.map((it, n) => html`<${Item} it=${it} key=${n} sessionId=${id} up=${up} tools=${items}
           patch=${(f) => patch((x) => x === it || (x.kind === 'req' && x.rid === it.rid), f)} />`)}
     </div>
     <div class="compose">
       ${readOnly && html`<div class="info" data-testid="read-only">${readOnly}</div>`}
+      ${matches.length > 0 && html`<div class="commands" data-testid="commands">${matches.map((c, n) => html`
+        <div class=${`cmd${n === sel ? ' on' : ''}`} key=${c.name} data-testid="command"
+          onMouseDown=${(e) => { e.preventDefault(); complete(c); }}>
+          <b>/${c.name}</b> <span>${c.description || ''}</span>
+        </div>`)}</div>`}
+      ${chosen?.input?.hint && html`<div class="info" data-testid="command-hint">/${chosen.name} takes: ${chosen.input.hint}</div>`}
       <div class="box">
-        <textarea data-testid="prompt" placeholder=${canSend ? 'Message' : READ_ONLY[st] ? '' : 'Not connected'}
+        <textarea data-testid="prompt" placeholder=${canSend ? (commands.length ? 'Message, or / for commands' : 'Message') : READ_ONLY[st] ? '' : 'Not connected'}
           value=${text} disabled=${!!READ_ONLY[st]}
-          onInput=${(e) => setText(e.target.value)}
-          onKeyDown=${(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}></textarea>
+          onInput=${(e) => { setText(e.target.value); setMenuOff(false); setPick(0); }}
+          onKeyDown=${onKey}></textarea>
         ${working
           ? html`<button disabled=${!canSend} onClick=${() => ws.current.send(JSON.stringify({ op: 'cancel' }))} data-testid="stop">Stop</button>`
           : null}
@@ -772,22 +905,33 @@ function Chat({ id, info, up, doneTick }) {
     </div>`;
 }
 
-function Item({ it, sessionId, up, patch }) {
+function Item({ it, sessionId, up, patch, tools }) {
   switch (it.kind) {
     case 'user':
       return html`<div class="msg user" data-testid="user-msg">${it.text}${it.queued && html`<span class="tag" data-testid="queued">queued</span>`}${it.other && html`<span class="tag">another client</span>`}</div>`;
     case 'agent': return html`<${Markdown} text=${it.text} />`;
     case 'thought': return html`<details class="msg thought"><summary>Thinking</summary>${it.text}</details>`;
-    case 'tool': return html`<div class="msg tool">⚙ ${it.title} <span class=${`st ${it.status}`}>${it.status}</span></div>`;
+    case 'tool': {
+      const line = html`⚙ ${it.title} <span class=${`st ${it.status}`}>${it.status}</span>${changes(it) && html` <span class="chg">${changes(it)}</span>`}`;
+      if (!hasDetails(it)) return html`<div class="msg tool" data-testid="tool">${line}</div>`;
+      return html`<details class="msg tool" data-testid="tool"><summary>${line}</summary><${ToolDetails} t=${it} /></details>`;
+    }
+    case 'stop': return html`<div class="msg note stop" data-testid="stop-reason">${it.text}</div>`;
     case 'plan':
       return html`<div class="msg plan">${it.entries.map((e) => html`<div class=${e.status}>• ${e.content}</div>`)}</div>`;
     case 'error': return html`<div class="msg error">${it.text}</div>`;
-    case 'req': return html`<${RequestCard} it=${it} sessionId=${sessionId} up=${up} patch=${patch} />`;
+    case 'req': {
+      // A permission request's tool call: the one already in the chat, with what the request says over it.
+      const call = it.params?.toolCall;
+      const known = call && tools.find((t) => t.kind === 'tool' && t.id === call.toolCallId);
+      const tool = call ? toolFields(known || {}, call) : null;
+      return html`<${RequestCard} it=${it} tool=${tool} sessionId=${sessionId} up=${up} patch=${patch} />`;
+    }
     default: return null;
   }
 }
 
-function RequestCard({ it, sessionId, up, patch }) {
+function RequestCard({ it, tool, sessionId, up, patch }) {
   const [fields, setFields] = useState({});
   const isPermission = it.method === 'session/request_permission';
   const answer = async (text) => {
@@ -804,9 +948,11 @@ function RequestCard({ it, sessionId, up, patch }) {
   const disabled = !up || it.sending;
   if (isPermission) {
     return html`<div class="card" data-testid="request">
-      <div class="title">Permission: ${it.params?.toolCall?.title || 'a tool call'}</div>
+      <div class="title">Permission: ${tool?.title || 'a tool call'}</div>
+      ${tool && hasDetails(tool) && html`<${ToolDetails} t=${tool} />`}
       <div class="opts">${(it.params?.options || []).map((o) => html`
-        <button disabled=${disabled} onClick=${() => answer(o.optionId)} data-testid="option">${o.name}</button>`)}</div>
+        <button class=${(o.kind || '').startsWith('allow') ? 'allow' : (o.kind || '').startsWith('reject') ? 'reject' : ''}
+          disabled=${disabled} onClick=${() => answer(o.optionId)} data-testid="option">${o.name}</button>`)}</div>
       ${it.err && html`<div class="err" data-testid="request-error">${it.err}</div>`}
     </div>`;
   }

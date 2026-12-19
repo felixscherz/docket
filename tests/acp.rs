@@ -158,11 +158,27 @@ fn list_and_load_with_replay() {
         "session/load",
         json!({"sessionId": a, "cwd": "/", "mcpServers": []}),
     );
-    // Each prompt as user_message_chunk, then the agent's updates, in order.
-    let order: Vec<String> = c
+    // Each prompt as user_message_chunk, then the agent's updates, in order; the commands the agent reports on
+    // starting the session are replayed too, but may land on either side of the first prompt.
+    let updates: Vec<&serde_json::Value> = c
         .seen
         .iter()
         .filter(|v| v["method"] == "session/update")
+        .collect();
+    assert_eq!(
+        updates
+            .iter()
+            .filter(|v| v["params"]["update"]["sessionUpdate"] == "available_commands_update")
+            .count(),
+        1
+    );
+    let order: Vec<String> = c
+        .seen
+        .iter()
+        .filter(|v| {
+            v["method"] == "session/update"
+                && v["params"]["update"]["sessionUpdate"] != "available_commands_update"
+        })
         .map(|v| {
             format!(
                 "{}:{}",

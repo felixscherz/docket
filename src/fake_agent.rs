@@ -3,12 +3,17 @@
 //!
 //! What a prompt says decides what it does:
 //! - `sleep N`: work for N seconds, or until cancelled
-//! - `permission`: ask for permission, then report the chosen option
+//! - `permission`: ask for permission, then report the chosen option; `permission edit`: the same for an edit,
+//!   with its diff
+//! - `edit`: a tool call with a diff, a location and text output
+//! - `stop <reason>`: end the turn with that stop reason
 //! - `question`: ask a one-field question; `question2`: a two-field question; then report the answer
 //! - `crash`: exit at once; `fail`: answer the prompt with an error
 //! - `env`: report the `DOCKET_*` variables it sees
 //! - `recall`: report every earlier prompt of the session
 //! - anything else: a tool call, then `echo: <text>`
+//!
+//! A new session reports two slash commands, `/review` and `/test` (which takes input).
 //!
 //! Switches: `DOCKET_FAKE_NO_FORK` stops advertising fork; `DOCKET_FAKE_NO_RESUME` rejects
 //! `session/resume` and `session/load`; `DOCKET_FAKE_LOAD_ONLY` stops advertising resume, so sessions are loaded.
@@ -52,6 +57,13 @@ fn model_options(current: &str) -> Value {
     json!([{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": current,
         "options": [{"value": "fake/small", "name": "Fake Small"},
                     {"group": "large", "name": "Large", "options": [{"value": "fake/large", "name": "Fake Large"}]}]}])
+}
+
+/// The diff of the fake's edit: one line changed in `src/lib.rs`.
+fn edit_diff() -> Value {
+    json!({"type": "diff", "path": "/repo/src/lib.rs",
+        "oldText": "fn a() {}\nfn b() {\n    old();\n}\n",
+        "newText": "fn a() {}\nfn b() {\n    new();\n}\n"})
 }
 
 fn store() -> PathBuf {
@@ -157,13 +169,44 @@ impl Agent {
             respond(id, json!({"stopReason": "end_turn"}));
             return;
         }
-        if text == "permission" {
+        if let Some(reason) = text.strip_prefix("stop ") {
+            self.say(session, "stopping");
+            respond(id, json!({"stopReason": reason.trim()}));
+            return;
+        }
+        if text == "edit" {
+            update(
+                session,
+                json!({"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "Edit src/lib.rs", "kind": "edit",
+                    "status": "in_progress", "locations": [{"path": "/repo/src/lib.rs", "line": 3}],
+                    "content": [edit_diff()]}),
+            );
+            update(
+                session,
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed",
+                    "content": [edit_diff(), {"type": "content", "content": {"type": "text", "text": "1 line changed"}}]}),
+            );
+            self.say(session, "edited");
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
+        if text == "permission" || text == "permission edit" {
             self.next_id += 1;
             let rid = self.next_id;
+            let tool = if text == "permission" {
+                json!({"toolCallId": "t1", "title": "Run rm -rf build"})
+            } else {
+                update(
+                    session,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "p1", "title": "Edit src/lib.rs",
+                        "kind": "edit", "status": "pending", "content": [edit_diff()]}),
+                );
+                json!({"toolCallId": "p1"})
+            };
             send(
                 &json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
                     "sessionId": session,
-                    "toolCall": {"toolCallId": "t1", "title": "Run rm -rf build"},
+                    "toolCall": tool,
                     "options": [
                         {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
                         {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
@@ -279,6 +322,13 @@ pub fn run() -> i32 {
                 respond(
                     &id,
                     json!({"sessionId": sid, "configOptions": model_options("fake/small")}),
+                );
+                update(
+                    &sid,
+                    json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+                        {"name": "review", "description": "Review the changes"},
+                        {"name": "test", "description": "Run the tests", "input": {"hint": "what to test"}}
+                    ]}),
                 );
             }
             "session/load" => {
