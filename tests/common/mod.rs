@@ -346,9 +346,12 @@ impl Env {
             .to_string()
     }
 
+    /// The session log's complete lines; a line still being written is left out.
     pub fn log(&self, space_dir: &Path, id: &str) -> Vec<Value> {
-        std::fs::read_to_string(space_dir.join(format!(".docket/sessions/{id}.jsonl")))
-            .unwrap_or_default()
+        let text = std::fs::read_to_string(space_dir.join(format!(".docket/sessions/{id}.jsonl")))
+            .unwrap_or_default();
+        let done = text.rfind('\n').map_or(0, |i| i + 1);
+        text[..done]
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()

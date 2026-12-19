@@ -572,3 +572,48 @@ fn locks_time_out_with_a_message() {
         out.stderr
     );
 }
+
+#[test]
+fn project_ls_lists_every_project_with_repos_workspaces_and_sessions() {
+    let e = Env::serving();
+    let api = e.project("api", &["svc", "web"]);
+    std::fs::write(api.join("docket.toml"), "harness = \"fake\"\n").unwrap();
+    e.project("empty", &[]);
+    let gone = e.project("gone", &[]);
+    std::fs::remove_file(gone.join("docket.toml")).unwrap();
+    let broken = e.project("broken", &[]);
+    std::fs::write(broken.join("docket.toml"), "harness = [\n").unwrap();
+    e.dk_in(&api, &["ws", "new", "w", "--repo", "svc"]).ok();
+    e.dk_in(&api, &["session", "new", "w"]).ok();
+
+    // From anywhere, outside every project.
+    let out = e.dk_in(&e.root().join("home"), &["project", "ls"]);
+    out.ok();
+    let line = |name: &str| {
+        out.stdout
+            .lines()
+            .find(|l| l.starts_with(&format!("{name} ")))
+            .unwrap_or_else(|| panic!("no line for {name}:\n{}", out.stdout))
+            .to_string()
+    };
+    let a = line("api");
+    assert!(
+        a.contains(&api.display().to_string())
+            && a.contains("repos svc,web")
+            && a.contains("workspaces 1")
+            && a.contains("sessions 1")
+            && a.contains("harness fake"),
+        "{a}"
+    );
+    let em = line("empty");
+    assert!(
+        em.contains("repos -") && em.contains("workspaces 0") && em.contains("sessions 0"),
+        "{em}"
+    );
+    assert!(
+        line("gone").contains("missing: no docket.toml"),
+        "{}",
+        out.stdout
+    );
+    assert!(line("broken").contains("unreadable: "), "{}", out.stdout);
+}
