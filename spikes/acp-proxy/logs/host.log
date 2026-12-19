@@ -1,0 +1,61 @@
+20:17:56.061 agent capabilities {"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}}
+20:17:56.064 listening on $SCRATCH/spike/host.sock
+20:18:06.880 client1 connected
+20:18:07.824 toad created ses_d7531f8b7ffeU04VD6fVABnlsk
+20:18:07.825 toad attached to ses_d7531f8b7ffeU04VD6fVABnlsk (replay 1)
+20:18:18.750 turn starts in ses_d7531f8b7ffeU04VD6fVABnlsk from toad: "Remember the codeword PELICAN. Reply only"
+20:18:22.810 turn ends in ses_d7531f8b7ffeU04VD6fVABnlsk: {"stopReason":"end_turn","usage":{"inputTokens":6,"outputTokens":30,"totalTokens":17946,"thoughtTokens":134,"cachedReadTokens":8155,"cachedWriteTokens":9621},"_meta":{}}
+20:18:42.199 client2 connected
+20:18:42.201 client2 attached to ses_d7531f8b7ffeU04VD6fVABnlsk (replay 9)
+20:18:42.202 turn starts in ses_d7531f8b7ffeU04VD6fVABnlsk from client2: "What codeword did I give you? Reply with the word in revers
+20:18:43.159 turn ends in ses_d7531f8b7ffeU04VD6fVABnlsk: {"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":8,"totalTokens":9762,"cachedReadTokens":9621,"cachedWriteTokens":130},"_meta":{}}
+20:18:43.163 client2 closed
+20:18:50.731 client3 connected
+20:18:50.734 client2 attached to ses_d7531f8b7ffeU04VD6fVABnlsk (replay 12)
+20:18:50.735 turn starts in ses_d7531f8b7ffeU04VD6fVABnlsk from client2: "Count from 1 to 40 in words, one per line, nothing else."
+20:18:53.126 turn ends in ses_d7531f8b7ffeU04VD6fVABnlsk: {"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":134,"totalTokens":9919,"cachedReadTokens":9751,"cachedWriteTokens":31},"_meta":{}}
+20:18:53.128 client2 closed
+20:19:44.924 turn starts in ses_d7531f8b7ffeU04VD6fVABnlsk from toad: "Reply with the single word QUEUED"
+20:19:46.682 turn ends in ses_d7531f8b7ffeU04VD6fVABnlsk: {"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":7,"totalTokens":9940,"cachedReadTokens":9782,"cachedWriteTokens":148},"_meta":{}}
+20:19:58.482 client4 connected
+20:19:58.485 client2 attached to ses_d7531f8b7ffeU04VD6fVABnlsk (replay 26)
+20:19:58.486 turn starts in ses_d7531f8b7ffeU04VD6fVABnlsk from client2: "Write a 500 word story about a heron. Plain text."
+20:20:02.917 toad prompt queued in ses_d7531f8b7ffeU04VD6fVABnlsk (queue 1)
+20:20:13.767 permission 1 asked in ses_d7531f8b7ffeU04VD6fVABnlsk -> 2 clients
+20:20:13.768 client2 answered permission 1: {"outcome":{"outcome":"cancelled"}}
+20:20:13.810 turn ends in ses_d7531f8b7ffeU04VD6fVABnlsk: {"stopReason":"cancelled","usage":{"inputTokens":3,"outputTokens":675,"totalTokens":10672,"thoughtTokens":37,"cachedReadTokens":9930,"cachedWriteTokens":27},"_meta":{}}
+20:20:13.810 turn starts in ses_d7531f8b7ffeU04VD6fVABnlsk from toad: "Reply with the single word SECOND"
+20:20:13.812 client2 closed
+20:20:15.080 turn ends in ses_d7531f8b7ffeU04VD6fVABnlsk: {"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":7,"totalTokens":10732,"thoughtTokens":12,"cachedReadTokens":9957,"cachedWriteTokens":753},"_meta":{}}
+20:20:46.764 toad answered permission 1 too late; ignored
+20:20:58.908 client5 connected
+20:20:58.910 client2 attached to ses_d7531f8b7ffeU04VD6fVABnlsk (replay 34)
+20:21:02.333 turn starts in ses_d7531f8b7ffeU04VD6fVABnlsk from toad: "Use the bash tool to run: echo hi > out.txt . Then reply DO
+20:21:03.554 permission 2 asked in ses_d7531f8b7ffeU04VD6fVABnlsk -> 2 clients
+20:21:03.559 client2 answered permission 2: {"outcome":{"outcome":"selected","optionId":"once"}}
+20:21:04.445 turn ends in ses_d7531f8b7ffeU04VD6fVABnlsk: {"stopReason":"end_turn","usage":{"inputTokens":6,"outputTokens":26,"totalTokens":21575,"cachedReadTokens":21462,"cachedWriteTokens":81},"_meta":{}}
+20:21:05.061 client2 closed
+20:21:31.562 toad answered permission 2 too late; ignored
+20:21:32.797 toad closed
+20:21:35.578 client6 connected
+20:21:35.595 toad2 created ses_d752ecd19ffeVQ8tPF64fNPBRl
+20:21:35.595 toad2 attached to ses_d752ecd19ffeVQ8tPF64fNPBRl (replay 1)
+20:21:56.670 toad2 closed
+20:22:14.394 client7 connected
+20:22:14.435 toad3 attached to ses_d752ecd19ffeVQ8tPF64fNPBRl (replay 1)
+20:22:29.047 toad3 closed
+20:22:37.634 client8 connected
+20:22:37.662 toad4 attached to ses_d7531f8b7ffeU04VD6fVABnlsk (replay 41)
+20:22:56.620 toad4 closed
+20:22:56.632 client9 connected
+20:22:56.639 client9 created ses_d752d9085ffek1cPLye9hq52tJ
+20:22:59.626 client9 closed
+20:22:59.743 client10 connected
+20:22:59.745 client2 attached to ses_d752d9085ffek1cPLye9hq52tJ (replay 1)
+20:22:59.746 turn starts in ses_d752d9085ffek1cPLye9hq52tJ from client2: "You are the bot's worker. Remember the codeword OSPREY. Rep
+20:23:00.921 turn ends in ses_d752d9085ffek1cPLye9hq52tJ: {"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":7,"totalTokens":8183,"thoughtTokens":9,"cachedReadTokens":8140,"cachedWriteTokens":24},"_meta":{}}
+20:23:00.924 client2 closed
+20:23:01.707 client11 connected
+20:23:01.715 toad5 attached to ses_d752d9085ffek1cPLye9hq52tJ (replay 5)
+20:23:08.500 turn starts in ses_d752d9085ffek1cPLye9hq52tJ from toad5: "What codeword? Reply with the word only"
+20:23:10.347 turn ends in ses_d752d9085ffek1cPLye9hq52tJ: {"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":7,"totalTokens":8205,"cachedReadTokens":8164,"cachedWriteTokens":31},"_meta":{}}
