@@ -45,6 +45,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: BotCmd,
     },
+    /// The harnesses a new session can use, and the launcher each one runs.
+    Harness {
+        #[command(subcommand)]
+        cmd: HarnessCmd,
+    },
     /// Sessions.
     Session {
         #[command(subcommand)]
@@ -81,6 +86,11 @@ enum Cmd {
 enum ProjectCmd {
     /// List every project with its repositories, workspaces and live sessions.
     Ls,
+    /// Show where a project is configured: its files, inventory entry, repositories, harnesses and launchers.
+    Show {
+        /// A project name or path; the project around the current folder when left out.
+        project: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -88,6 +98,16 @@ enum RepoCmd {
     /// Add a bare clone of a repository to the project.
     Add {
         url: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum HarnessCmd {
+    /// List the harnesses of a space (a workspace slug or bot:<name>), or of the project.
+    Ls {
+        space: Option<String>,
         #[arg(long)]
         project: Option<String>,
     },
@@ -301,6 +321,28 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Bot { cmd } => bot(cmd),
         Cmd::Session { cmd } => session(cmd),
         Cmd::Pr { cmd } => pr(cmd),
+        Cmd::Harness {
+            cmd: HarnessCmd::Ls { space, project },
+        } => {
+            let v = request(json!({"op": "harness_ls", "space": space, "project": project}))?;
+            for h in v["harnesses"].as_array().cloned().unwrap_or_default() {
+                let mark = if h["default"] == true { "*" } else { " " };
+                let what = match h["acp"].as_array() {
+                    Some(a) => a
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    None => h["error"].as_str().unwrap_or("").to_string(),
+                };
+                println!(
+                    "{mark} {:<14} {:<8} {what}",
+                    h["name"].as_str().unwrap_or(""),
+                    h["source"].as_str().unwrap_or("")
+                );
+            }
+            Ok(0)
+        }
         Cmd::Term { cmd } => term(cmd),
         Cmd::Notify { text } => simple(json!({"op": "notify", "text": text.join(" ")})),
         Cmd::Watch => watch(),
@@ -533,6 +575,7 @@ fn term(cmd: TermCmd) -> Result<i32> {
 
 fn project(cmd: ProjectCmd) -> Result<i32> {
     match cmd {
+        ProjectCmd::Show { project } => simple(json!({"op": "project_show", "project": project})),
         ProjectCmd::Ls => {
             let v = request(json!({"op": "project_ls"}))?;
             for p in v.as_array().cloned().unwrap_or_default() {

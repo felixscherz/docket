@@ -151,6 +151,46 @@ pub struct Host {
     sessions: StdMutex<HashMap<String, Arc<Sess>>>,
     next_rid: AtomicU64,
     next_gen: AtomicU64,
+    /// The model each session's agent reports, `{id, name}` or null, by docket session ID
+    /// (from the test drive, docs/feedback.md: harness and model visibility).
+    models: StdMutex<HashMap<String, Value>>,
+}
+
+/// The model an ACP message reports: a config option of category `model` (in `session/new`, `session/load` and
+/// `config_option_update`), else the unstable `models` field. `{id, name}`, or None when it says nothing.
+pub fn model_of(v: &Value) -> Option<Value> {
+    fn named(opts: &Value, cur: &Value) -> Option<Value> {
+        for o in opts.as_array().into_iter().flatten() {
+            // Options may be grouped: {group, name, options}.
+            if let Some(n) = named(&o["options"], cur) {
+                return Some(n);
+            }
+            if &o["value"] == cur {
+                return Some(o["name"].clone());
+            }
+        }
+        None
+    }
+    if let Some(opts) = v["configOptions"].as_array() {
+        if let Some(o) = opts
+            .iter()
+            .find(|o| o["category"] == "model" || o["id"] == "model")
+        {
+            let cur = &o["currentValue"];
+            let name = named(&o["options"], cur).unwrap_or_else(|| cur.clone());
+            return Some(json!({"id": cur, "name": name}));
+        }
+    }
+    let cur = &v["models"]["currentModelId"];
+    if cur.is_string() {
+        let name = v["models"]["availableModels"]
+            .as_array()
+            .and_then(|a| a.iter().find(|m| &m["modelId"] == cur))
+            .map(|m| m["name"].clone())
+            .unwrap_or_else(|| cur.clone());
+        return Some(json!({"id": cur, "name": name}));
+    }
+    None
 }
 
 fn log_entry(path: &Path, dir: &str, message: &Value) {
@@ -282,7 +322,43 @@ impl Host {
             sessions: StdMutex::new(HashMap::new()),
             next_rid: AtomicU64::new(1),
             next_gen: AtomicU64::new(1),
+            models: StdMutex::new(HashMap::new()),
         }
+    }
+
+    /// Remember the model a message from a session's agent reports, if it reports one.
+    fn note_model(&self, id: &str, v: &Value) {
+        if let Some(m) = model_of(v) {
+            let old = self
+                .models
+                .lock()
+                .unwrap()
+                .insert(id.to_string(), m.clone());
+            if old.as_ref() != Some(&m) {
+                crate::events::changed();
+            }
+        }
+    }
+
+    /// The model of a session: what its agent last reported, else the last one in its log, else null.
+    pub fn model(&self, space: &Space, id: &str) -> Value {
+        if let Some(m) = self.models.lock().unwrap().get(id) {
+            return m.clone();
+        }
+        let mut found = Value::Null;
+        for e in read_log(&space.log_path(id)) {
+            if e["message"]["method"] == "session/update" {
+                if let Some(m) = model_of(&e["message"]["params"]["update"]) {
+                    found = m;
+                }
+            }
+        }
+        self.models
+            .lock()
+            .unwrap()
+            .entry(id.to_string())
+            .or_insert(found)
+            .clone()
     }
 
     /// Mark records left `starting` or `active` by an earlier `dk serve` as `interrupted`.
@@ -502,6 +578,10 @@ impl Host {
     ) {
         match inc {
             Incoming::Notification { method, params } => {
+                if method == "session/update" {
+                    // Also while loading: the last model reported is the current one.
+                    self.note_model(&sess.id, &params["update"]);
+                }
                 if method == "session/update" && !loading.load(Ordering::SeqCst) {
                     let _ = sess.bcast.send(Push::Update(params["update"].clone()));
                 }
@@ -658,14 +738,17 @@ impl Host {
                 .request("session/new", json!({"cwd": space.dir, "mcpServers": []}))
                 .await;
             match created {
-                Ok(v) => Ok((
-                    conn,
-                    caps,
-                    pgid,
-                    gen,
-                    loading,
-                    v["sessionId"].as_str().unwrap_or("").to_string(),
-                )),
+                Ok(v) => {
+                    self.note_model(&r.id, &v);
+                    Ok((
+                        conn,
+                        caps,
+                        pgid,
+                        gen,
+                        loading,
+                        v["sessionId"].as_str().unwrap_or("").to_string(),
+                    ))
+                }
                 Err(e) => {
                     kill_group(pgid);
                     let t: Vec<String> = tail.lock().unwrap().iter().cloned().collect();
@@ -733,7 +816,10 @@ impl Host {
                 Err(anyhow!("the agent can neither resume nor load sessions"))
             };
             match r {
-                Ok(_) => Ok((conn, caps, pgid, gen, loading)),
+                Ok(v) => {
+                    self.note_model(&record.id, &v);
+                    Ok((conn, caps, pgid, gen, loading))
+                }
                 Err(e) => {
                     kill_group(pgid);
                     let t: Vec<String> = tail.lock().unwrap().iter().cloned().collect();
@@ -1117,7 +1203,10 @@ impl Host {
                 .await;
             loading.store(false, Ordering::SeqCst);
             match res {
-                Ok(_) => Ok((conn, caps, pgid, gen, loading)),
+                Ok(v) => {
+                    self.note_model(&r.id, &v);
+                    Ok((conn, caps, pgid, gen, loading))
+                }
                 Err(e) => {
                     kill_group(pgid);
                     let t: Vec<String> = tail.lock().unwrap().iter().cloned().collect();

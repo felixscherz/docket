@@ -360,6 +360,23 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
             );
             data("notified")
         }
+        // From the test drive (docs/feedback.md).
+        "harness_ls" => {
+            let cfg = user()?;
+            let sp = match s(req, "space") {
+                Some(sp) => space::parse_space(&cfg, &sp, s(req, "project").as_deref(), &ctx.cwd)?,
+                None => project_as_space(&inventory::resolve_project(
+                    &cfg,
+                    s(req, "project").as_deref(),
+                    &ctx.cwd,
+                )?),
+            };
+            data(harness_ls(&sp)?)
+        }
+        "project_show" => {
+            let p = inventory::resolve_project(&user()?, s(req, "project").as_deref(), &ctx.cwd)?;
+            data(project_show(&p).await?)
+        }
         // Spike (docs/spikes/prs.md).
         "pr_ls" => {
             let cfg = user()?;
@@ -682,12 +699,14 @@ fn session_ls(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Value> {
             .iter()
             .filter(|r| all || r.state != "ended")
             .map(|r| {
-                host::session_summary(
+                let mut v = host::session_summary(
                     &sp,
                     r,
                     &host.activity(&r.id),
                     &crate::names::handle(&r.id, &ids),
-                )
+                );
+                with_model(host, &sp, r, &mut v);
+                v
             })
             .collect();
         if !list.is_empty() {
@@ -695,6 +714,130 @@ fn session_ls(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Value> {
         }
     }
     Ok(json!(out))
+}
+
+/// A session's model (as its agent reports it) and launcher command, from the test drive (docs/feedback.md).
+fn with_model(host: &Arc<Host>, sp: &Space, r: &space::SessionRecord, v: &mut Value) {
+    v["model"] = host.model(sp, &r.id);
+    v["launcher"] = json!(r.launcher.acp);
+}
+
+/// A project as a space, to resolve its harness and launchers the way its workspaces do.
+fn project_as_space(project: &Path) -> Space {
+    Space {
+        kind: Kind::Workspace,
+        name: String::new(),
+        dir: project.to_path_buf(),
+        project: Some(project.to_path_buf()),
+    }
+}
+
+/// `harness_ls`: the harnesses a new session in a space can use, where each launcher comes from, and the default.
+fn harness_ls(sp: &Space) -> Result<Value> {
+    let cfg = user()?;
+    let default = host::resolve_harness(sp, None)?;
+    let (own, own_kind, own_file) = match sp.kind {
+        Kind::Bot => (
+            config::load_bot(&sp.dir)?.launchers,
+            "bot",
+            sp.dir.join("bot.toml"),
+        ),
+        Kind::Workspace => match &sp.project {
+            Some(p) => (
+                config::load_project(p)?.launchers,
+                "project",
+                p.join("docket.toml"),
+            ),
+            None => (Default::default(), "project", PathBuf::new()),
+        },
+    };
+    let mut names: Vec<String> = own.keys().cloned().collect();
+    names.extend(cfg.launchers.keys().cloned());
+    names.extend(["claude".to_string(), "opencode".to_string()]);
+    names.push(default.clone());
+    names.sort();
+    names.dedup();
+    let mut list = Vec::new();
+    for n in names {
+        let (source, file) = if own.contains_key(&n) {
+            (own_kind, Some(own_file.clone()))
+        } else if cfg.launchers.contains_key(&n) {
+            ("user", Some(paths::user_config()))
+        } else {
+            ("builtin", None)
+        };
+        match host::resolve_launcher(sp, &n) {
+            Ok(l) => list.push(
+                json!({"name": n, "source": source, "file": file, "acp": l.acp, "tui": l.tui,
+                "default": n == default}),
+            ),
+            Err(e) => list.push(
+                json!({"name": n, "source": "missing", "error": format!("{e:#}"),
+                "default": n == default}),
+            ),
+        }
+    }
+    Ok(json!({"space": sp.label(), "default": default, "harnesses": list}))
+}
+
+/// `project_show`: where a project is configured and what it uses.
+async fn project_show(project: &Path) -> Result<Value> {
+    let cfg = user()?;
+    let pc = config::load_project(project)?;
+    let toml_path = project.join("docket.toml");
+    let entries: Vec<&String> = cfg
+        .projects
+        .iter()
+        .filter(|e| inventory::matches_any(std::slice::from_ref(*e), project))
+        .collect();
+    let dir = pc.repositories_dir(project);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    n.strip_suffix(".git").map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let mut repos = Vec::new();
+    for n in names {
+        let bare = dir.join(format!("{n}.git"));
+        let remote = crate::git::git(&bare, &["remote", "get-url", "origin"])
+            .await
+            .ok();
+        let rc = pc.repos.get(&n);
+        let forge = rc
+            .and_then(|r| r.forge.clone())
+            .or_else(|| pc.forge.clone())
+            .or_else(|| {
+                remote
+                    .as_deref()
+                    .and_then(crate::forge::detect)
+                    .map(|f| format!("{f} (from the remote)"))
+            });
+        repos.push(json!({"name": n, "path": bare, "remote": remote,
+            "base": rc.and_then(|r| r.base.clone()), "forge": forge}));
+    }
+    let name = project
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok(json!({
+        "name": name,
+        "path": project,
+        "config": toml_path,
+        "config_text": std::fs::read_to_string(&toml_path).unwrap_or_default(),
+        "user_config": paths::user_config(),
+        "inventory": entries,
+        "repositories": dir,
+        "repos": repos,
+        "forge": pc.forge,
+        "workspaces": space::project_workspaces(project).len(),
+        "harnesses": harness_ls(&project_as_space(project))?,
+    }))
 }
 
 /// The replay of a session log, as `session/update` contents.
@@ -776,6 +919,7 @@ async fn space_sessions(host: &Arc<Host>, sp: &space::Space, ids: &[String]) -> 
             &crate::names::handle(&r.id, ids),
         );
         v["request"] = host.request_of(&r.id).await;
+        with_model(host, sp, r, &mut v);
         out.push(v);
     }
     out

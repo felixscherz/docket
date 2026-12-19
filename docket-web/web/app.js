@@ -104,6 +104,8 @@ function indexTerminals(snap) {
 }
 
 const isTerm = (k) => k && k.startsWith('term:');
+const isProject = (k) => k && k.startsWith('project:');
+const modelName = (m) => (m ? m.name || m.id : '');
 
 function loadTabs() {
   try {
@@ -191,6 +193,7 @@ function App() {
             <div class=${`tab ${k === active ? 'active' : ''}`} onClick=${() => setActive(k)} key=${k} data-testid="tab">
               ${k === 'needs' ? 'Needs you'
                 : isTerm(k) ? html`<span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${k.slice(5)}`}`
+                : isProject(k) ? html`<span class="termicon">▤</span> ${k.slice(8).split('/').pop()}`
                 : html`<${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || k.slice(0, 8)}`}
               <span class="x" title="Close" onClick=${(e) => { e.stopPropagation(); close(k); }}>×</span>
             </div>`)}
@@ -203,6 +206,8 @@ function App() {
             <div key=${k} style=${{ display: k === active ? 'contents' : 'none' }}>
               ${isTerm(k)
                 ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
+                : isProject(k)
+                ? html`<${ProjectView} path=${k.slice(8)} up=${up} visible=${k === active} />`
                 : html`<${Chat} id=${k} info=${sessions[k]} up=${up} doneTick=${done[k] || 0} />`}
             </div>`)}
         </div>
@@ -223,12 +228,21 @@ function Sidebar({ snap, active, open, needsCount, up }) {
       </div>
       <h3>Bots</h3>
       ${snap.bots.length === 0 && html`<div class="row meta">No bots yet: dk bot new</div>`}
-      ${snap.bots.map((b) => html`<${BotRows} b=${b} active=${active} open=${open} up=${up} key=${b.path} />`)}
+      ${snap.bots.map((b) => html`<${BotRows} b=${b} active=${active} open=${open} up=${up} key=${b.path}
+          formOpen=${form === `bot:${b.name}`} toggleForm=${() => setForm(form === `bot:${b.name}` ? null : `bot:${b.name}`)}
+          closeForm=${() => setForm(null)} />`)}
       <h3>Projects</h3>
       ${snap.projects.length === 0 && html`<div class="row meta">No projects yet: dk init</div>`}
       ${snap.projects.map((p) => html`
         <div key=${p.path}>
-          <div class="row l1" title=${p.path}><span class="name">${p.name}</span>${!p.available && html`<span class="meta">unavailable</span>`}</div>
+          <div class=${`row l1 ${active === `project:${p.path}` ? 'active' : ''}`} title=${p.path} data-testid=${`project-${p.name}`}
+              onClick=${() => open(`project:${p.path}`)}>
+            <span class="name">${p.name}</span>
+            ${!p.available && html`<span class="meta">unavailable</span>`}
+            ${p.available && html`<button class="mini" disabled=${!up} title="New workspace" data-testid="new-workspace-button"
+                onClick=${(e) => { e.stopPropagation(); setForm(form === `ws:${p.path}` ? null : `ws:${p.path}`); }}>+</button>`}
+          </div>
+          ${form === `ws:${p.path}` && html`<${NewWorkspace} project=${p.path} up=${up} done=${() => setForm(null)} />`}
           ${p.workspaces.map((w) => html`
             <div key=${w.slug}>
               <div class="row l2" title=${w.title || w.slug} data-testid=${`ws-${w.slug}`}>
@@ -251,7 +265,8 @@ function Sidebar({ snap, active, open, needsCount, up }) {
 
 function SessionRow({ s, cls, active, open, label }) {
   return html`
-    <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}>
+    <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}
+        title=${`${s.harness}${s.model ? ` · ${modelName(s.model)}` : ''} · started by ${s.started_by}\n${(s.launcher || []).join(' ')}`}>
       <${Activity} activity=${s.activity} />
       <span class="name">${label || s.handle}</span>
       <${StateTag} state=${s.state} />
@@ -259,7 +274,7 @@ function SessionRow({ s, cls, active, open, label }) {
     </div>`;
 }
 
-function BotRows({ b, active, open, up }) {
+function BotRows({ b, active, open, up, formOpen, toggleForm, closeForm }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   if (b.status !== 'ok') {
@@ -281,8 +296,12 @@ function BotRows({ b, active, open, up }) {
         ${main && html`<button class="mini" disabled=${!up || busy} title="Start a new main session"
             onClick=${(e) => { e.stopPropagation(); act({ op: 'bot_clear', name: b.name }); }}>Clear</button>`}
         <${TermButton} req=${{ space: `bot:${b.name}` }} up=${up} open=${open} />
+        <button class="mini" disabled=${!up} title="New session with this bot" data-testid="new-bot-session"
+            onClick=${(e) => { e.stopPropagation(); toggleForm(); }}>+</button>
       </div>
       ${err && html`<div class="row l2 state">${err}</div>`}
+      ${formOpen && html`<${NewSession} space=${`bot:${b.name}`} main=${main?.id} up=${up}
+          done=${(id) => { closeForm(); open(id); }} />`}
       ${b.sessions.filter((s) => !s.main).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} key=${s.id} />`)}
       ${(b.terminals || []).map((t) => html`<${TermRow} t=${t} cls="l2" active=${active} open=${open} key=${t.id} />`)}
     </div>`;
@@ -429,17 +448,40 @@ function TerminalView({ id, visible, up, close }) {
     </div>`;
 }
 
-function NewSession({ project, slug, up, done }) {
+// The harnesses a space can use (`harness_ls`), for the new session form and the project view.
+function useHarnesses(req, up) {
+  const [h, setH] = useState(null);
+  const key = JSON.stringify(req);
+  useEffect(() => {
+    if (!up) return;
+    let alive = true;
+    op({ op: 'harness_ls', ...req }).then((r) => { if (alive) setH(r.ok ? r.data : { error: r.error }); });
+    return () => { alive = false; };
+  }, [key, up]);
+  return h;
+}
+
+const OTHER = '\u0000other';
+
+function NewSession({ project, slug, space, main, up, done }) {
+  const where = space ? { space } : { space: slug, project };
+  const hs = useHarnesses(where, up);
   const [prompt, setPrompt] = useState('');
-  const [harness, setHarness] = useState('');
+  const [choice, setChoice] = useState(''); // '' is the default harness
+  const [other, setOther] = useState('');
+  const [fork, setFork] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const list = hs?.harnesses || [];
+  const shown = choice === '' ? list.find((h) => h.default) : list.find((h) => h.name === choice);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
-    const req = { op: 'session_new', space: slug, project };
+    const req = { op: 'session_new', ...where };
     if (prompt.trim()) req.prompt = prompt;
-    if (harness.trim()) req.harness = harness.trim();
+    if (fork && main) req.fork = main;
+    else if (choice === OTHER) { if (other.trim()) req.harness = other.trim(); }
+    else if (choice) req.harness = choice;
     const r = await op(req);
     setBusy(false);
     if (r.ok) done(r.data); else setErr(r.error);
@@ -447,10 +489,102 @@ function NewSession({ project, slug, up, done }) {
   return html`
     <form onSubmit=${submit} data-testid="new-session">
       <textarea rows="3" placeholder="Prompt (optional)" value=${prompt} onInput=${(e) => setPrompt(e.target.value)}></textarea>
-      <input placeholder="Harness (optional)" value=${harness} onInput=${(e) => setHarness(e.target.value)} />
+      ${main && html`<label class="check"><input type="checkbox" checked=${fork} onChange=${(e) => setFork(e.target.checked)} data-testid="fork-main" />
+        Fork the main session</label>`}
+      ${!(fork && main) && html`
+        <select value=${choice} onChange=${(e) => setChoice(e.target.value)} data-testid="harness">
+          <option value="">${hs?.default ? `Default: ${hs.default}` : 'Default harness'}</option>
+          ${list.map((h) => html`<option value=${h.name} key=${h.name}>${h.name} (${h.source})</option>`)}
+          <option value=${OTHER}>Other…</option>
+        </select>
+        ${choice === OTHER && html`<input placeholder="Harness name" value=${other} onInput=${(e) => setOther(e.target.value)} data-testid="harness-other" />`}
+        ${choice !== OTHER && shown && html`<div class="launcher" data-testid="launcher">${shown.acp ? shown.acp.join(' ') : shown.error}</div>`}
+        ${hs?.error && html`<div class="state">${hs.error}</div>`}`}
       <button class="primary" disabled=${!up || busy}>Start session</button>
       ${err && html`<div class="state">${err}</div>`}
     </form>`;
+}
+
+function NewWorkspace({ project, up, done }) {
+  const [info, setInfo] = useState(null);
+  const [slug, setSlug] = useState('');
+  const [title, setTitle] = useState('');
+  const [repos, setRepos] = useState([]);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    op({ op: 'project_show', project }).then((r) => {
+      if (!r.ok) { setErr(r.error); return; }
+      setInfo(r.data);
+      if (r.data.repos.length === 1) setRepos([r.data.repos[0].name]);
+    });
+  }, [project]);
+  const toggle = (n) => setRepos((rs) => (rs.includes(n) ? rs.filter((x) => x !== n) : [...rs, n]));
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    const req = { op: 'ws_new', project, slug: slug.trim(), repos };
+    if (title.trim()) req.title = title.trim();
+    const r = await op(req);
+    setBusy(false);
+    if (r.ok) done(); else setErr(r.error);
+  };
+  return html`
+    <form onSubmit=${submit} data-testid="new-workspace">
+      <input placeholder="Slug (also the branch name)" value=${slug} onInput=${(e) => setSlug(e.target.value)} data-testid="ws-slug" />
+      <input placeholder="Title (optional)" value=${title} onInput=${(e) => setTitle(e.target.value)} />
+      ${info && info.repos.length === 0 && html`<div class="meta">No repositories yet: dk repo add</div>`}
+      ${info && info.repos.map((r) => html`
+        <label class="check" key=${r.name}><input type="checkbox" checked=${repos.includes(r.name)} onChange=${() => toggle(r.name)} />
+          ${r.name}</label>`)}
+      <button class="primary" disabled=${!up || busy || !slug.trim() || repos.length === 0}>
+        ${busy ? 'Creating… (fetching repositories)' : 'Create workspace'}</button>
+      ${err && html`<div class="state">${err}</div>`}
+    </form>`;
+}
+
+// ---------- project details ----------
+
+function ProjectView({ path, up, visible }) {
+  const [info, setInfo] = useState(null);
+  const [err, setErr] = useState('');
+  const load = async () => {
+    const r = await op({ op: 'project_show', project: path });
+    if (r.ok) { setInfo(r.data); setErr(''); } else setErr(r.error);
+  };
+  // Configuration is re-read on every use, so show it fresh each time the tab is shown.
+  useEffect(() => { if (visible && up) load(); }, [path, visible, up]);
+  if (err) return html`<div class="empty state">${err}</div>`;
+  if (!info) return html`<div class="empty">Loading…</div>`;
+  const hs = info.harnesses;
+  return html`
+    <div class="details" data-testid="project-view">
+      <h2>${info.name} <button class="mini" onClick=${load} title="Read the configuration again">Reload</button></h2>
+      <table>
+        <tr><th>Folder</th><td><code>${info.path}</code></td></tr>
+        <tr><th>Configured in</th><td><code data-testid="project-config">${info.config}</code></td></tr>
+        <tr><th>Inventory</th><td>${info.inventory.length ? info.inventory.map((e) => html`<code>${e}</code> `) : '—'} in <code>${info.user_config}</code></td></tr>
+        <tr><th>Repositories</th><td><code>${info.repositories}</code></td></tr>
+        <tr><th>Workspaces</th><td>${info.workspaces}</td></tr>
+        <tr><th>Default harness</th><td data-testid="project-harness">${hs.default}</td></tr>
+      </table>
+      <h3>Harnesses</h3>
+      <table class="list">
+        <tr><th>Name</th><th>From</th><th>Launcher</th></tr>
+        ${hs.harnesses.map((h) => html`<tr key=${h.name} class=${h.default ? 'default' : ''}>
+          <td>${h.name}${h.default ? ' (default)' : ''}</td>
+          <td title=${h.file || ''}>${h.source}</td>
+          <td>${h.acp ? html`<code>${h.acp.join(' ')}</code>` : html`<span class="state">${h.error}</span>`}</td></tr>`)}
+      </table>
+      <h3>Repositories</h3>
+      <table class="list">
+        <tr><th>Name</th><th>Remote</th><th>Base</th><th>Forge</th></tr>
+        ${info.repos.map((r) => html`<tr key=${r.name}>
+          <td>${r.name}</td><td><code>${r.remote || '—'}</code></td><td>${r.base || 'default branch'}</td><td>${r.forge || '—'}</td></tr>`)}
+      </table>
+      <h3>docket.toml</h3>
+      <pre>${info.config_text}</pre>
+    </div>`;
 }
 
 // ---------- needs you ----------
@@ -615,7 +749,9 @@ function Chat({ id, info, up, doneTick }) {
           : null}
         <button class="primary" disabled=${!canSend || !text.trim()} onClick=${send} data-testid="send">Send</button>
       </div>
-      <div class="info">${info ? `${info.harness} · started by ${info.started_by} · ${st}` : st || ''}</div>
+      <div class="info" data-testid="chat-info" title=${(info?.launcher || []).join(' ')}>${info
+        ? html`<b>${info.harness}</b>${info.model ? html` · <b data-testid="chat-model">${modelName(info.model)}</b>` : ''} · started by ${info.started_by} · ${st}`
+        : st || ''}</div>
     </div>`;
 }
 
