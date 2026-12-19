@@ -200,3 +200,6 @@ details.msg.tool[open] summary::after { content: '▾'; }
 .details table.list tr + tr td { border-top: 1px solid var(--line); }
 .details tr.default td:first-child { font-weight: 600; }
 .details pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow-x: auto; }
+.row .done { visibility: hidden; }
+.row:hover .done, .row .done:focus { visibility: visible; }
+[data-testid="chat-info"] .done { float: right; }
