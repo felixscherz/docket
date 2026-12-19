@@ -244,7 +244,7 @@ and says another command is changing the space.
 
 - One `dk serve` per user hosts every session over ACP. It runs only when I start it, by hand or as a login service
   (guidance: a launchd agent or systemd user unit running `dk serve`). No command starts it implicitly.
-- Every `dk` command except `dk serve` talks to it over a Unix socket (see below), since sessions, events and
+- Every `dk` command except `dk serve` and `dk debug` talks to it over a Unix socket (see below), since sessions, events and
   deletion run there. When it is not running, the command fails: `dk serve is not running; start it with dk serve`.
   Workspace creation runs in `dk serve` like deletion; `dk ws new` waits for its result. ("The command" in
   Creating a workspace means that work in `dk serve`; "killed" means `dk serve` died while creating.)
@@ -284,6 +284,19 @@ and says another command is changing the space.
 - Sessions start only in `active` workspaces and in available bots.
 - ACP clients reach single sessions through `dk acp`; how clients that want the whole host reach it (AHP) is a
   later spec.
+
+### Where docket's files are: `dk debug paths` (NORMATIVE)
+
+`dk debug paths` prints where docket's files are, one per line as `<label>  <path>`, with the labels padded to the
+longest so the paths line up. It reads nothing and needs no `dk serve`: it resolves the paths in its own process,
+from its own environment (`DOCKET_CONFIG_DIR`, `XDG_CONFIG_HOME`, `HOME`), as `dk serve` does, and prints them
+whether or not the files exist. A `dk serve` started with a different environment may use other files.
+
+| Label | Path |
+|---|---|
+| `config` | the user configuration, with the inventory: `config.toml` in the configuration folder |
+
+Later specs add rows; a label, once printed, keeps its meaning.
 
 ### Launchers (NORMATIVE)
 
@@ -604,6 +617,8 @@ directory, then runs the fake agent, or exits non-zero with given stderr:
 - `dk acp` with unsupported methods (method-not-found) and when `dk serve` is stopped (it exits)
 - handlers filtered by `started_by`, `dk notify`, and the session log: its content, no duplicates after a resume,
   and the export's `conversation`
+- `dk debug paths` printing the environment's configuration file with and without `dk serve` running, when the file
+  is missing, and under `DOCKET_CONFIG_DIR`
 
 ### Not in this spec
 
@@ -621,6 +636,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-19: `dk debug paths` prints where docket's files are (for now the user configuration with the inventory),
+  without `dk serve`, so I or a bot can see which configuration file docket reads.
 - 2026-12-19: `dk project ls`, so a bot (or I) can see every project, including those without workspaces,
   and their repositories.
 - 2026-12-18, implemented: the field layouts are documented in `docs/files.md`.
