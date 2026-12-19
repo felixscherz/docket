@@ -47,6 +47,13 @@ fn chunk(session: &str, text: &str) {
     );
 }
 
+/// The fake's model option, as opencode reports it (with a group, as ACP allows).
+fn model_options(current: &str) -> Value {
+    json!([{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": current,
+        "options": [{"value": "fake/small", "name": "Fake Small"},
+                    {"group": "large", "name": "Large", "options": [{"value": "fake/large", "name": "Fake Large"}]}]}])
+}
+
 fn store() -> PathBuf {
     crate::paths::state_dir().join("fake-agent")
 }
@@ -109,6 +116,15 @@ impl Agent {
             .map(|(_, t)| t)
             .collect();
         push(session, "user", text);
+        if let Some(m) = text.strip_prefix("model ") {
+            update(
+                session,
+                json!({"sessionUpdate": "config_option_update", "configOptions": model_options(m)}),
+            );
+            chunk(session, "switched");
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
         if text == "crash" {
             std::process::exit(3);
         }
@@ -260,7 +276,10 @@ pub fn run() -> i32 {
                 counter += 1;
                 let sid = format!("fake-{}-{counter}", std::process::id());
                 save(&sid, &[]);
-                respond(&id, json!({"sessionId": sid}));
+                respond(
+                    &id,
+                    json!({"sessionId": sid, "configOptions": model_options("fake/small")}),
+                );
             }
             "session/load" => {
                 if no_resume {

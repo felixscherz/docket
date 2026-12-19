@@ -87,6 +87,24 @@ test drive has given feedback:
   whether a terminal is a file, who is in it, its environment, `dk term attach`, session TUIs in GUI terminals,
   layout, libghostty on the server.
 
+The first feedback items ([feedback.md](feedback.md)) were also built on 2026-12-19, outside a spec: the model an
+agent reports and the launcher of each session, a list of harnesses with their launchers (`dk harness ls`),
+project details (`dk project show` and a project tab), creating workspaces from the GUI, and more sessions with a
+bot (new, or forked from its main session). Questions they raise:
+
+- **Changing the model.** docket now shows the model from ACP config options (`session/new`, `session/load`,
+  `config_option_update`) but cannot change it. ACP's `session/set_config_option` would allow it; the feedback left
+  open whether the GUI should, and a shared session would then change for every client.
+- **Where the model is kept.** It is in memory, and read back from the session log after a restart. Should the
+  session record carry it, so it is in a file like the rest of a session?
+- **Harness choice.** The list is every launcher a space can resolve plus the built-in ones. Should a project be
+  able to restrict it (only `acme` for the ACME project), so a wrong profile cannot be picked?
+- **The GUI spec is behind.** [gui.md](specs/gui.md) lists creating workspaces from the GUI as out of scope; it
+  is now built. Creating bots from the GUI is still not, and creating a workspace gives no progress while
+  repositories are fetched.
+- **Bot sessions.** A bot can now have sessions I start, besides those it starts. Do they need a name or a purpose,
+  so I can tell them apart from its main session and from each other?
+
 ## Next steps
 
 1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).

@@ -115,7 +115,8 @@ test('an operation that fails shows the core error where I clicked', async ({ pa
   await page.goto(d.url);
   await page.getByTestId('ws-w').getByRole('button', { name: '+' }).click();
   const form = page.getByTestId('new-session');
-  await form.locator('input').fill('nosuchharness');
+  await form.getByTestId('harness').selectOption({ label: 'Other…' });
+  await form.getByTestId('harness-other').fill('nosuchharness');
   await form.getByRole('button', { name: 'Start session' }).click();
   await expect(form.locator('.state')).toContainText('nosuchharness');
 });
