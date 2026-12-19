@@ -183,7 +183,7 @@ impl Agent {
             );
             update(
                 session,
-                json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed",
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "e1", "kind": "edit", "status": "completed",
                     "content": [edit_diff(), {"type": "content", "content": {"type": "text", "text": "1 line changed"}}]}),
             );
             self.say(session, "edited");

@@ -631,11 +631,13 @@ function Needs({ needs, notices, open, dismiss }) {
 let nextPid = 1;
 
 // A tool call's fields from a tool_call or tool_call_update: a field that is present replaces the old one.
+// ACP's `kind` (read, edit, …) is kept as `toolKind`, since `kind` is what the chat's items are.
 function toolFields(it, u) {
   const out = { ...it };
-  for (const k of ['title', 'status', 'kind', 'content', 'locations', 'rawInput', 'rawOutput']) {
+  for (const k of ['title', 'status', 'content', 'locations', 'rawInput', 'rawOutput']) {
     if (u[k] !== undefined && u[k] !== null) out[k] = u[k];
   }
+  if (u.kind) out.toolKind = u.kind;
   return out;
 }
 
@@ -706,7 +708,8 @@ function Diff({ d }) {
   </div>`;
 }
 
-const hasDetails = (t) => (t.content && t.content.length) || (t.locations && t.locations.length) || t.rawInput !== undefined;
+const hasInput = (t) => t.rawInput !== undefined && !(typeof t.rawInput === 'object' && t.rawInput && !Object.keys(t.rawInput).length);
+const hasDetails = (t) => (t.content && t.content.length) || (t.locations && t.locations.length) || hasInput(t);
 
 // A tool call's locations, its content and, when it has no content, its raw input.
 function ToolDetails({ t }) {
@@ -717,7 +720,7 @@ function ToolDetails({ t }) {
     : c.type === 'terminal'
       ? html`<div class="note">Terminal ${c.terminalId} (not shown)</div>`
       : html`<pre class="out">${c.content?.type === 'text' ? c.content.text : `[${c.content?.type || c.type}]`}</pre>`))}
-    ${!(t.content || []).length && t.rawInput !== undefined && html`<pre class="out">${JSON.stringify(t.rawInput, null, 2)}</pre>`}
+    ${!(t.content || []).length && hasInput(t) && html`<pre class="out">${JSON.stringify(t.rawInput, null, 2)}</pre>`}
   </div>`;
 }
 
