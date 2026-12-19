@@ -1,6 +1,6 @@
 # The GUI: `dk-web`
 
-Status: Accepted
+Status: Implemented
 Date: 2026-12-19
 
 A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
@@ -200,4 +200,7 @@ None for this build.
 
 ## Changes
 
+- 2026-12-19, implemented: `session_answer` takes an optional `rid`, so an answer from the page never lands on a
+  later request; the snapshot gives each project `available`; `/api/op` answers 400 to a request that is not JSON
+  or that is a streaming operation.
 - 2026-12-19: accepted.

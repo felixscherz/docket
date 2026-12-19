@@ -11,7 +11,8 @@ it is inspiration, not something to keep or migrate.
 
 - [docs/vision.md](docs/vision.md): what docket is for, where it is going, and what it will not do.
   Read it before designing a feature and whenever a task raises a question of scope.
-- [docs/specs/](docs/specs/): the designs to build, starting with [spaces.md](docs/specs/spaces.md).
+- [docs/specs/](docs/specs/): the designs to build: [spaces.md](docs/specs/spaces.md) for the core,
+  [gui.md](docs/specs/gui.md) for the GUI.
 - The research and decisions behind the vision are in `~/workspaces/personal/what-are-ades/docs/`.
   Read them when a spec's reasoning is not enough.
 
@@ -37,7 +38,11 @@ it is inspiration, not something to keep or migrate.
 
 ## Build and test
 
-- Rust, with the stable toolchain from `rust-toolchain.toml`: `cargo build`, `cargo test`, `cargo clippy --all-targets`.
+- Rust, with the stable toolchain from `rust-toolchain.toml`, in a Cargo workspace: the core `docket` at the root
+  (`dk`), and the GUI `docket-web/` (`dk-web`), which depends on the core and never the other way round.
+  `cargo build --workspace`, `cargo test --workspace`, `cargo clippy --workspace --all-targets`.
+- The GUI's page is Preact with htm, vendored in `docket-web/web/vendor/` (see its README), with no build step.
+  Its browser tests are Playwright in `docket-web/e2e/` (`npx playwright test` after `cargo build --workspace`).
 - The tests run the real `dk` binary in a throwaway environment, with a fake ACP agent and fake launchers,
   as each spec's "How it is verified" describes. They never call a real model.
 - Every `NORMATIVE` requirement in a spec has a test; keep it that way.
