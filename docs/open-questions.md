@@ -2,6 +2,8 @@
 
 What is still open after the walk-through on 2026-12-18. What was settled is in [decisions.md](decisions.md);
 the conversations that settled it are in [bots.md](research/bots.md) and [days.md](research/days.md).
+Updated 2026-12-19 for what the [spaces spec](specs/spaces.md) and the [GUI spec](specs/gui.md) settled:
+a settled point says where, and an open question that gets settled moves to [decisions.md](decisions.md) or a spec.
 
 ## 1. Sandboxing through the workspace
 
@@ -9,8 +11,9 @@ Decided as a direction: bots act fully whatever woke them, and whoever creates a
 ([decisions.md](decisions.md)). The tool for that is the workspace: how a project creates workspaces decides whether
 each one is a sandbox, and how its agent is launched inside it (opencode in a container that mounts the workspace).
 
-- **Launch per workspace**: the project says how to start the ACP agent (a plain command, `direnv exec`, `docker run ...`).
-  This also answers Orca's host-wide launch setting and the `ocenv` problem.
+- **Launch per workspace**: settled in the spaces spec. A harness names a launcher command, set in the user
+  configuration, a project or a bot and chosen per session, and a launcher may start a container; docket has
+  no container feature of its own. Still open: a sandbox that outlives a session (a container per workspace).
 - **Going deep into a sandbox**: the terminal opens inside the container, not on the host; my editor reaches its files through the mount.
 - **Discovery adapters** must look inside the sandbox to find sessions I start there.
 - **Bots**: a bot's own sessions run somewhere too. If a bot's folder is launched the same way as a workspace,
@@ -34,9 +37,11 @@ Decided: several machines from the start, the laptop one of them, one machine in
 - **Throttling**: "I have to stay the throttle" did not come up again. Does a bot need a limit on work in flight
   (open workspaces, PRs waiting for my review), or is my notification stack enough of a brake?
 - **Conversation mapping**: how does the ADE know a Teams message belongs to an existing bot thread?
-- **Memory guard**: how threads of one bot avoid clobbering its memory files.
-- **Where bot folders live**: in a project's git repository, in my own git repository of bots, or machine-local?
-- **Bot and workspace as one mechanism**: both are folders with sessions. Worth unifying, or kept apart?
+- **Memory guard**: settled in the spaces spec: not guarded. A new bot's `AGENTS.md` asks its sessions to keep
+  edits to `memory/` small and to read a file again right before changing it.
+- **Where bot folders live**: settled in the spaces spec: anywhere, found through the inventory of paths and globs,
+  including a repository of their own.
+- **Bot and workspace as one mechanism**: settled in the spaces spec: both are spaces, folders in which sessions run.
 
 ## 4. Beyond chat messages
 
@@ -52,8 +57,9 @@ Per-harness adapters may find sessions I start by hand in a workspace.
 
 ## 6. Configuration layout
 
-Settled: files, CLI first, layers for shared, machine-local and runtime.
-Open: the concrete layout, especially machine-local settings per machine (accounts, `ocenv`-style environments,
+Settled: files, CLI first, layers for shared, machine-local and runtime. The spaces spec sets the user configuration,
+`docket.toml` and `bot.toml`; the files docket writes are in [files.md](files.md).
+Open: the layout across machines, especially machine-local settings per machine (accounts, `ocenv`-style environments,
 harness commands) and credentials per bot.
 
 ## 7. Scope: me alone, or a team?
@@ -64,7 +70,7 @@ on the same machines and bots, or is it personal by design?
 
 ## 8. Smaller questions
 
-- **One harness per project**: docket required it. With ACP hosting, is it still needed?
+- **One harness per project**: settled in the spaces spec: no; the harness is chosen per session.
 - **Measuring**: how would I know the ADE helps? Work in flight at once, time agents wait on me,
   how often I must open a session to understand what a bot did.
 - **Absorption check**: harnesses are moving towards long-lived agents and remote control. Re-check which parts they absorb.
@@ -72,6 +78,8 @@ on the same machines and bots, or is it personal by design?
 ## Next steps
 
 1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
-2. Decide the topology of machines and where bots live (2, 3).
-3. Spike on one machine: one bot that creates a workspace from a project, starts ACP agents that message it
-   through a CLI, and notifies me only when it needs me.
+2. Decide the topology of machines (2).
+3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
+   [GUI spec](specs/gui.md), built on one machine. Next is test-driving it.
+4. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
+   gets recorded.
