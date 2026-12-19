@@ -1,0 +1,452 @@
+//! The bridge and its security (docs/specs/gui.md, "The bridge", "Security"), against a real `dk serve`
+//! with the fake agent.
+
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
+use common::Env;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+use std::sync::Once;
+use std::time::{Duration, Instant};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::Message;
+
+const NOT_RUNNING: &str = "dk serve is not running; start it with dk serve";
+
+/// `dk` is a binary of the core package; build it when only docket-web's tests are run.
+fn build_dk() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let st = Command::new(cargo)
+            .args(["build", "-q", "-p", "docket", "--bin", "dk"])
+            .status()
+            .unwrap();
+        assert!(st.success(), "building dk failed");
+    });
+}
+
+struct Web {
+    child: Child,
+    port: u16,
+    token: String,
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn web_cmd(e: &Env) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_dk-web"));
+    let root = e.root();
+    c.env("HOME", root.join("home"))
+        .env("DOCKET_CONFIG_DIR", root.join("config"))
+        .env("DOCKET_STATE_DIR", root.join("state"))
+        .env_remove("DOCKET_SESSION")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_CONFIG_HOME");
+    c
+}
+
+fn start_web(e: &Env) -> Web {
+    let mut child = web_cmd(e)
+        .args(["--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let url = line
+        .trim()
+        .strip_prefix("dk-web on ")
+        .unwrap_or_else(|| panic!("unexpected first line: {line:?}"))
+        .to_string();
+    let rest = url.strip_prefix("http://127.0.0.1:").unwrap();
+    let (port, query) = rest.split_once("/?token=").unwrap();
+    Web {
+        child,
+        port: port.parse().unwrap(),
+        token: query.to_string(),
+    }
+}
+
+struct Resp {
+    status: u16,
+    head: String,
+    body: String,
+}
+
+impl Resp {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("not JSON ({e}): {}", self.body))
+    }
+}
+
+fn http(port: u16, method: &str, path: &str, headers: &[(&str, String)], body: &str) -> Resp {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+        req.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    req.push_str(body);
+    s.write_all(req.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let raw = String::from_utf8_lossy(&raw).to_string();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    Resp {
+        status,
+        head: head.to_string(),
+        body: body.to_string(),
+    }
+}
+
+fn cookie(w: &Web) -> (&'static str, String) {
+    ("Cookie", format!("dk_token={}", w.token))
+}
+
+fn api(w: &Web, req: Value) -> Resp {
+    http(w.port, "POST", "/api/op", &[cookie(w)], &req.to_string())
+}
+
+type Ws = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
+
+fn ws_connect(w: &Web, origin: Option<&str>, with_cookie: bool) -> Result<Ws, tungstenite::Error> {
+    let mut req = format!("ws://127.0.0.1:{}/api/stream", w.port)
+        .into_client_request()
+        .unwrap();
+    if let Some(o) = origin {
+        req.headers_mut().insert("Origin", o.parse().unwrap());
+    }
+    if with_cookie {
+        req.headers_mut()
+            .insert("Cookie", format!("dk_token={}", w.token).parse().unwrap());
+    }
+    let (ws, _) = tungstenite::connect(req)?;
+    if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws.get_ref() {
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    }
+    Ok(ws)
+}
+
+fn own_origin(w: &Web) -> String {
+    format!("http://127.0.0.1:{}", w.port)
+}
+
+/// Messages until one satisfies `f`; panics when the stream closes first.
+fn ws_until(ws: &mut Ws, what: &str, f: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        match ws.read() {
+            Ok(Message::Text(t)) => {
+                let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                let hit = f(&v);
+                seen.push(v);
+                if hit {
+                    return seen;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => panic!("stream ended ({e}) before {what}; saw {seen:#?}"),
+        }
+    }
+    panic!("timed out waiting for {what}; saw {seen:#?}");
+}
+
+fn serving() -> Env {
+    build_dk();
+    Env::serving()
+}
+
+#[test]
+fn without_the_cookie_every_request_is_refused_with_401() {
+    let e = serving();
+    let w = start_web(&e);
+    assert_eq!(http(w.port, "GET", "/", &[], "").status, 401);
+    assert_eq!(http(w.port, "GET", "/app.js", &[], "").status, 401);
+    assert_eq!(
+        http(w.port, "POST", "/api/op", &[], r#"{"op":"ping"}"#).status,
+        401
+    );
+    let bad = ("Cookie", "dk_token=0000".to_string());
+    assert_eq!(http(w.port, "GET", "/", &[bad], "").status, 401);
+    assert_eq!(http(w.port, "GET", "/?token=nope", &[], "").status, 401);
+    match ws_connect(&w, Some(&own_origin(&w)), false) {
+        Err(tungstenite::Error::Http(r)) => assert_eq!(r.status(), 401),
+        other => panic!("expected 401, got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn the_token_url_sets_the_cookie_and_redirects() {
+    let e = serving();
+    let w = start_web(&e);
+    let r = http(w.port, "GET", &format!("/?token={}", w.token), &[], "");
+    assert_eq!(r.status, 303, "{}", r.head);
+    let head = r.head.to_ascii_lowercase();
+    assert!(
+        head.contains("location: /\r\n") || head.ends_with("location: /"),
+        "{}",
+        r.head
+    );
+    assert!(
+        r.head.contains(&format!(
+            "dk_token={}; HttpOnly; SameSite=Strict; Path=/",
+            w.token
+        )),
+        "{}",
+        r.head
+    );
+    let page = http(w.port, "GET", "/", &[cookie(&w)], "");
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("/app.js"));
+    for f in [
+        "/app.js",
+        "/style.css",
+        "/vendor/preact-htm.js",
+        "/vendor/marked.js",
+        "/vendor/purify.js",
+    ] {
+        assert_eq!(http(w.port, "GET", f, &[cookie(&w)], "").status, 200, "{f}");
+    }
+}
+
+#[test]
+fn a_foreign_host_is_refused_with_403() {
+    let e = serving();
+    let w = start_web(&e);
+    for host in [
+        "evil.example:7766".to_string(),
+        format!("evil.example:{}", w.port),
+        "127.0.0.1".into(),
+    ] {
+        let r = http(
+            w.port,
+            "GET",
+            &format!("/?token={}", w.token),
+            &[("Host", host.clone())],
+            "",
+        );
+        assert_eq!(r.status, 403, "{host}");
+        let r = http(
+            w.port,
+            "POST",
+            "/api/op",
+            &[("Host", host.clone()), cookie(&w)],
+            r#"{"op":"ping"}"#,
+        );
+        assert_eq!(r.status, 403, "{host}");
+    }
+    let ok = http(
+        w.port,
+        "GET",
+        "/",
+        &[("Host", format!("localhost:{}", w.port)), cookie(&w)],
+        "",
+    );
+    assert_eq!(ok.status, 200);
+}
+
+#[test]
+fn a_foreign_origin_on_the_websocket_is_refused_with_403() {
+    let e = serving();
+    let w = start_web(&e);
+    for origin in [
+        Some("http://evil.example"),
+        Some("http://127.0.0.1:1"),
+        None,
+    ] {
+        match ws_connect(&w, origin, true) {
+            Err(tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403, "{origin:?}"),
+            other => panic!("expected 403 for {origin:?}, got {:?}", other.map(|_| ())),
+        }
+    }
+    let local = format!("http://localhost:{}", w.port);
+    ws_connect(&w, Some(&local), true).unwrap();
+}
+
+#[test]
+fn api_op_passes_requests_through_as_me() {
+    let e = serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    let w = start_web(&e);
+    assert_eq!(
+        api(&w, json!({"op": "ping"})).json(),
+        json!({"ok": true, "data": "pong"})
+    );
+
+    // A ctx from the page is replaced: dk-web always acts as me.
+    let r = api(
+        &w,
+        json!({"op": "session_new", "space": "w", "project": p, "ctx": {"caller": "bot:sneaky"}}),
+    );
+    assert_eq!(r.status, 200);
+    let v = r.json();
+    assert_eq!(v["ok"], true, "{v}");
+    let id = v["data"].as_str().unwrap().to_string();
+    let rec = e.record(&p.join("workspaces/w"), &id);
+    assert_eq!(rec["started_by"].as_str(), Some("me"));
+
+    // The core's response comes back unchanged, errors included.
+    let ls = api(&w, json!({"op": "session_ls", "space": "w", "project": p})).json();
+    assert_eq!(ls["ok"], true);
+    assert_eq!(ls["data"][0]["sessions"][0]["id"], id.as_str());
+    assert!(e
+        .dk_in(&p, &["session", "ls"])
+        .stdout
+        .contains(ls["data"][0]["sessions"][0]["handle"].as_str().unwrap()));
+    let err = api(&w, json!({"op": "session_send", "id": "nope", "text": "x"}));
+    assert_eq!(err.status, 200);
+    assert_eq!(err.json()["ok"], false);
+    assert!(err.json()["error"].is_string());
+
+    let bad = http(w.port, "POST", "/api/op", &[cookie(&w)], "not json");
+    assert_eq!(bad.status, 400);
+    let streaming = api(&w, json!({"op": "watch"}));
+    assert_eq!(streaming.status, 400);
+}
+
+#[test]
+fn api_op_gives_503_when_dk_serve_is_down() {
+    let mut e = serving();
+    let w = start_web(&e);
+    e.kill_serve();
+    let r = api(&w, json!({"op": "ping"}));
+    assert_eq!(r.status, 503);
+    assert_eq!(r.json(), json!({"ok": false, "error": NOT_RUNNING}));
+    e.start_serve();
+    assert_eq!(api(&w, json!({"op": "ping"})).status, 200);
+}
+
+#[test]
+fn a_websocket_attach_relays_replay_live_updates_and_prompts() {
+    let e = serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    let id = Env::id(&e.dk_in(&p, &["session", "new", "w", "--prompt", "first"]));
+    e.until("the first turn", || {
+        e.log(&p.join("workspaces/w"), &id)
+            .iter()
+            .any(|l| l.to_string().contains("echo: first"))
+    });
+    let w = start_web(&e);
+    let mut ws = ws_connect(&w, Some(&own_origin(&w)), true).unwrap();
+    ws.send(Message::Text(
+        json!({"op": "attach", "id": id}).to_string().into(),
+    ))
+    .unwrap();
+    let seen = ws_until(&mut ws, "attached", |v| v["type"] == "attached");
+    let replay = serde_json::to_string(&seen).unwrap();
+    assert!(replay.contains("echo: first"), "{replay}");
+    assert!(replay.contains("user_message_chunk"), "{replay}");
+
+    ws.send(Message::Text(
+        json!({"op": "prompt", "pid": 1, "blocks": [{"type": "text", "text": "second"}]})
+            .to_string()
+            .into(),
+    ))
+    .unwrap();
+    let seen = ws_until(&mut ws, "the end of the turn", |v| {
+        v["type"] == "end" && v["pid"] == 1
+    });
+    let live = serde_json::to_string(&seen).unwrap();
+    assert!(live.contains("echo: second"), "{live}");
+    assert_eq!(seen.last().unwrap()["stopReason"], "end_turn");
+}
+
+#[test]
+fn a_websocket_watch_streams_snapshots() {
+    let e = serving();
+    e.bot("po");
+    let w = start_web(&e);
+    let mut ws = ws_connect(&w, Some(&own_origin(&w)), true).unwrap();
+    ws.send(Message::Text(json!({"op": "watch"}).to_string().into()))
+        .unwrap();
+    let seen = ws_until(&mut ws, "a snapshot", |v| v["type"] == "snapshot");
+    assert_eq!(seen.last().unwrap()["snapshot"]["bots"][0]["name"], "po");
+}
+
+#[test]
+fn a_websocket_without_dk_serve_gets_fatal_and_closes() {
+    let mut e = serving();
+    let w = start_web(&e);
+    e.kill_serve();
+    let mut ws = ws_connect(&w, Some(&own_origin(&w)), true).unwrap();
+    ws.send(Message::Text(json!({"op": "watch"}).to_string().into()))
+        .unwrap();
+    let seen = ws_until(&mut ws, "fatal", |v| v["type"] == "fatal");
+    assert_eq!(seen.last().unwrap()["message"], NOT_RUNNING);
+    let closed = loop {
+        match ws.read() {
+            Ok(Message::Close(_)) | Err(_) => break true,
+            Ok(_) => {}
+        }
+    };
+    assert!(closed);
+}
+
+#[test]
+fn the_websocket_closes_when_dk_serve_stops() {
+    let mut e = serving();
+    let w = start_web(&e);
+    let mut ws = ws_connect(&w, Some(&own_origin(&w)), true).unwrap();
+    ws.send(Message::Text(json!({"op": "watch"}).to_string().into()))
+        .unwrap();
+    ws_until(&mut ws, "a snapshot", |v| v["type"] == "snapshot");
+    e.kill_serve();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match ws.read() {
+            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(_) => assert!(Instant::now() < deadline, "the WebSocket stayed open"),
+        }
+    }
+}
+
+#[test]
+fn the_token_is_kept_with_mode_0600_and_reused() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = serving();
+    let first = start_web(&e).token.clone();
+    assert_eq!(first.len(), 64);
+    let path = e.root().join("state/web-token");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), first);
+    assert_eq!(start_web(&e).token, first);
+}
+
+#[test]
+fn dk_web_refuses_to_start_inside_a_session() {
+    build_dk();
+    let e = Env::new();
+    let out = web_cmd(&e)
+        .env("DOCKET_SESSION", "3f9a1c2b7d10")
+        .args(["--port", "0"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("dk-web refuses to start inside a session")
+    );
+}

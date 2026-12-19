@@ -47,8 +47,15 @@ impl From<Output> for Out {
     }
 }
 
+/// The `dk` binary: Cargo's for the core's tests; for docket-web's, the one built next to `dk-web`.
 pub fn dk_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_dk"))
+    if let Some(p) = option_env!("CARGO_BIN_EXE_dk") {
+        return PathBuf::from(p);
+    }
+    match option_env!("CARGO_BIN_EXE_dk-web") {
+        Some(p) => PathBuf::from(p).with_file_name("dk"),
+        None => panic!("neither dk nor dk-web is built for these tests"),
+    }
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {

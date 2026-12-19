@@ -1,0 +1,11 @@
+{
+  "name": "docket-web-e2e",
+  "private": true,
+  "description": "Playwright tests for dk-web against dk serve with the fake agent (docs/specs/gui.md)",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}
