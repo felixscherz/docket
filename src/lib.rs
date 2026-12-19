@@ -7,6 +7,7 @@ pub mod client;
 pub mod config;
 pub mod events;
 pub mod fake_agent;
+pub mod forge;
 pub mod git;
 pub mod host;
 pub mod inventory;

@@ -65,12 +65,26 @@ pub struct UserConfig {
     pub on: Vec<Handler>,
     #[serde(default)]
     pub before_delete: Vec<Hook>,
+    /// Spike: how often `dk serve` polls the forge for workspaces' PRs (docs/spikes/prs.md).
+    #[serde(default)]
+    pub forge: ForgeSettings,
+}
+
+/// Spike (docs/spikes/prs.md): `[forge]` in the user configuration.
+#[derive(Deserialize, Default, Clone, Debug)]
+pub struct ForgeSettings {
+    /// Seconds between polls; 0 turns polling off. Default 60.
+    #[serde(default)]
+    pub interval: Option<u64>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
 pub struct RepoConfig {
     #[serde(default)]
     pub base: Option<String>,
+    /// Spike: the forge CLI for this repository (`gh`, `glab` or `none`); found from the remote when unset.
+    #[serde(default)]
+    pub forge: Option<String>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -79,6 +93,9 @@ pub struct ProjectConfig {
     pub repositories: Option<String>,
     #[serde(default)]
     pub harness: Option<String>,
+    /// Spike: the forge CLI for every repository of the project (`gh`, `glab` or `none`).
+    #[serde(default)]
+    pub forge: Option<String>,
     #[serde(default)]
     pub repos: BTreeMap<String, RepoConfig>,
     #[serde(default)]

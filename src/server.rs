@@ -66,6 +66,8 @@ pub async fn serve() -> Result<()> {
     ));
     let host = Arc::new(Host::new());
     host.sweep();
+    // Spike (docs/spikes/prs.md): poll the forge for every workspace's PRs.
+    tokio::spawn(crate::forge::poller());
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
@@ -353,6 +355,23 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
                 json!({"text": req["text"], "from": ctx.caller}),
             );
             data("notified")
+        }
+        // Spike (docs/spikes/prs.md).
+        "pr_ls" => {
+            let cfg = user()?;
+            let spaces = match s(req, "workspace") {
+                Some(w) => vec![space::parse_space(
+                    &cfg,
+                    &w,
+                    s(req, "project").as_deref(),
+                    &ctx.cwd,
+                )?],
+                None => crate::forge::all_workspaces(),
+            };
+            if spaces.iter().any(|sp| sp.kind != Kind::Workspace) {
+                bail!("PRs are tracked for workspaces only");
+            }
+            data(crate::forge::pr_ls(spaces, req["refresh"].as_bool().unwrap_or(false)).await?)
         }
         "acp_new" => acp_new(host, req, ctx).await,
         "acp_list" => {
@@ -770,7 +789,9 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                 list.push(match s.workspace_toml() {
                     Ok(w) => json!({"slug": w.slug, "title": w.title, "state": w.state,
                         "created_by": w.created_by, "repos": w.repos.keys().collect::<Vec<_>>(),
-                        "sessions": sessions}),
+                        "sessions": sessions,
+                        // Spike: docs/spikes/prs.md.
+                        "prs": crate::forge::read(&s)}),
                     Err(_) => json!({"slug": s.name, "state": "unreadable", "sessions": sessions}),
                 });
             }

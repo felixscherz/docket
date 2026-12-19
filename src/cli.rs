@@ -50,6 +50,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SessionCmd,
     },
+    /// PRs of workspaces' branches, polled from gh or glab (a spike: docs/spikes/prs.md).
+    Pr {
+        #[command(subcommand)]
+        cmd: PrCmd,
+    },
     /// Send a notification (a `notify` event) from the caller.
     Notify { text: Vec<String> },
     /// Stream snapshots of every bot, workspace and session, and every event, as JSON lines.
@@ -80,6 +85,23 @@ enum RepoCmd {
         url: String,
         #[arg(long)]
         project: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PrCmd {
+    /// List the PRs found for one workspace, or for every active one.
+    Ls {
+        /// A workspace slug.
+        workspace: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+        /// Ask the forge now instead of showing the last poll.
+        #[arg(long)]
+        refresh: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -259,6 +281,7 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Project { cmd } => project(cmd),
         Cmd::Bot { cmd } => bot(cmd),
         Cmd::Session { cmd } => session(cmd),
+        Cmd::Pr { cmd } => pr(cmd),
         Cmd::Notify { text } => simple(json!({"op": "notify", "text": text.join(" ")})),
         Cmd::Watch => watch(),
         Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
@@ -402,6 +425,62 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             force,
         } => simple(json!({"op": "ws_rm", "slug": slug, "project": project, "force": force})),
     }
+}
+
+fn pr(cmd: PrCmd) -> Result<i32> {
+    let PrCmd::Ls {
+        workspace,
+        project,
+        refresh,
+        json: as_json,
+    } = cmd;
+    let v = request(
+        json!({"op": "pr_ls", "workspace": workspace, "project": project, "refresh": refresh}),
+    )?;
+    if as_json {
+        print_data(&v);
+        return Ok(0);
+    }
+    let str_of = |v: &Value| v.as_str().unwrap_or("").to_string();
+    for w in v.as_array().cloned().unwrap_or_default() {
+        let checked = w["checked"].as_str().unwrap_or("never");
+        println!("{} (checked {checked})", str_of(&w["workspace"]));
+        if let Some(e) = w["error"].as_str() {
+            println!("  error: {e}");
+        }
+        for (repo, r) in w["repos"].as_object().cloned().unwrap_or_default() {
+            if let Some(e) = r["error"].as_str() {
+                println!("  {repo:<20} error: {e}");
+                continue;
+            }
+            if let Some(n) = r["note"].as_str() {
+                println!("  {repo:<20} {n}");
+                continue;
+            }
+            let prs = r["prs"].as_array().cloned().unwrap_or_default();
+            if prs.is_empty() {
+                println!("  {repo:<20} no PR for {}", str_of(&r["branch"]));
+            }
+            for p in prs {
+                let mut state = str_of(&p["state"]);
+                if p["draft"].as_bool() == Some(true) && state == "open" {
+                    state = "draft".into();
+                }
+                let extra: Vec<String> = [&p["checks"], &p["review"]]
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect();
+                println!(
+                    "  {repo:<20} #{:<6} {state:<7} {:<16} {}  {}",
+                    p["number"],
+                    extra.join(","),
+                    str_of(&p["title"]),
+                    str_of(&p["url"])
+                );
+            }
+        }
+    }
+    Ok(0)
 }
 
 fn project(cmd: ProjectCmd) -> Result<i32> {
