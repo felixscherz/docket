@@ -104,6 +104,26 @@ bot (new, or forked from its main session). Questions they raise:
 - **Bot sessions.** A bot can now have sessions I start, besides those it starts. Do they need a name or a purpose,
   so I can tell them apart from its main session and from each other?
 
+## 10. From Orca's features
+
+What Orca does that docket may take up later ([research/orca-features.md](research/orca-features.md)); decided
+on 2026-12-19 in [decisions.md](decisions.md).
+
+- **Links and tags on workspaces** (next to design). URLs attached to a workspace and found by reverse lookup, so a
+  PR link finds the workspace that works on it. How are URLs matched (a PR's URL against its branch, normalised
+  forms, GitHub Enterprise hosts)? Are tags the general form, with URLs a kind of tag, and how are they searched?
+  Who attaches them: `dk ws new --ref`, bots, the PR poller? Does `ref` in `workspace.toml` become a list?
+- **Telling agents they run in docket.** An agent in a workspace does not know docket started it, so it cannot
+  report a status line or use `dk` unprompted. This comes before a status line per workspace.
+- **What is "in flight".** A view of all work in flight (`dk ps`) needs a definition first: open sessions, open PRs,
+  workspaces not deleted?
+- **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers
+  would implement a search interface of their own; it could become a bridge that onboards outside sessions into
+  docket (see 5).
+- **Workspaces from existing branches or PRs.** Which branches a workspace may check out, and that deleting it
+  never deletes a branch it did not create.
+- **Schedules** go with triggers.
+
 ## Next steps
 
 1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).

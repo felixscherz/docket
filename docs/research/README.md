@@ -22,6 +22,7 @@ Started 2026-12-18 from docket, a day with Orca, the Infinitary demo, and my not
 9. [../spikes/acp-proxy.md](../spikes/acp-proxy.md): docket sessions exposed over ACP, used from Toad alongside another client.
 10. [../spikes/tui-handover.md](../spikes/tui-handover.md): handing a hosted session to the harness's own TUI and back,
     with hooks and plugins for notifications.
+11. [orca-features.md](orca-features.md): Orca's features against docket on 2026-12-19, with my verdicts.
 
 ## Working definition
 
