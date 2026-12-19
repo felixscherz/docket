@@ -216,6 +216,7 @@ function Sidebar({ snap, active, open, needsCount, up }) {
                 ${w.state === 'active' && html`<button class="mini" disabled=${!up} title="New session"
                     onClick=${() => setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`)}>+</button>`}
               </div>
+              <${Prs} prs=${w.prs} />
               ${form === `${p.path}/${w.slug}` && html`<${NewSession} project=${p.path} slug=${w.slug} up=${up}
                   done=${(id) => { setForm(null); open(id); }} />`}
               ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="l3" active=${active} open=${open} key=${s.id} />`)}
@@ -259,6 +260,29 @@ function BotRows({ b, active, open, up }) {
       ${err && html`<div class="row l2 state">${err}</div>`}
       ${b.sessions.filter((s) => !s.main).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} key=${s.id} />`)}
     </div>`;
+}
+
+// ---------- spike: PRs (docs/spikes/prs.md) ----------
+
+function Prs({ prs }) {
+  const repos = Object.entries(prs?.repos || {});
+  const items = [];
+  for (const [repo, r] of repos) {
+    if (r.error) {
+      items.push(html`<span class="pr err" title=${r.error} key=${repo}>${repo}: forge error</span>`);
+      continue;
+    }
+    for (const pr of r.prs || []) {
+      const state = pr.draft && pr.state === 'open' ? 'draft' : pr.state;
+      const checks = { pass: '✓', fail: '✗', pending: '…' }[pr.checks] || '';
+      const label = repos.length > 1 ? `${repo}#${pr.number}` : `#${pr.number}`;
+      items.push(html`<a class=${`pr ${state}`} href=${pr.url} target="_blank" rel="noopener"
+          title=${`${pr.title}\n${state}${pr.review ? ` · ${pr.review.replace('_', ' ')}` : ''}${pr.checks ? ` · checks ${pr.checks}` : ''}`}
+          key=${`${repo}-${pr.number}`} data-testid="pr">${label} ${state}${checks && html` <span class=${`checks ${pr.checks}`}>${checks}</span>`}</a>`);
+    }
+  }
+  if (items.length === 0) return null;
+  return html`<div class="prs" title=${prs.checked ? `checked ${new Date(prs.checked).toLocaleTimeString()}` : ''}>${items}</div>`;
 }
 
 function NewSession({ project, slug, up, done }) {

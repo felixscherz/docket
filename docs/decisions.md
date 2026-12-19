@@ -139,3 +139,13 @@ A decision is revised by a later dated entry, not silently edited.
   is unchanged; the GUI (`dk-web`, a separate crate and process, a web UI on localhost) is one client of the core
   among others, with bots and projects in a sidebar, chats in tabs, and a "needs you" view.
   The design is docket's `docs/specs/gui.md`.
+
+## 2026-12-19, before the test drive
+
+- **Spike features before designing further.** A first try showed docket is not yet useful enough for serious
+  work. PR tracking and a terminal in the GUI are built as spikes, without specs, so a real test drive can give
+  feedback; their design is revisited afterwards ([spikes/prs.md](spikes/prs.md)). Triggers and messaging, several machines, discovery adapters and
+  per-bot credentials wait until after the test drive.
+- **The sandbox is the workspace.** A sandbox, when there is one, outlives sessions; terminals and sessions run
+  in it. This leans open question 1 towards a container per workspace.
+- **PRs are polled through `gh` and `glab`** for now, from the branches of a workspace's worktrees.

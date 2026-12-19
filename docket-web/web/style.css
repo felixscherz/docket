@@ -133,3 +133,18 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
 .entry .where { color: var(--dim); font-size: 12px; }
 .entry .what { margin-top: 3px; }
 .entry .actions { float: right; }
+
+/* Spike: PRs (docs/spikes/prs.md) */
+.prs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 4px 42px; }
+.pr {
+  font-size: 11px; border: 1px solid var(--line); border-radius: 9px; padding: 0 7px;
+  color: var(--dim); text-decoration: none; white-space: nowrap;
+}
+.pr:hover { border-color: var(--dim); }
+.pr.open { color: var(--ok); border-color: #2f5a40; }
+.pr.draft { color: var(--dim); }
+.pr.merged { color: #b48cff; border-color: #4b3a6b; }
+.pr.closed { color: var(--bad); border-color: #6b2f2f; }
+.pr.err { color: var(--bad); cursor: help; }
+.pr .checks.fail { color: var(--bad); }
+.pr .checks.pending { color: var(--wait); }
