@@ -21,9 +21,10 @@ which create **workspaces** from **projects**, start agents there and follow the
 while I can always go into a workspace myself. Bots and workspaces turned out to have the same shape:
 a folder in which several agent sessions run.
 
-The vision is `docs/vision.md`. The decisions and research behind it are in the `what-are-ades` repository
-(`~/workspaces/personal/what-are-ades/docs/`): `decisions.md`, `bots.md`, `days.md`,
-`protocol-brief.md` and `spike-ahp.md`. They explain why; this spec says what to build.
+The vision is `docs/vision.md`. The decisions and research behind it are
+[`docs/decisions.md`](../decisions.md), [`research/bots.md`](../research/bots.md),
+[`research/days.md`](../research/days.md), [`research/protocol-brief.md`](../research/protocol-brief.md)
+and [`spikes/ahp.md`](../spikes/ahp.md). They explain why; this spec says what to build.
 
 ## Reasoning
 
@@ -55,12 +56,12 @@ The vision is `docs/vision.md`. The decisions and research behind it are in the 
 - **Placeholders in launcher arguments.** A second syntax; environment variables are simpler and scriptable.
 - **A built-in chat (`dk chat`).** A chat UI docket would build and keep improving; ACP clients (Toad in the
   terminal, CodeCompanion in Neovim, Zed) already are one, and `dk acp` lets them attach (spiked:
-  `what-are-ades/docs/spike-acp-proxy.md`).
+  [`docs/spikes/acp-proxy.md`](../spikes/acp-proxy.md)).
 - **Passing a client's MCP servers and capabilities through `dk acp`.** It would add to a session's context, and a
   session several clients share cannot take its tools from one of them.
 - **Wrapping the harness's TUI while docket keeps hosting the session (as Orca does).** Claude Code silently forks
   and loses a turn, and with opencode nothing stops two turns running at once; a handover releases the session instead
-  (spiked: `what-are-ades/docs/spike-tui-handover.md`).
+  (spiked: [`docs/spikes/tui-handover.md`](../spikes/tui-handover.md)).
 - **Taking a session back from its TUI.** It needs docket to find the TUI's turns in a replay and log them, which
   breaks on compaction, rejected prompts and turns lost in a crash. Work I take into a TUI I finish there.
 - **Notification hooks and plugins for TUIs built into docket.** They are per harness and change between versions;
@@ -637,7 +638,7 @@ listed under "Not in this spec", and this spec says what the build does until th
 - 2026-12-18, fifth review: answers to forms; workspace events carry `created_by` and reach the bot that created the
   workspace; every command needs `dk serve`, and creation runs there too; `DOCKET_TIMEOUT_SCALE`; edge behaviour.
   The fork design was spiked against opencode and Claude Code and works as written
-  (`what-are-ades/docs/spike-ahp.md`, "Moving a fork to its own process").
+  ([`docs/spikes/ahp.md`](../spikes/ahp.md), "Moving a fork to its own process").
 - 2026-12-18, fourth review: the branch starts from nothing but this spec; `dk serve` is started only by me and
   never inside a session, and clears identity variables; projects exist only through the inventory; bot handlers
   see events of sessions the bot started; forking a stopped session; session start takes the lock.

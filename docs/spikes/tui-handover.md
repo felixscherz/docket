@@ -8,11 +8,11 @@ hatch) and take it back, and can it still learn what happens in the session whil
 - Claude Code 2.1.352 (TUI `claude`), ACP through `npx --yes @agentclientprotocol/claude-agent-acp`.
 - opencode v2.6.1 (TUI `opencode`, ACP `opencode acp`). opencode 2 runs a shared background service by default;
   `--standalone` gives the TUI a private server.
-- A raw ACP client ([`spikes/tui/acp.mjs`](../spikes/tui/acp.mjs)) creates, loads and holds sessions. tmux drives
+- A raw ACP client ([`spikes/tui/acp.mjs`](../../spikes/tui/acp.mjs)) creates, loads and holds sessions. tmux drives
   the TUIs headlessly. Throwaway git folders; the user's global config was not changed.
 - Codeword test: PELICAN over ACP, ZEBRA in the TUI (with a file write that needs permission), OTTER in the TUI
   while ACP still holds the session.
-- Per-run notification wiring ([`spikes/tui/workspace-files/`](../spikes/tui/workspace-files/)):
+- Per-run notification wiring ([`spikes/tui/workspace-files/`](../../spikes/tui/workspace-files/)):
   - Claude: `claude --settings <file>` with hooks (SessionStart, UserPromptSubmit, Notification, PermissionRequest,
     Stop, SessionEnd) appending their JSON to a file. `--permission-mode default` forces permission prompts,
     since the user's own settings use `bypassPermissions`.
@@ -20,7 +20,7 @@ hatch) and take it back, and can it still learn what happens in the session whil
     (`export default { id, setup(ctx) }`, events from `ctx.event.subscribe`), plus `opencode.json` setting
     `edit` and `bash` to `ask`.
 
-Logs: [`spikes/tui/logs/`](../spikes/tui/logs/).
+Logs: [`spikes/tui/logs/`](../../spikes/tui/logs/).
 
 ## Results
 

@@ -1,6 +1,6 @@
 # Bots I use or want
 
-Step 1 of the next steps in [challenges.md](challenges.md): concrete bots, to test the bot primitive against.
+Step 1 of the next steps in [open-questions.md](../open-questions.md): concrete bots, to test the bot primitive against.
 From a conversation on 2026-12-18. The first three came out of using Orca; the CI bot is one I want.
 
 ## Lessons from my earlier tools
@@ -9,7 +9,7 @@ How the lessons from Persistent Agents, beehive, Brigade and `bots/psp-maintaine
 
 | Lesson | Status |
 | --- | --- |
-| "I have to stay the throttle." | Open: is the notification stack enough of a brake ([challenges.md](challenges.md), 3)? |
+| "I have to stay the throttle." | Open: is the notification stack enough of a brake ([open-questions.md](../open-questions.md), 3)? |
 | "Agents should talk through tasks, not messages." | Revised: messages over a CLI, betting on models. |
 | "Remembering is searching, not writing notes." | Narrowed: a bot writes memory so a cleared chat can continue. |
 | Persistent Agents was about keeping information, not agents. | Answered: the value is the bot's responsibility and delegation. |
@@ -61,7 +61,7 @@ How the lessons from Persistent Agents, beehive, Brigade and `bots/psp-maintaine
   CI data for the CI owner). Wiring this up was the hard part in Orca.
 - **Bots create workspaces.** The product owner made one per ticket, the CI owner would make one per improvement.
   The bot that creates a workspace knows why it exists, and the ticket holds the intent.
-  This may be the answer to "recording intent" (challenges, section 2).
+  This may be the answer to "recording intent" (open questions, section 2).
 - **Bots act as me.** The product owner commented in Jira as me. That is authority, and it needs a rule.
 - **The meta bots partly exist because Orca's configuration was hard.** If bots and configuration are files,
   "create a bot" and "record a workaround" become edits to those files. Then the setup partner and the bot creator

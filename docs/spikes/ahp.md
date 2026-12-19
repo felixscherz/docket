@@ -1,8 +1,8 @@
 # Spike: AHP in front of Claude Code and opencode
 
-Run on 2026-12-18 to check the recommendation in [protocol-brief.md](protocol-brief.md):
+Run on 2026-12-18 to check the recommendation in [protocol-brief.md](../research/protocol-brief.md):
 build on AHP, with the ADE's own concepts in a layer beside it.
-Scripts and config are in [`spikes/ahp/`](../spikes/ahp/).
+Scripts and config are in [`spikes/ahp/`](../../spikes/ahp/).
 
 ## Setup
 
@@ -48,7 +48,7 @@ This confirms the direction: build on AHP. [decisions: "Build on AHP or somethin
 
 **One chat per session is not a problem.** A bot's threads are separate sessions in the bot's folder, and the ADE marks
 one of them as the main session. Threads share what they know through the bot's memory files, not a shared conversation,
-which is what was decided for bots anyway ([bots.md](bots.md), round 4). A bot then has the same shape as a workspace:
+which is what was decided for bots anyway ([bots.md](../research/bots.md), round 4). A bot then has the same shape as a workspace:
 a folder with sessions.
 
 The gateway is a good reference and could be a starting point (MIT, small, readable), but depending on it as is would
@@ -64,7 +64,7 @@ That fits the non-goal on configuring harnesses: the project's workspace setup d
 
 ## Fork, tested directly over ACP
 
-`session/fork` was tested without the gateway, with a raw ACP client ([`spikes/ahp/fork.mjs`](../spikes/ahp/fork.mjs)):
+`session/fork` was tested without the gateway, with a raw ACP client ([`spikes/ahp/fork.mjs`](../../spikes/ahp/fork.mjs)):
 tell the main session a codeword, fork it, ask the fork, change the codeword in the fork, ask both.
 
 | | opencode | Claude Code (adapter) |
@@ -85,7 +85,7 @@ Also seen in the capabilities: both advertise `list`, `resume`, `close`, `delete
 The spaces spec in docket gives every session its own agent process. A fork is made in the source's process, so it
 has to move: fork there, close the fork there, and load it in a new process. A stopped session is forked by loading
 it in a temporary process only for the fork. Tested with
-[`spikes/ahp/fork-handover.mjs`](../spikes/ahp/fork-handover.mjs) (opencode 2.6.1, Claude Code adapter via `npx`).
+[`spikes/ahp/fork-handover.mjs`](../../spikes/ahp/fork-handover.mjs) (opencode 2.6.1, Claude Code adapter via `npx`).
 
 | Step | opencode | Claude Code (adapter) |
 | --- | --- | --- |

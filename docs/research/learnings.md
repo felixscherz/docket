@@ -65,7 +65,7 @@ What got in the way:
 ## The tools I built and dropped
 
 From my notes on the agent tools I have tried. These lessons matter for the ADE because several of them argue against
-ideas I am excited about now (see [challenges.md](challenges.md)).
+ideas I am excited about now (see [open-questions.md](../open-questions.md)).
 
 - **A tool for something an agent can already do gets absorbed**, usually within weeks, by a skill or the harness.
 - **What survived serves the human or the sandbox, not the agent**: stk (my attention), glovebox (containment).
@@ -100,4 +100,4 @@ From my notes on AI engineering:
 - **ACP only** for hosting, instead of wrapping every harness's TUI; per-harness adapters only to discover sessions I start by hand.
 - Primitives: **project → workspace → sessions**, and **bots** on top. No goal primitive.
 
-These became decisions on 2026-12-18: [decisions.md](decisions.md).
+These became decisions on 2026-12-18: [decisions.md](../decisions.md).

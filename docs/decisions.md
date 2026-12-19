@@ -9,7 +9,7 @@ A decision is revised by a later dated entry, not silently edited.
   Using Orca, I mostly talked to bots while they orchestrated agents in the background.
   That kept my attention on what matters and hid the underlying tasks from me.
   This experience outweighs the lessons from Persistent Agents, beehive and Brigade.
-  Those lessons now shape how bots are designed (see [bots.md](bots.md#lessons-from-my-earlier-tools)),
+  Those lessons now shape how bots are designed (see [bots.md](research/bots.md#lessons-from-my-earlier-tools)),
   not whether they exist.
 
 - **No goal primitive.**
@@ -36,7 +36,7 @@ A decision is revised by a later dated entry, not silently edited.
   What lasts: the view across harnesses and projects, my attention, multi-repo workspaces from a shared definition,
   configuration I own as files, and workspace lifecycle (create and tear down).
 
-## 2026-12-18, from the bots conversation ([bots.md](bots.md))
+## 2026-12-18, from the bots conversation ([bots.md](research/bots.md))
 
 - **Bots orchestrate fully.** A bot creates a workspace, briefs agents and starts them, and follows the work.
   The bot that created a workspace, together with the ticket, is the record of why it exists.
@@ -58,7 +58,7 @@ A decision is revised by a later dated entry, not silently edited.
 - **Teardown deletes, even with unpushed or untracked work.** Revises docket's "refuse while work could be lost".
 - **Where a trigger lands is configured per trigger**: a new thread, or an existing conversation (for chat messages).
 
-## 2026-12-18, from the typical day ([days.md](days.md))
+## 2026-12-18, from the typical day ([days.md](research/days.md))
 
 - **Agents run on machines other than my laptop**, so long-running work survives the laptop closing,
   and I can talk to bots from my phone.
@@ -83,13 +83,13 @@ A decision is revised by a later dated entry, not silently edited.
 - **Trust over micromanagement.** A bot filters what reaches me.
 - **Build on AHP or something like it**, extending or implementing it ourselves if needed. The protocol is not where the ADE differs.
 - **Bots act fully, whatever woke them.** A bot with an outside trigger is scoped by whoever creates it.
-  Revises the open question on the "lethal trifecta" in [challenges.md](challenges.md).
+  Revises the open question on the "lethal trifecta" in [open-questions.md](open-questions.md).
 - **Sandboxing belongs to the workspace** *(direction, needs design)*: how a project creates workspaces decides whether
   a workspace is a sandbox and how its agent is launched inside it.
 - **An overview of work in flight, organized by project**: each project lists its workspaces with their state.
 - **A bot is fully described by files**, so bots can set up other bots.
 
-## 2026-12-18, from the AHP spike ([spike-ahp.md](spike-ahp.md))
+## 2026-12-18, from the AHP spike ([spikes/ahp.md](spikes/ahp.md))
 
 - **A bot's threads are separate sessions**, one of them marked by the ADE as the main session. No multiple chats per session needed.
 - **A bot thread may start empty or as a fork of the main session** (ACP `session/fork`, works with opencode and Claude Code).

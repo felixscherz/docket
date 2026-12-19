@@ -8,6 +8,8 @@ so bots can do what you can.
 - [docs/vision.md](docs/vision.md): what it is for and what it will not do
 - [docs/specs/spaces.md](docs/specs/spaces.md): projects, workspaces, bots and their sessions, as built
 - [docs/files.md](docs/files.md): the files docket writes
+- [docs/decisions.md](docs/decisions.md), [docs/open-questions.md](docs/open-questions.md) and
+  [docs/research/](docs/research/): why it looks the way it does, and what is still open
 
 The earlier docket, built around goals, is on `main`.
 
