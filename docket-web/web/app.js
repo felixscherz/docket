@@ -651,14 +651,14 @@ function Needs({ needs, notices, open, dismiss }) {
 
 let nextPid = 1;
 
-// A tool call's fields from a tool_call or tool_call_update: a field that is present replaces the old one.
-// ACP's `kind` (read, edit, …) is kept as `toolKind`, since `kind` is what the chat's items are.
-function toolFields(it, u) {
-  const out = { ...it };
-  for (const k of ['title', 'status', 'content', 'locations', 'rawInput', 'rawOutput']) {
-    if (u[k] !== undefined && u[k] !== null) out[k] = u[k];
+// An ACP tool call with a tool_call, tool_call_update or a permission request's toolCall over it: a field that is
+// present replaces the old one. The chat keeps the tool call as its item's `tool`, apart from the item's own fields,
+// so ACP's fields (its `kind` among them) never overwrite the chat's.
+function mergeTool(tool, u) {
+  const out = { ...tool };
+  for (const [k, v] of Object.entries(u)) {
+    if (k !== 'sessionUpdate' && v !== undefined && v !== null) out[k] = v;
   }
-  if (u.kind) out.toolKind = u.kind;
   return out;
 }
 
@@ -765,9 +765,9 @@ function applyUpdate(items, u) {
       return [...items, { kind, text }];
     }
     case 'tool_call':
-      return [...items, { ...toolFields({}, u), kind: 'tool', id: u.toolCallId, title: u.title || 'tool call', status: u.status || 'pending' }];
+      return [...items, { kind: 'tool', id: u.toolCallId, tool: mergeTool({ title: 'tool call', status: 'pending' }, u) }];
     case 'tool_call_update':
-      return items.map((it) => (it.kind === 'tool' && it.id === u.toolCallId ? toolFields(it, u) : it));
+      return items.map((it) => (it.kind === 'tool' && it.id === u.toolCallId ? { ...it, tool: mergeTool(it.tool, u) } : it));
     case 'plan':
       if (last?.kind === 'plan') return [...items.slice(0, -1), { kind: 'plan', entries: u.entries || [] }];
       return [...items, { kind: 'plan', entries: u.entries || [] }];
@@ -946,9 +946,10 @@ function Item({ it, sessionId, up, patch, tools }) {
     case 'agent': return html`<${Markdown} text=${it.text} />`;
     case 'thought': return html`<details class="msg thought"><summary>Thinking</summary>${it.text}</details>`;
     case 'tool': {
-      const line = html`⚙ ${it.title} <span class=${`st ${it.status}`}>${it.status}</span>${changes(it) && html` <span class="chg">${changes(it)}</span>`}`;
-      if (!hasDetails(it)) return html`<div class="msg tool" data-testid="tool">${line}</div>`;
-      return html`<details class="msg tool" data-testid="tool"><summary>${line}</summary><${ToolDetails} t=${it} /></details>`;
+      const t = it.tool;
+      const line = html`⚙ ${t.title} <span class=${`st ${t.status}`}>${t.status}</span>${changes(t) && html` <span class="chg">${changes(t)}</span>`}`;
+      if (!hasDetails(t)) return html`<div class="msg tool" data-testid="tool">${line}</div>`;
+      return html`<details class="msg tool" data-testid="tool"><summary>${line}</summary><${ToolDetails} t=${t} /></details>`;
     }
     case 'stop': return html`<div class="msg note stop" data-testid="stop-reason">${it.text}</div>`;
     case 'plan':
@@ -958,7 +959,7 @@ function Item({ it, sessionId, up, patch, tools }) {
       // A permission request's tool call: the one already in the chat, with what the request says over it.
       const call = it.params?.toolCall;
       const known = call && tools.find((t) => t.kind === 'tool' && t.id === call.toolCallId);
-      const tool = call ? toolFields(known || {}, call) : null;
+      const tool = call ? mergeTool(known?.tool || {}, call) : null;
       return html`<${RequestCard} it=${it} tool=${tool} sessionId=${sessionId} up=${up} patch=${patch} />`;
     }
     default: return null;
