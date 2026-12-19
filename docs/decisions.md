@@ -132,3 +132,10 @@ A decision is revised by a later dated entry, not silently edited.
 - **Handing a session to its harness's TUI is a one-way escape hatch.** docket releases the session for good and
   never takes it back; work taken into a TUI is finished there. Notification hooks for TUIs live in launcher scripts,
   not in docket.
+
+## 2026-12-19, the GUI
+
+- **The GUI includes chat**, reversing "No built-in chat" for the GUI. The core (`dk serve`, the CLI, `dk acp`)
+  is unchanged; the GUI (`dk-web`, a separate crate and process, a web UI on localhost) is one client of the core
+  among others, with bots and projects in a sidebar, chats in tabs, and a "needs you" view.
+  The design is docket's `docs/specs/gui.md`.
