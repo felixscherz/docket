@@ -1,6 +1,7 @@
 //! `dk acp`: an ACP agent on stdio that relays to sessions hosted by `dk serve`.
 //! Each attached session has its own connection to `dk serve`.
 
+use crate::protocol::{AttachMsg, Request};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -40,8 +41,8 @@ fn note(sid: &str, text: &str) -> Value {
 }
 
 /// One request to `dk serve` on its own connection.
-async fn serve_request(mut req: Value) -> Result<Value, String> {
-    req["ctx"] = crate::client::ctx();
+async fn serve_request(req: Request) -> Result<Value, String> {
+    let req = req.to_line(&crate::client::ctx());
     let stream = UnixStream::connect(crate::paths::socket_path())
         .await
         .map_err(|_| crate::client::NOT_RUNNING.to_string())?;
@@ -147,7 +148,12 @@ async fn client_message(st: Shared, out: mpsc::UnboundedSender<Value>, msg: Valu
                     .cloned()
                     .unwrap_or(json!({"outcome": {"outcome": "cancelled"}}));
                 let _ = w.send(
-                    json!({"op": "answer", "rid": rid, "result": result, "by": "an ACP client"}),
+                    AttachMsg::Answer {
+                        rid: Some(rid),
+                        result,
+                        by: Some("an ACP client".into()),
+                    }
+                    .to_value(),
                 );
             }
         }
@@ -157,9 +163,7 @@ async fn client_message(st: Shared, out: mpsc::UnboundedSender<Value>, msg: Valu
                 s.elicitation = !params["clientCapabilities"]["elicitation"].is_null();
                 (s.target.clone(), s.project.clone())
             };
-            match serve_request(json!({"op": "acp_check", "target": target, "project": project}))
-                .await
-            {
+            match serve_request(Request::AcpCheck { target, project }).await {
                 Ok(_) => {
                     let _ = out.send(rpc_result(&id, json!({
                         "protocolVersion": 1,
@@ -181,9 +185,7 @@ async fn client_message(st: Shared, out: mpsc::UnboundedSender<Value>, msg: Valu
                 let s = st.lock().unwrap();
                 (s.target.clone(), s.project.clone())
             };
-            match serve_request(json!({"op": "acp_new", "target": target, "project": project}))
-                .await
-            {
+            match serve_request(Request::AcpNew { target, project }).await {
                 Ok(v) => {
                     let sid = v["id"].as_str().unwrap_or("").to_string();
                     match attach(
@@ -224,9 +226,7 @@ async fn client_message(st: Shared, out: mpsc::UnboundedSender<Value>, msg: Valu
                 let s = st.lock().unwrap();
                 (s.target.clone(), s.project.clone())
             };
-            match serve_request(json!({"op": "acp_list", "target": target, "project": project}))
-                .await
-            {
+            match serve_request(Request::AcpList { target, project }).await {
                 Ok(v) => {
                     let _ = out.send(rpc_result(&id, json!({"sessions": v})));
                 }
@@ -240,7 +240,13 @@ async fn client_message(st: Shared, out: mpsc::UnboundedSender<Value>, msg: Valu
             let w = st.lock().unwrap().attached.get(&sid).cloned();
             match w {
                 Some(w) => {
-                    let _ = w.send(json!({"op": "prompt", "pid": id, "blocks": params["prompt"]}));
+                    let _ = w.send(
+                        AttachMsg::Prompt {
+                            pid: id,
+                            blocks: params["prompt"].clone(),
+                        }
+                        .to_value(),
+                    );
                 }
                 None => {
                     let _ = out.send(rpc_error(
@@ -254,7 +260,7 @@ async fn client_message(st: Shared, out: mpsc::UnboundedSender<Value>, msg: Valu
         (Some("session/cancel"), None) => {
             let sid = params["sessionId"].as_str().unwrap_or("").to_string();
             if let Some(w) = st.lock().unwrap().attached.get(&sid).cloned() {
-                let _ = w.send(json!({"op": "cancel"}));
+                let _ = w.send(AttachMsg::Cancel.to_value());
             }
         }
         (Some(_), Some(id)) => {
@@ -283,8 +289,14 @@ async fn attach(
         .await
         .map_err(|_| crate::client::NOT_RUNNING.to_string())?;
     let (r, mut w) = stream.into_split();
-    let req = json!({"op": "attach", "id": sid, "replay": replay, "check_space": check_space,
-        "target": target, "project": project, "ctx": crate::client::ctx()});
+    let req = Request::Attach {
+        id: sid.to_string(),
+        replay,
+        check_space,
+        target,
+        project,
+    }
+    .to_line(&crate::client::ctx());
     let mut line = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
     line.push(b'\n');
     w.write_all(&line).await.map_err(|e| e.to_string())?;

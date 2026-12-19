@@ -1,7 +1,8 @@
 //! Talking to `dk serve`. Nothing here starts it.
 
+use crate::protocol::{Ctx, Request};
 use anyhow::{anyhow, bail, Result};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 
@@ -12,18 +13,18 @@ pub fn connect() -> Result<UnixStream> {
 }
 
 /// Who asks and from where, sent with every request.
-pub fn ctx() -> Value {
-    json!({
-        "cwd": std::env::current_dir().unwrap_or_default(),
-        "caller": crate::names::caller(),
-        "session": std::env::var("DOCKET_SESSION").ok(),
-        "dir": std::env::var("DOCKET_DIR").ok(),
-    })
+pub fn ctx() -> Ctx {
+    Ctx {
+        cwd: std::env::current_dir().unwrap_or_default(),
+        caller: crate::names::caller(),
+        session: std::env::var("DOCKET_SESSION").ok(),
+        dir: std::env::var("DOCKET_DIR").ok().map(Into::into),
+    }
 }
 
 /// Send one request and wait for its answer: `(data, exit code)`.
-pub fn request_exit(mut req: Value) -> Result<(Value, Option<i32>)> {
-    req["ctx"] = ctx();
+pub fn request_exit(req: Request) -> Result<(Value, Option<i32>)> {
+    let req = req.to_line(&ctx());
     let mut stream = connect()?;
     let mut line = serde_json::to_vec(&req)?;
     line.push(b'\n');
@@ -48,6 +49,6 @@ pub fn request_exit(mut req: Value) -> Result<(Value, Option<i32>)> {
     }
 }
 
-pub fn request(req: Value) -> Result<Value> {
+pub fn request(req: Request) -> Result<Value> {
     Ok(request_exit(req)?.0)
 }

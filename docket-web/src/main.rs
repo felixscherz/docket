@@ -12,6 +12,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use clap::Parser;
 use docket::client::NOT_RUNNING;
+use docket::protocol::{self, Ctx};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::io::Read;
@@ -253,10 +254,11 @@ fn with_ctx(text: &str) -> Result<Value> {
     if !obj.get("op").is_some_and(Value::is_string) {
         bail!("a request needs op");
     }
-    obj.insert(
-        "ctx".into(),
-        json!({"cwd": docket::paths::home(), "caller": "me", "session": null, "dir": null}),
-    );
+    let ctx = Ctx {
+        cwd: docket::paths::home(),
+        ..Ctx::default()
+    };
+    obj.insert("ctx".into(), serde_json::to_value(ctx)?);
     Ok(v)
 }
 
@@ -280,7 +282,7 @@ async fn op(State(app): State<Arc<App>>, body: String) -> Response {
             )
         }
     };
-    if matches!(req["op"].as_str(), Some("attach" | "watch" | "term_attach")) {
+    if req["op"].as_str().is_some_and(protocol::is_streaming) {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({"ok": false, "error": "a streaming operation goes to /api/stream"}),

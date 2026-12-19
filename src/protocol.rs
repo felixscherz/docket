@@ -1,0 +1,398 @@
+//! The requests `dk serve` takes on its socket, one JSON object per line: `{"op": …, "ctx": {…}, …fields}`.
+//!
+//! This is the one definition of every operation's fields. `dk`, `dk acp` and `dk serve` build and read requests
+//! through these types; the GUI's page sends the same JSON, and a request with a field its operation does not have,
+//! or without one it needs, is refused instead of read as a default.
+//!
+//! Replies are not typed here: they are `{"ok": true, "data": …}` or `{"ok": false, "error": …}`, with each
+//! operation's `data` built in `server.rs`.
+
+use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::PathBuf;
+
+/// Who asks and from where, sent with every request. Missing fields mean `/`, `me` and none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ctx {
+    pub cwd: PathBuf,
+    pub caller: String,
+    pub session: Option<String>,
+    pub dir: Option<PathBuf>,
+}
+
+impl Default for Ctx {
+    fn default() -> Self {
+        Ctx {
+            cwd: PathBuf::from("/"),
+            caller: "me".into(),
+            session: None,
+            dir: None,
+        }
+    }
+}
+
+/// The operations whose connection stays open after the request: `dk-web` sends them over `/api/stream`.
+pub const STREAMING: &[&str] = &["attach", "watch", "term_attach"];
+
+pub fn is_streaming(op: &str) -> bool {
+    STREAMING.contains(&op)
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// One request to `dk serve`, without its `ctx`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Ping,
+    Stop,
+    Init,
+    RepoAdd {
+        url: String,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    WsNew {
+        slug: String,
+        repos: Vec<String>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        r#ref: Option<String>,
+    },
+    WsAdd {
+        slug: String,
+        repos: Vec<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    WsLs {
+        #[serde(default)]
+        project: Option<String>,
+    },
+    WsRm {
+        slug: String,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        force: bool,
+    },
+    BotNew {
+        path: String,
+        name: String,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        harness: Option<String>,
+    },
+    BotAdd {
+        path: String,
+    },
+    BotLs,
+    BotRm {
+        name: String,
+        #[serde(default)]
+        delete: bool,
+        #[serde(default)]
+        force: bool,
+    },
+    BotStart {
+        name: String,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
+    BotClear {
+        name: String,
+    },
+    ProjectLs,
+    ProjectShow {
+        #[serde(default)]
+        project: Option<String>,
+    },
+    HarnessLs {
+        #[serde(default)]
+        space: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    SessionNew {
+        space: String,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        harness: Option<String>,
+        #[serde(default)]
+        fork: Option<String>,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
+    SessionLs {
+        #[serde(default)]
+        space: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        all: bool,
+    },
+    SessionRead {
+        id: String,
+        #[serde(default)]
+        all: bool,
+    },
+    SessionSend {
+        id: String,
+        text: String,
+    },
+    SessionWait {
+        id: String,
+        #[serde(default)]
+        timeout: Option<f64>,
+    },
+    /// `rid` names the request answered; without it, the session's open request.
+    SessionAnswer {
+        id: String,
+        #[serde(default)]
+        rid: Option<u64>,
+        answer: String,
+    },
+    SessionStop {
+        id: String,
+    },
+    SessionOpen {
+        id: String,
+    },
+    SessionExport {
+        id: String,
+    },
+    Notify {
+        text: String,
+    },
+    /// Spike (docs/spikes/prs.md).
+    PrLs {
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// Spike (docs/spikes/terminal.md). The size defaults to 80x24 until a client attaches and resizes it.
+    TermNew {
+        space: String,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        cols: Option<u16>,
+        #[serde(default)]
+        rows: Option<u16>,
+    },
+    TermLs,
+    TermKill {
+        id: String,
+    },
+    AcpNew {
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    AcpList {
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    AcpCheck {
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    /// Streaming: a client attached to a session; then [`AttachMsg`]s from the client.
+    /// `check_space` refuses a session outside the space `target` names.
+    Attach {
+        id: String,
+        #[serde(default = "yes")]
+        replay: bool,
+        #[serde(default)]
+        check_space: bool,
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    /// Streaming: snapshots and events (docs/specs/gui.md).
+    Watch,
+    /// Streaming, spike (docs/spikes/terminal.md): a client attached to a terminal; then [`TermMsg`]s.
+    TermAttach {
+        id: String,
+    },
+}
+
+impl Request {
+    /// The request as one line's JSON object, with `ctx`.
+    pub fn to_line(&self, ctx: &Ctx) -> Value {
+        let mut v = serde_json::to_value(self).expect("a request serializes");
+        v["ctx"] = serde_json::to_value(ctx).expect("ctx serializes");
+        v
+    }
+
+    /// Read a request line's JSON object: its `ctx` (defaults when missing) and the request.
+    pub fn parse(mut v: Value) -> Result<(Ctx, Request)> {
+        let obj = v
+            .as_object_mut()
+            .ok_or_else(|| anyhow!("a request is a JSON object"))?;
+        let ctx = match obj.remove("ctx") {
+            Some(c) if !c.is_null() => {
+                serde_json::from_value(c).map_err(|e| anyhow!("bad ctx: {e}"))?
+            }
+            _ => Ctx::default(),
+        };
+        let op = match obj.get("op") {
+            Some(Value::String(op)) => op.clone(),
+            _ => return Err(anyhow!("a request needs op")),
+        };
+        let req = serde_json::from_value(v).map_err(|e| {
+            if e.to_string().starts_with("unknown variant") {
+                anyhow!("unknown request {op}")
+            } else {
+                anyhow!("bad request {op}: {e}")
+            }
+        })?;
+        Ok((ctx, req))
+    }
+}
+
+/// What a client attached to a session (`attach`) sends after the request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AttachMsg {
+    /// A prompt; `pid` comes back in its `end` line.
+    Prompt {
+        pid: Value,
+        blocks: Value,
+    },
+    /// An answer to the request `rid` (or the open one), as the raw ACP result.
+    Answer {
+        #[serde(default)]
+        rid: Option<u64>,
+        result: Value,
+        #[serde(default)]
+        by: Option<String>,
+    },
+    Cancel,
+}
+
+/// What a client attached to a terminal (`term_attach`) sends after the request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TermMsg {
+    Input { data: String },
+    Resize { cols: u16, rows: u16 },
+}
+
+impl AttachMsg {
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).expect("a message serializes")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(v: Value) -> Result<Request> {
+        Request::parse(v).map(|(_, r)| r)
+    }
+
+    #[test]
+    fn a_request_reads_its_fields_and_ctx() {
+        let (ctx, r) = Request::parse(
+            json!({"op": "ws_new", "slug": "s", "repos": ["a"], "ref": "main",
+            "project": null, "ctx": {"cwd": "/x", "caller": "bot:b"}}),
+        )
+        .unwrap();
+        assert_eq!(ctx.caller, "bot:b");
+        assert_eq!(ctx.cwd, PathBuf::from("/x"));
+        assert_eq!(
+            r,
+            Request::WsNew {
+                slug: "s".into(),
+                repos: vec!["a".into()],
+                project: None,
+                title: None,
+                r#ref: Some("main".into())
+            }
+        );
+    }
+
+    #[test]
+    fn an_unknown_field_is_refused() {
+        let e = parse(json!({"op": "ws_rm", "slug": "s", "forse": true})).unwrap_err();
+        assert!(e.to_string().contains("bad request ws_rm"), "{e}");
+        assert!(e.to_string().contains("forse"), "{e}");
+    }
+
+    #[test]
+    fn a_missing_field_is_refused() {
+        let e = parse(json!({"op": "session_send", "id": "x"})).unwrap_err();
+        assert!(e.to_string().contains("missing field `text`"), "{e}");
+    }
+
+    #[test]
+    fn an_unknown_op_is_named() {
+        let e = parse(json!({"op": "frobnicate"})).unwrap_err();
+        assert_eq!(e.to_string(), "unknown request frobnicate");
+    }
+
+    #[test]
+    fn a_request_round_trips_with_ctx() {
+        let r = Request::Attach {
+            id: "x".into(),
+            replay: false,
+            check_space: true,
+            target: None,
+            project: Some("p".into()),
+        };
+        let (_, back) = Request::parse(r.to_line(&Ctx::default())).unwrap();
+        assert_eq!(back, r);
+    }
+
+    #[test]
+    fn attach_replays_by_default() {
+        assert!(matches!(
+            parse(json!({"op": "attach", "id": "x"})).unwrap(),
+            Request::Attach { replay: true, .. }
+        ));
+    }
+
+    #[test]
+    fn the_streaming_list_names_the_streaming_requests() {
+        for op in STREAMING {
+            let r = parse(json!({"op": op, "id": "x"}))
+                .or_else(|_| parse(json!({"op": op})))
+                .unwrap();
+            assert!(matches!(
+                r,
+                Request::Attach { .. } | Request::Watch | Request::TermAttach { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn stream_messages_are_typed() {
+        let m: AttachMsg = serde_json::from_value(json!({"op": "cancel"})).unwrap();
+        assert_eq!(m, AttachMsg::Cancel);
+        let t: TermMsg =
+            serde_json::from_value(json!({"type": "resize", "cols": 80, "rows": 24})).unwrap();
+        assert_eq!(t, TermMsg::Resize { cols: 80, rows: 24 });
+        assert!(serde_json::from_value::<TermMsg>(json!({"type": "input", "text": "x"})).is_err());
+    }
+}
