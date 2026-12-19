@@ -159,3 +159,21 @@ A decision is revised by a later dated entry, not silently edited.
   request and a `dk` command before it is in the page, so bots can use it; the GUI offers those I reach for while
   looking at it, next to what they act on. Operations for agents and scripts stay in the CLI. The GUI spec keeps
   the list ([specs/gui.md](specs/gui.md), "Operations in the GUI").
+
+## 2026-12-19, Orca's features
+
+From [research/orca-features.md](research/orca-features.md).
+
+- **Done closes a session.** As in Orca, a session I am finished with is marked done in the GUI and leaves the
+  sidebar; it is `dk session stop`, so the session is `ended` ([specs/gui.md](specs/gui.md), "Done").
+- **Links on workspaces are worth designing next among Orca's ideas:** URLs attached to a workspace, matched first
+  class so a PR link finds the workspace working on it, perhaps with tags and a search over them
+  ([open-questions.md](open-questions.md), 10).
+- **Schedules and timed wake-ups are triggers**, designed with them, after the test drive.
+- **Deferred:** a status line per workspace (agents must first know `dk` runs them), a view of work in flight
+  (needs a definition of in flight), search across harness transcripts (needs a search interface for launchers,
+  since ACP has none), and workspaces from existing branches or PRs (needs design of workspaces).
+- **Orca's orchestration runs and tasks, fixed workspace statuses, driving agents through TUI terminals,
+  integrations with outside services, account management, harness-specific modes, plugins and artifact publishing
+  stay out**, as the vision's non-goals say. The embedded browser and diff tabs stay out while the GUI is a page,
+  and may be revisited once docket is a GUI app.
