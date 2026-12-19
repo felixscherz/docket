@@ -13,6 +13,7 @@ pub mod host;
 pub mod inventory;
 pub mod names;
 pub mod paths;
+pub mod protocol;
 pub mod server;
 pub mod space;
 pub mod terminal;

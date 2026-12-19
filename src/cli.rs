@@ -1,9 +1,10 @@
 //! The `dk` command line.
 
 use crate::client::{request, request_exit};
+use crate::protocol::Request;
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 #[derive(Parser)]
 #[command(
@@ -302,7 +303,7 @@ fn print_data(v: &Value) {
 fn watch() -> Result<i32> {
     use std::io::{BufRead, Write};
     let mut stream = crate::client::connect()?;
-    let mut line = serde_json::to_vec(&json!({"op": "watch", "ctx": crate::client::ctx()}))?;
+    let mut line = serde_json::to_vec(&Request::Watch.to_line(&crate::client::ctx()))?;
     line.push(b'\n');
     stream.write_all(&line)?;
     let mut out = std::io::stdout().lock();
@@ -315,7 +316,7 @@ fn watch() -> Result<i32> {
     Ok(0)
 }
 
-fn simple(req: Value) -> Result<i32> {
+fn simple(req: Request) -> Result<i32> {
     print_data(&request(req)?);
     Ok(0)
 }
@@ -323,10 +324,10 @@ fn simple(req: Value) -> Result<i32> {
 fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Cmd::Serve { action } => serve(action),
-        Cmd::Init => simple(json!({"op": "init"})),
+        Cmd::Init => simple(Request::Init),
         Cmd::Repo {
             cmd: RepoCmd::Add { url, project },
-        } => simple(json!({"op": "repo_add", "url": url, "project": project})),
+        } => simple(Request::RepoAdd { url, project }),
         Cmd::Ws { cmd } => ws(cmd),
         Cmd::Project { cmd } => project(cmd),
         Cmd::Bot { cmd } => bot(cmd),
@@ -335,7 +336,7 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Harness {
             cmd: HarnessCmd::Ls { space, project },
         } => {
-            let v = request(json!({"op": "harness_ls", "space": space, "project": project}))?;
+            let v = request(Request::HarnessLs { space, project })?;
             for h in v["harnesses"].as_array().cloned().unwrap_or_default() {
                 let mark = if h["default"] == true { "*" } else { " " };
                 let what = match h["acp"].as_array() {
@@ -355,7 +356,9 @@ fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Cmd::Term { cmd } => term(cmd),
-        Cmd::Notify { text } => simple(json!({"op": "notify", "text": text.join(" ")})),
+        Cmd::Notify { text } => simple(Request::Notify {
+            text: text.join(" "),
+        }),
         Cmd::Watch => watch(),
         Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
         Cmd::Debug {
@@ -384,14 +387,14 @@ fn serve(action: Option<String>) -> Result<i32> {
             Ok(0)
         }
         Some("stop") => {
-            request(json!({"op": "stop"}))?;
+            request(Request::Stop)?;
             wait_gone();
             println!("dk serve stopped");
             Ok(0)
         }
         Some("restart") => {
             if crate::client::connect().is_ok() {
-                request(json!({"op": "stop"}))?;
+                request(Request::Stop)?;
                 wait_gone();
             }
             spawn_detached()?;
@@ -457,9 +460,13 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             title,
             ref_,
         } => {
-            let v = request(
-                json!({"op": "ws_new", "slug": slug, "repos": repos, "project": project, "title": title, "ref": ref_}),
-            )?;
+            let v = request(Request::WsNew {
+                slug: slug.clone(),
+                repos,
+                project,
+                title,
+                r#ref: ref_,
+            })?;
             println!(
                 "created workspace {slug} in {}",
                 v["dir"].as_str().unwrap_or("")
@@ -471,12 +478,16 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             repos,
             project,
         } => {
-            request(json!({"op": "ws_add", "slug": slug, "repos": repos, "project": project}))?;
+            request(Request::WsAdd {
+                slug: slug.clone(),
+                repos: repos.clone(),
+                project,
+            })?;
             println!("added {} to {slug}", repos.join(", "));
             Ok(0)
         }
         WsCmd::Ls { project } => {
-            let v = request(json!({"op": "ws_ls", "project": project}))?;
+            let v = request(Request::WsLs { project })?;
             for p in v.as_array().cloned().unwrap_or_default() {
                 println!("{}", p["project"].as_str().unwrap_or(""));
                 for w in p["workspaces"].as_array().cloned().unwrap_or_default() {
@@ -509,7 +520,11 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             slug,
             project,
             force,
-        } => simple(json!({"op": "ws_rm", "slug": slug, "project": project, "force": force})),
+        } => simple(Request::WsRm {
+            slug,
+            project,
+            force,
+        }),
     }
 }
 
@@ -520,9 +535,11 @@ fn pr(cmd: PrCmd) -> Result<i32> {
         refresh,
         json: as_json,
     } = cmd;
-    let v = request(
-        json!({"op": "pr_ls", "workspace": workspace, "project": project, "refresh": refresh}),
-    )?;
+    let v = request(Request::PrLs {
+        workspace,
+        project,
+        refresh,
+    })?;
     if as_json {
         print_data(&v);
         return Ok(0);
@@ -572,7 +589,12 @@ fn pr(cmd: PrCmd) -> Result<i32> {
 fn term(cmd: TermCmd) -> Result<i32> {
     match cmd {
         TermCmd::New { space, project } => {
-            let v = request(json!({"op": "term_new", "space": space, "project": project}))?;
+            let v = request(Request::TermNew {
+                space,
+                project,
+                cols: None,
+                rows: None,
+            })?;
             println!(
                 "started terminal {} in {}",
                 v["id"].as_str().unwrap_or(""),
@@ -581,7 +603,7 @@ fn term(cmd: TermCmd) -> Result<i32> {
             Ok(0)
         }
         TermCmd::Ls => {
-            let v = request(json!({"op": "term_ls"}))?;
+            let v = request(Request::TermLs)?;
             for t in v.as_array().cloned().unwrap_or_default() {
                 println!(
                     "{:<10} {:<30} {:<22} {}",
@@ -593,15 +615,15 @@ fn term(cmd: TermCmd) -> Result<i32> {
             }
             Ok(0)
         }
-        TermCmd::Kill { id } => simple(json!({"op": "term_kill", "id": id})),
+        TermCmd::Kill { id } => simple(Request::TermKill { id }),
     }
 }
 
 fn project(cmd: ProjectCmd) -> Result<i32> {
     match cmd {
-        ProjectCmd::Show { project } => simple(json!({"op": "project_show", "project": project})),
+        ProjectCmd::Show { project } => simple(Request::ProjectShow { project }),
         ProjectCmd::Ls => {
-            let v = request(json!({"op": "project_ls"}))?;
+            let v = request(Request::ProjectLs)?;
             for p in v.as_array().cloned().unwrap_or_default() {
                 let name = p["name"].as_str().unwrap_or("?");
                 let path = p["path"].as_str().unwrap_or("");
@@ -642,12 +664,15 @@ fn bot(cmd: BotCmd) -> Result<i32> {
             name,
             project,
             harness,
-        } => simple(
-            json!({"op": "bot_new", "path": path, "name": name, "project": project, "harness": harness}),
-        ),
-        BotCmd::Add { path } => simple(json!({"op": "bot_add", "path": path})),
+        } => simple(Request::BotNew {
+            path,
+            name,
+            project,
+            harness,
+        }),
+        BotCmd::Add { path } => simple(Request::BotAdd { path }),
         BotCmd::Ls => {
-            let v = request(json!({"op": "bot_ls"}))?;
+            let v = request(Request::BotLs)?;
             for b in v.as_array().cloned().unwrap_or_default() {
                 match b["status"].as_str() {
                     Some(st) => println!(
@@ -676,11 +701,13 @@ fn bot(cmd: BotCmd) -> Result<i32> {
             name,
             delete,
             force,
-        } => simple(json!({"op": "bot_rm", "name": name, "delete": delete, "force": force})),
-        BotCmd::Start { name, prompt } => {
-            simple(json!({"op": "bot_start", "name": name, "prompt": prompt}))
-        }
-        BotCmd::Clear { name } => simple(json!({"op": "bot_clear", "name": name})),
+        } => simple(Request::BotRm {
+            name,
+            delete,
+            force,
+        }),
+        BotCmd::Start { name, prompt } => simple(Request::BotStart { name, prompt }),
+        BotCmd::Clear { name } => simple(Request::BotClear { name }),
     }
 }
 
@@ -692,17 +719,23 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             harness,
             fork,
             prompt,
-        } => simple(json!({
-            "op": "session_new", "space": space, "project": project, "harness": harness, "fork": fork, "prompt": prompt
-        })),
+        } => simple(Request::SessionNew {
+            space,
+            project,
+            harness,
+            fork,
+            prompt,
+        }),
         SessionCmd::Ls {
             space,
             project,
             all,
         } => {
-            let v = request(
-                json!({"op": "session_ls", "space": space, "project": project, "all": all}),
-            )?;
+            let v = request(Request::SessionLs {
+                space,
+                project,
+                all,
+            })?;
             for g in v.as_array().cloned().unwrap_or_default() {
                 println!("{}", g["space"].as_str().unwrap_or(""));
                 for s in g["sessions"].as_array().cloned().unwrap_or_default() {
@@ -724,26 +757,28 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             Ok(0)
         }
         SessionCmd::Read { id, all } => {
-            let v = request(json!({"op": "session_read", "id": id, "all": all}))?;
+            let v = request(Request::SessionRead { id, all })?;
             print!("{}", v.as_str().unwrap_or(""));
             Ok(0)
         }
-        SessionCmd::Send { id, text } => {
-            simple(json!({"op": "session_send", "id": id, "text": text.join(" ")}))
-        }
+        SessionCmd::Send { id, text } => simple(Request::SessionSend {
+            id,
+            text: text.join(" "),
+        }),
         SessionCmd::Wait { id, timeout } => {
-            let (v, code) =
-                request_exit(json!({"op": "session_wait", "id": id, "timeout": timeout}))?;
+            let (v, code) = request_exit(Request::SessionWait { id, timeout })?;
             print_data(&v);
             Ok(code.unwrap_or(0))
         }
-        SessionCmd::Answer { id, answer } => {
-            simple(json!({"op": "session_answer", "id": id, "answer": answer.join(" ")}))
-        }
-        SessionCmd::Stop { id } => simple(json!({"op": "session_stop", "id": id})),
+        SessionCmd::Answer { id, answer } => simple(Request::SessionAnswer {
+            id,
+            rid: None,
+            answer: answer.join(" "),
+        }),
+        SessionCmd::Stop { id } => simple(Request::SessionStop { id }),
         SessionCmd::Open { id } => open(&id),
         SessionCmd::Export { id, out } => {
-            let v = request(json!({"op": "session_export", "id": id}))?;
+            let v = request(Request::SessionExport { id })?;
             let text = serde_json::to_string_pretty(&v)?;
             match out {
                 Some(f) => std::fs::write(f, text + "\n")?,
@@ -756,7 +791,7 @@ fn session(cmd: SessionCmd) -> Result<i32> {
 
 /// `dk session open`: hand over in dk serve, then run the TUI here in the foreground.
 fn open(id: &str) -> Result<i32> {
-    let v = request(json!({"op": "session_open", "id": id}))?;
+    let v = request(Request::SessionOpen { id: id.to_string() })?;
     let tui: Vec<String> = serde_json::from_value(v["tui"].clone())?;
     let Some((prog, args)) = tui.split_first() else {
         bail!("empty tui command")
