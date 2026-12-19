@@ -99,9 +99,8 @@ bot (new, or forked from its main session). Questions they raise:
   session record carry it, so it is in a file like the rest of a session?
 - **Harness choice.** The list is every launcher a space can resolve plus the built-in ones. Should a project be
   able to restrict it (only `acme` for the ACME project), so a wrong profile cannot be picked?
-- **The GUI spec is behind.** [gui.md](specs/gui.md) lists creating workspaces from the GUI as out of scope; it
-  is now built. Creating bots from the GUI is still not, and creating a workspace gives no progress while
-  repositories are fetched.
+- **Progress.** Creating a workspace from the GUI gives no progress while repositories are fetched. (The GUI spec
+  was brought up to date in its revision 2, with a table of which operations the GUI exposes.)
 - **Bot sessions.** A bot can now have sessions I start, besides those it starts. Do they need a name or a purpose,
   so I can tell them apart from its main session and from each other?
 

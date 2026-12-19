@@ -152,3 +152,10 @@ A decision is revised by a later dated entry, not silently edited.
 - **PRs are polled through `gh` and `glab`** for now, from the branches of a workspace's worktrees.
 - **The GUI's terminal is libghostty in the browser** (ghostty-web, its VT parser as WASM), with the shell on a
   pseudo-terminal hosted by `dk serve`, so terminals outlive the page like sessions do.
+
+## 2026-12-19, after the first test drive
+
+- **Operations come to the CLI first; the GUI exposes them where they make sense.** Every operation is a core
+  request and a `dk` command before it is in the page, so bots can use it; the GUI offers those I reach for while
+  looking at it, next to what they act on. Operations for agents and scripts stay in the CLI. The GUI spec keeps
+  the list ([specs/gui.md](specs/gui.md), "Operations in the GUI").
