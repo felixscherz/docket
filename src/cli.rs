@@ -47,6 +47,8 @@ enum Cmd {
     },
     /// Send a notification (a `notify` event) from the caller.
     Notify { text: Vec<String> },
+    /// Stream snapshots of every bot, workspace and session, and every event, as JSON lines.
+    Watch,
     /// An ACP agent on stdio that attaches to sessions hosted by dk serve.
     Acp {
         /// A session ID or handle, bot:<name>, or a workspace slug.
@@ -213,6 +215,23 @@ fn print_data(v: &Value) {
     }
 }
 
+/// `dk watch`: print the stream until `dk serve` stops.
+fn watch() -> Result<i32> {
+    use std::io::{BufRead, Write};
+    let mut stream = crate::client::connect()?;
+    let mut line = serde_json::to_vec(&json!({"op": "watch", "ctx": crate::client::ctx()}))?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    let mut out = std::io::stdout().lock();
+    for l in std::io::BufReader::new(stream).lines() {
+        let Ok(l) = l else { break };
+        if writeln!(out, "{l}").and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    Ok(0)
+}
+
 fn simple(req: Value) -> Result<i32> {
     print_data(&request(req)?);
     Ok(0)
@@ -229,6 +248,7 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Bot { cmd } => bot(cmd),
         Cmd::Session { cmd } => session(cmd),
         Cmd::Notify { text } => simple(json!({"op": "notify", "text": text.join(" ")})),
+        Cmd::Watch => watch(),
         Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
         Cmd::FakeAgent => Ok(crate::fake_agent::run()),
         Cmd::NotifyMac => Ok(crate::events::notify_mac()),

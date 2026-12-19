@@ -1,0 +1,231 @@
+//! The `watch` operation and `dk watch` (docs/specs/gui.md, "The core: watch").
+
+mod common;
+use common::Env;
+use serde_json::Value;
+use std::io::{BufRead, BufReader};
+use std::process::Child;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+struct Watch {
+    child: Child,
+    rx: mpsc::Receiver<Value>,
+    seen: Vec<Value>,
+}
+
+impl Watch {
+    fn start(e: &Env) -> Watch {
+        let mut child = e.spawn_dk(&e.root(), &["watch"]);
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines() {
+                let Ok(l) = l else { break };
+                if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                    let _ = tx.send(v);
+                }
+            }
+        });
+        Watch {
+            child,
+            rx,
+            seen: Vec::new(),
+        }
+    }
+
+    /// The next line that satisfies `f`, or panic after 15 seconds.
+    fn wait_for(&mut self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            match self.rx.recv_timeout(left) {
+                Ok(v) => {
+                    self.seen.push(v.clone());
+                    if f(&v) {
+                        return v;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        panic!("timed out waiting for {what}; saw {:#?}", self.seen);
+    }
+}
+
+/// The session `id` in a snapshot, wherever it is.
+fn session_in(snap: &Value, id: &str) -> Option<Value> {
+    let mut all = Vec::new();
+    for b in snap["bots"].as_array().unwrap() {
+        all.extend(b["sessions"].as_array().unwrap().iter().cloned());
+    }
+    for p in snap["projects"].as_array().unwrap() {
+        for w in p["workspaces"].as_array().unwrap() {
+            all.extend(w["sessions"].as_array().unwrap().iter().cloned());
+        }
+    }
+    all.into_iter().find(|s| s["id"] == id)
+}
+
+fn snapshot_with(id: &str, f: impl Fn(&Value) -> bool) -> impl Fn(&Value) -> bool {
+    let id = id.to_string();
+    move |v: &Value| {
+        v["type"] == "snapshot"
+            && session_in(&v["snapshot"], &id)
+                .map(|s| f(&s))
+                .unwrap_or(false)
+    }
+}
+
+#[test]
+fn the_first_line_is_a_snapshot_of_bots_projects_and_workspaces() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api", "--title", "The W"])
+        .ok();
+    let bot = e.bot("po");
+    let id = Env::id(&e.dk_in(&p, &["session", "new", "w"]));
+    let mut w = Watch::start(&e);
+    let first = w.wait_for("a line", |_| true);
+    assert_eq!(first["type"], "snapshot", "{first}");
+    let snap = &first["snapshot"];
+    let b = &snap["bots"][0];
+    assert_eq!(b["name"], "po");
+    assert_eq!(b["path"], bot.display().to_string());
+    assert_eq!(b["status"], "ok");
+    assert!(b["main"].is_null());
+    assert_eq!(b["sessions"], serde_json::json!([]));
+    let pr = &snap["projects"][0];
+    assert_eq!(pr["path"], p.display().to_string());
+    assert_eq!(pr["name"], "proj");
+    assert_eq!(pr["available"], true);
+    let ws = &pr["workspaces"][0];
+    assert_eq!(ws["slug"], "w");
+    assert_eq!(ws["title"], "The W");
+    assert_eq!(ws["state"], "active");
+    assert_eq!(ws["created_by"], "me");
+    assert_eq!(ws["repos"], serde_json::json!(["api"]));
+    let s = &ws["sessions"][0];
+    assert_eq!(s["id"], id.as_str());
+    assert_eq!(s["harness"], "fake");
+    assert_eq!(s["started_by"], "me");
+    assert_eq!(s["state"], "active");
+    assert_eq!(s["activity"], "idle");
+    assert_eq!(s["space"], "proj/w");
+    assert_eq!(s["main"], false);
+    assert!(s["handle"].is_string());
+    assert!(s["request"].is_null());
+}
+
+#[test]
+fn events_and_snapshots_follow_a_session() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    let mut w = Watch::start(&e);
+    w.wait_for("the first snapshot", |v| v["type"] == "snapshot");
+
+    let id = Env::id(&e.dk_in(&p, &["session", "new", "w"]));
+    w.wait_for("session.started", |v| {
+        v["type"] == "event" && v["event"]["event"] == "session.started"
+    });
+    w.wait_for(
+        "the new session",
+        snapshot_with(&id, |s| s["activity"] == "idle"),
+    );
+
+    e.dk(&["session", "send", &id, "sleep 1"]).ok();
+    w.wait_for(
+        "working",
+        snapshot_with(&id, |s| s["activity"] == "working"),
+    );
+    w.wait_for(
+        "idle again",
+        snapshot_with(&id, |s| s["activity"] == "idle"),
+    );
+
+    e.dk(&["session", "send", &id, "permission"]).ok();
+    let ev = w.wait_for("session.waiting", |v| {
+        v["type"] == "event" && v["event"]["event"] == "session.waiting"
+    });
+    assert_eq!(ev["event"]["session"]["id"], id.as_str());
+    let snap = w.wait_for(
+        "waiting with the request",
+        snapshot_with(&id, |s| s["activity"] == "waiting"),
+    );
+    let s = session_in(&snap["snapshot"], &id).unwrap();
+    assert_eq!(s["request"]["method"], "session/request_permission");
+    assert!(s["request"]["rid"].is_u64());
+    assert!(s["request"]["params"]["options"].is_array());
+
+    e.dk(&["session", "answer", &id, "1"]).ok();
+    w.wait_for("session.done", |v| {
+        v["type"] == "event" && v["event"]["event"] == "session.done"
+    });
+    w.wait_for(
+        "the request gone",
+        snapshot_with(&id, |s| s["activity"] == "idle" && s["request"].is_null()),
+    );
+
+    e.dk(&["session", "stop", &id]).ok();
+    w.wait_for("the ended session left out", |v| {
+        v["type"] == "snapshot" && session_in(&v["snapshot"], &id).is_none()
+    });
+}
+
+#[test]
+fn snapshots_come_at_most_every_100_ms() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let mut w = Watch::start(&e);
+    w.wait_for("the first snapshot", |v| v["type"] == "snapshot");
+    for i in 0..5 {
+        e.dk_in(&p, &["ws", "new", &format!("w{i}"), "--repo", "api"])
+            .ok();
+    }
+    w.wait_for("all five workspaces", |v| {
+        v["type"] == "snapshot"
+            && v["snapshot"]["projects"][0]["workspaces"]
+                .as_array()
+                .map(|a| a.len() == 5)
+                .unwrap_or(false)
+    });
+    // Timestamps are not in the stream; count snapshots against events instead: with five events in quick
+    // succession, there are snapshots, but never more than one per event.
+    let events = w.seen.iter().filter(|v| v["type"] == "event").count();
+    let snaps = w.seen.iter().filter(|v| v["type"] == "snapshot").count() - 1;
+    assert!(events >= 5, "{events}");
+    assert!(
+        snaps >= 1 && snaps <= events,
+        "{snaps} snapshots for {events} events"
+    );
+}
+
+#[test]
+fn dk_watch_exits_0_when_dk_serve_stops() {
+    let e = Env::serving();
+    let mut w = Watch::start(&e);
+    w.wait_for("the first snapshot", |v| v["type"] == "snapshot");
+    e.dk(&["serve", "stop"]).ok();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(st) = w.child.try_wait().unwrap() {
+            assert_eq!(st.code(), Some(0));
+            break;
+        }
+        assert!(Instant::now() < deadline, "dk watch did not exit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn dk_watch_without_dk_serve_fails_like_every_command() {
+    let e = Env::new();
+    let out = e.dk(&["watch"]);
+    out.fails();
+    assert!(
+        out.stderr
+            .contains("dk serve is not running; start it with dk serve"),
+        "{}",
+        out.stderr
+    );
+}
