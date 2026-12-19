@@ -16,6 +16,17 @@ const READ_ONLY = {
 
 // ---------- the bridge ----------
 
+// "Done" ends a session (`session_stop`), so it leaves the sidebar. A running turn or an open request would be
+// lost, so then it asks first. A bot's main session has "Clear" instead. Resolves to an error text, or ''.
+const canFinish = (s) => !!s && !s.main && s.state !== 'ended';
+async function finish(s) {
+  const lost = s.activity === 'working' ? 'is working; its turn will be lost'
+    : s.activity === 'waiting' ? 'is waiting on an answer; the request will be dropped' : '';
+  if (lost && !confirm(`Session ${s.handle} ${lost}. Mark it done?`)) return 'cancelled';
+  const r = await op({ op: 'session_stop', id: s.id });
+  return r.ok ? '' : r.error;
+}
+
 async function op(req) {
   try {
     const r = await fetch('/api/op', {
@@ -186,7 +197,7 @@ function App() {
   return html`
     <div class="layout">
       <div class="banner" data-testid="banner">${banner}</div>
-      <${Sidebar} snap=${snap} active=${active} open=${open} needsCount=${needs.length + notices.length} up=${up} />
+      <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needs.length + notices.length} up=${up} />
       <div class="main">
         <div class="tabs">
           ${tabs.map((k) => html`
@@ -208,7 +219,7 @@ function App() {
                 ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
                 : isProject(k)
                 ? html`<${ProjectView} path=${k.slice(8)} up=${up} visible=${k === active} />`
-                : html`<${Chat} id=${k} info=${sessions[k]} up=${up} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
+                : html`<${Chat} id=${k} info=${sessions[k]} up=${up} close=${() => close(k)} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
             </div>`)}
         </div>
       </div>
@@ -217,7 +228,7 @@ function App() {
 
 // ---------- sidebar ----------
 
-function Sidebar({ snap, active, open, needsCount, up }) {
+function Sidebar({ snap, active, open, close, needsCount, up }) {
   const [form, setForm] = useState(null); // the workspace with an open "New session" form
   if (!snap) return html`<div class="side"><div class="row meta">Connecting…</div></div>`;
   return html`
@@ -230,7 +241,7 @@ function Sidebar({ snap, active, open, needsCount, up }) {
       ${snap.bots.length === 0 && html`<div class="row meta">No bots yet: dk bot new</div>`}
       ${snap.bots.map((b) => html`<${BotRows} b=${b} active=${active} open=${open} up=${up} key=${b.path}
           formOpen=${form === `bot:${b.name}`} toggleForm=${() => setForm(form === `bot:${b.name}` ? null : `bot:${b.name}`)}
-          closeForm=${() => setForm(null)} />`)}
+          closeForm=${() => setForm(null)} close=${close} />`)}
       <h3>Projects</h3>
       ${snap.projects.length === 0 && html`<div class="row meta">No projects yet: dk init</div>`}
       ${snap.projects.map((p) => html`
@@ -256,14 +267,22 @@ function Sidebar({ snap, active, open, needsCount, up }) {
               <${Prs} prs=${w.prs} />
               ${form === `${p.path}/${w.slug}` && html`<${NewSession} project=${p.path} slug=${w.slug} up=${up}
                   done=${(id) => { setForm(null); open(id); }} />`}
-              ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="l3" active=${active} open=${open} key=${s.id} />`)}
+              ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="l3" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
               ${(w.terminals || []).map((t) => html`<${TermRow} t=${t} cls="l3" active=${active} open=${open} key=${t.id} />`)}
             </div>`)}
         </div>`)}
     </div>`;
 }
 
-function SessionRow({ s, cls, active, open, label }) {
+function SessionRow({ s, cls, active, open, close, up, label }) {
+  const [busy, setBusy] = useState(false);
+  const done = async (e) => {
+    e.stopPropagation();
+    setBusy(true);
+    const err = await finish(s);
+    setBusy(false);
+    if (!err) close(s.id); else if (err !== 'cancelled') alert(err);
+  };
   return html`
     <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}
         title=${`${s.harness}${s.model ? ` · ${modelName(s.model)}` : ''} · started by ${s.started_by}\n${(s.launcher || []).join(' ')}`}>
@@ -271,10 +290,12 @@ function SessionRow({ s, cls, active, open, label }) {
       <span class="name">${label || s.handle}</span>
       <${StateTag} state=${s.state} />
       <span class="meta">${s.harness} · ${s.started_by}</span>
+      ${canFinish(s) && html`<button class="mini done" disabled=${!up || busy} title="Done: end this session"
+          onClick=${done} data-testid="session-done">✓</button>`}
     </div>`;
 }
 
-function BotRows({ b, active, open, up, formOpen, toggleForm, closeForm }) {
+function BotRows({ b, active, open, close, up, formOpen, toggleForm, closeForm }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   if (b.status !== 'ok') {
@@ -302,7 +323,7 @@ function BotRows({ b, active, open, up, formOpen, toggleForm, closeForm }) {
       ${err && html`<div class="row l2 state">${err}</div>`}
       ${formOpen && html`<${NewSession} space=${`bot:${b.name}`} main=${main?.id} up=${up}
           done=${(id) => { closeForm(); open(id); }} />`}
-      ${b.sessions.filter((s) => !s.main).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} key=${s.id} />`)}
+      ${b.sessions.filter((s) => !s.main).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
       ${(b.terminals || []).map((t) => html`<${TermRow} t=${t} cls="l2" active=${active} open=${open} key=${t.id} />`)}
     </div>`;
 }
@@ -760,7 +781,7 @@ function Markdown({ text }) {
   return html`<div class="msg agent" dangerouslySetInnerHTML=${{ __html: h }}></div>`;
 }
 
-function Chat({ id, info, up, doneTick, doneData }) {
+function Chat({ id, info, up, close, doneTick, doneData }) {
   const [items, setItems] = useState([]);
   const [commands, setCommands] = useState([]);
   const [pick, setPick] = useState(0);
@@ -877,6 +898,14 @@ function Chat({ id, info, up, doneTick, doneData }) {
     setText('');
   };
 
+  const [finishing, setFinishing] = useState(false);
+  const markDone = async () => {
+    setFinishing(true);
+    const err = await finish(info);
+    setFinishing(false);
+    if (!err) close(); else if (err !== 'cancelled') setItems((its) => [...its, { kind: 'error', text: err }]);
+  };
+
   if (fatal) return html`<div class="empty state">${fatal}</div>`;
   return html`
     <div class="chat" ref=${scroller} data-testid="chat">
@@ -904,7 +933,9 @@ function Chat({ id, info, up, doneTick, doneData }) {
       </div>
       <div class="info" data-testid="chat-info" title=${(info?.launcher || []).join(' ')}>${info
         ? html`<b>${info.harness}</b>${info.model ? html` · <b data-testid="chat-model">${modelName(info.model)}</b>` : ''} · started by ${info.started_by} · ${st}`
-        : st || ''}</div>
+        : st || ''}
+        ${canFinish(info) && html`<button class="mini done" disabled=${!up || finishing} title="End this session; it leaves the sidebar"
+            onClick=${markDone} data-testid="done">Done</button>`}</div>
     </div>`;
 }
 

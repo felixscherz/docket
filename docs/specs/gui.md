@@ -193,6 +193,10 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   project's launchers, the user's, the built-in ones), with where each comes from; the default is preselected, the
   chosen harness's launcher command is shown, and "Other…" takes a name. A bot's form can instead fork its main
   session (`session_new` with `fork`).
+- **Done.** A session I am finished with is marked done: "Done" in the chat's footer, and a ✓ on its row in the
+  sidebar on hover, send `session_stop`, so the session becomes `ended`, leaves the sidebar, and its tab closes.
+  When its `activity` is `working` or `waiting`, the page asks first, since the turn or the request is lost.
+  A bot's main session has no "Done"; "Clear" replaces it. A failure shows the core's error where I clicked.
 - **Bots.** "Start" (`bot_start`) when it has no main session, and "Clear" (`bot_clear`).
 - **Project details.** A tab with what `project_show` gives: the folder, `docket.toml` (its path and text), the
   inventory entry and the user configuration it is in, the repositories folder and each repository with its remote,
@@ -211,7 +215,7 @@ built yet; the rest is built.
 | `attach` | `dk acp` | the chat |
 | `session_new` | `dk session new` | "New session" on a workspace or bot, with a harness or a fork of the bot's main session |
 | `session_answer` | `dk session answer` | request cards in the chat |
-| `session_stop` | `dk session stop` | Proposed: "End session" in the chat's footer, after a confirmation |
+| `session_stop` | `dk session stop` | "Done" in the chat's footer and on a session's row in the sidebar (see "Done") |
 | `session_ls`, `session_read`, `session_wait`, `session_send` | `dk session ls/read/wait/send` | not as such: the sidebar and the chat show and send the same |
 | `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
 | `session_export` | `dk session export` | no: an export is a file for scripts |
@@ -261,7 +265,8 @@ its repositories with their branch and base, its sessions, and the operations ab
   the spinner while working, answering a permission request in place, "answered by" when the CLI answers first,
   a queued prompt, the banner when `dk serve` is killed and the reconnect when it comes back;
   the model and harness in the chat, the harness list and its launcher, the project tab, creating a workspace, and
-  a new and a forked bot session (`docket-web/e2e/tests/test-drive.spec.js`); and, once built, each proposed
+  a new and a forked bot session (`docket-web/e2e/tests/test-drive.spec.js`); "Done" on an idle, a waiting and a
+  working session, and none on a bot's main session (`docket-web/e2e/tests/done.spec.js`); and, once built, each proposed
   operation in the table. Node is needed only for these.
 - The chat's tool call details, permission diffs, stop reasons and slash commands: Playwright tests
   (`docket-web/e2e/tests/chat-acp.spec.js`) with the fake agent, which reports two commands on `session/new` and
@@ -282,6 +287,9 @@ None for this build.
 
 ## Changes
 
+- 2026-12-19, approved by me: "End session" is built as "Done", after Orca's way of closing sessions so they
+  leave the sidebar: in the chat's footer and on a session's row, asking first only when a turn or a request would
+  be lost, closing the tab, and not on a bot's main session. Implemented.
 - 2026-12-19, revision 3, approved by me: more of ACP in the chat, built in the page alone: tool call details
   (diffs, output, locations), the tool call's details on permission cards, stop reasons other than `end_turn`,
   and a menu of the agent's slash commands. Stop reasons come from `session.done` events and are live only;
