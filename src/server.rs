@@ -236,6 +236,7 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
             data(format!("added bot {} ({})", b.name, dir.display()))
         }
         "bot_ls" => data(bot_ls(host)?),
+        "project_ls" => data(project_ls()?),
         "bot_rm" => bot_rm(host, req, ctx).await,
         "bot_start" => {
             let bot = space::find_bot_space(&user()?, req["name"].as_str().unwrap_or(""))?;
@@ -467,6 +468,51 @@ fn starter_agents_md(name: &str) -> String {
          Several of your sessions may edit `memory/` at the same time, so keep each edit small\n\
          and read a file again right before you change it.\n"
     )
+}
+
+/// Every project in the inventory with its repositories, workspaces and live sessions, or why it cannot be read.
+fn project_ls() -> Result<Value> {
+    let cfg = user()?;
+    let mut out = Vec::new();
+    for p in inventory::projects(&cfg) {
+        let name = p
+            .path
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !p.available {
+            out.push(json!({"name": name, "path": p.path, "status": "missing", "reason": "no docket.toml"}));
+            continue;
+        }
+        let pc = match config::load_project(&p.path) {
+            Ok(pc) => pc,
+            Err(e) => {
+                out.push(json!({"name": name, "path": p.path, "status": "unreadable", "reason": format!("{e:#}")}));
+                continue;
+            }
+        };
+        let mut repos: Vec<String> = std::fs::read_dir(pc.repositories_dir(&p.path))
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let n = e.file_name().to_string_lossy().to_string();
+                        n.strip_suffix(".git").map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        repos.sort();
+        let spaces = space::project_workspaces(&p.path);
+        let sessions: usize = spaces
+            .iter()
+            .map(|s| s.records().iter().filter(|r| r.state != "ended").count())
+            .sum();
+        out.push(
+            json!({"name": name, "path": p.path, "status": "ok", "repos": repos,
+            "workspaces": spaces.len(), "sessions": sessions, "harness": pc.harness}),
+        );
+    }
+    Ok(json!(out))
 }
 
 fn bot_ls(host: &Arc<Host>) -> Result<Value> {

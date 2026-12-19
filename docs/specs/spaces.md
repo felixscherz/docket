@@ -167,6 +167,10 @@ projects = ["~/workspaces/acme"]
   current directory that has `docket.toml`. With neither, the command fails: `no project; run it in a project or pass --project`.
   A bot's `project` setting is never used as a default.
 - `dk ws ls` with no project and outside any project lists the workspaces of every project, grouped by project.
+- `dk project ls` lists every project in the inventory, from any folder: its name, path, repositories (the bare
+  clones in its repositories folder), number of workspaces, number of sessions not `ended` in them, and its
+  `harness`. A project matched by a plain path without `docket.toml` is listed as `missing`, and one whose
+  `docket.toml` does not parse as `unreadable` with the reason; the command still exits 0.
 
 ### Creating a workspace (NORMATIVE)
 
@@ -616,6 +620,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-19: `dk project ls`, so a bot (or I) can see every project, including those without workspaces,
+  and their repositories.
 - 2026-12-18, implemented: the field layouts are documented in `docs/files.md`.
 - 2026-12-18, last review: the TUI handover is one way, so docket never takes a session back or logs TUI turns;
   `dk acp` does not support mode, model or config changes, and exits when `dk serve` goes away.
