@@ -15,4 +15,5 @@ pub mod names;
 pub mod paths;
 pub mod server;
 pub mod space;
+pub mod terminal;
 pub mod workspaces;

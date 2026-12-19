@@ -89,6 +89,7 @@ pub async fn serve() -> Result<()> {
         }
     }
     host.shutdown().await;
+    crate::terminal::kill_all();
     let _ = std::fs::remove_file(&sock);
     paths::log("dk serve stopped");
     Ok(())
@@ -116,6 +117,9 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
     }
     if op == "watch" {
         return watch(host, lines, w).await;
+    }
+    if op == "term_attach" {
+        return term_attach(req, lines, w).await;
     }
     if op == "stop" {
         write_line(&mut w, &json!({"ok": true, "data": "stopping"})).await?;
@@ -372,6 +376,32 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
                 bail!("PRs are tracked for workspaces only");
             }
             data(crate::forge::pr_ls(spaces, req["refresh"].as_bool().unwrap_or(false)).await?)
+        }
+        // Spike (docs/spikes/terminal.md).
+        "term_new" => {
+            let cfg = user()?;
+            let sp = space::parse_space(
+                &cfg,
+                req["space"].as_str().unwrap_or(""),
+                s(req, "project").as_deref(),
+                &ctx.cwd,
+            )?;
+            if sp.kind == Kind::Workspace && sp.state() != "active" {
+                bail!("workspace {} is {}", sp.name, sp.state());
+            }
+            let size = |k: &str, d: u16| req[k].as_u64().map(|v| v as u16).unwrap_or(d);
+            let t = crate::terminal::start(&sp, &ctx.caller, size("cols", 80), size("rows", 24))?;
+            data(t.json())
+        }
+        "term_ls" => data(json!(crate::terminal::list(None)
+            .iter()
+            .map(|t| t.json())
+            .collect::<Vec<_>>())),
+        "term_kill" => {
+            let id = req["id"].as_str().unwrap_or("");
+            let t = crate::terminal::get(id).ok_or_else(|| anyhow!("no terminal {id}"))?;
+            t.kill();
+            data(format!("killed terminal {id}"))
         }
         "acp_new" => acp_new(host, req, ctx).await,
         "acp_list" => {
@@ -751,6 +781,77 @@ async fn space_sessions(host: &Arc<Host>, sp: &space::Space, ids: &[String]) -> 
     out
 }
 
+/// Spike (docs/spikes/terminal.md): a space's terminals for the snapshot.
+fn terminals_of(sp: &Space) -> Vec<Value> {
+    crate::terminal::list(Some(&sp.dir))
+        .iter()
+        .map(|t| json!({"id": t.id, "created": t.created, "by": t.by}))
+        .collect()
+}
+
+/// Spike (docs/spikes/terminal.md): a client attached to a terminal. It gets `attached`, the recent output and
+/// live output as `output` (base64), and `exit`; it sends `input` (text) and `resize`.
+async fn term_attach(
+    req: Value,
+    mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    mut w: tokio::net::unix::OwnedWriteHalf,
+) -> Result<()> {
+    use base64::Engine;
+    use tokio::sync::broadcast::error::RecvError;
+    let b64 = |d: &[u8]| base64::engine::general_purpose::STANDARD.encode(d);
+    let id = req["id"].as_str().unwrap_or("");
+    let Some(t) = crate::terminal::get(id) else {
+        let msg = format!("no terminal {id}; it ended, or dk serve restarted");
+        return write_line(&mut w, &json!({"type": "fatal", "message": msg})).await;
+    };
+    let (backlog, mut rx, exited) = t.subscribe();
+    write_line(&mut w, &json!({"type": "attached", "terminal": t.json()})).await?;
+    if !backlog.is_empty() {
+        write_line(&mut w, &json!({"type": "output", "data": b64(&backlog)})).await?;
+    }
+    if let Some(code) = exited {
+        return write_line(&mut w, &json!({"type": "exit", "code": code})).await;
+    }
+    loop {
+        tokio::select! {
+            c = rx.recv() => match c {
+                Ok(crate::terminal::Chunk::Data(d)) => {
+                    if write_line(&mut w, &json!({"type": "output", "data": b64(&d)})).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(crate::terminal::Chunk::Exit(code)) => {
+                    let _ = write_line(&mut w, &json!({"type": "exit", "code": code})).await;
+                    break;
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => break,
+            },
+            l = lines.next_line() => match l {
+                Ok(Some(l)) => {
+                    let Ok(m) = serde_json::from_str::<Value>(&l) else { continue };
+                    match m["type"].as_str() {
+                        Some("input") => {
+                            let data = m["data"].as_str().unwrap_or("").as_bytes().to_vec();
+                            let t = t.clone();
+                            let _ = tokio::task::spawn_blocking(move || t.write(&data)).await;
+                        }
+                        Some("resize") => {
+                            let n = |k: &str| m[k].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16;
+                            if n("cols") > 0 && n("rows") > 0 {
+                                t.resize(n("cols"), n("rows"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => break,
+            },
+        }
+    }
+    Ok(())
+}
+
 /// What `watch` sends: every bot and every project with its workspaces, each with its sessions.
 async fn snapshot(host: &Arc<Host>) -> Value {
     let cfg = match user() {
@@ -764,7 +865,8 @@ async fn snapshot(host: &Arc<Host>) -> Value {
             BotStatus::Ok(c) => {
                 let sp = space::bot_space(&cfg, &b.path, &c);
                 json!({"name": c.name, "path": b.path, "project": c.project, "main": sp.main_session(),
-                    "status": "ok", "sessions": space_sessions(host, &sp, &ids).await})
+                    "status": "ok", "sessions": space_sessions(host, &sp, &ids).await,
+                    "terminals": terminals_of(&sp)})
             }
             BotStatus::Unavailable(why) => {
                 json!({"path": b.path, "status": "unavailable", "reason": why, "sessions": []})
@@ -790,8 +892,8 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                     Ok(w) => json!({"slug": w.slug, "title": w.title, "state": w.state,
                         "created_by": w.created_by, "repos": w.repos.keys().collect::<Vec<_>>(),
                         "sessions": sessions,
-                        // Spike: docs/spikes/prs.md.
-                        "prs": crate::forge::read(&s)}),
+                        // Spikes: docs/spikes/prs.md and docs/spikes/terminal.md.
+                        "prs": crate::forge::read(&s), "terminals": terminals_of(&s)}),
                     Err(_) => json!({"slug": s.name, "state": "unreadable", "sessions": sessions}),
                 });
             }

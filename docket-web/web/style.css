@@ -148,3 +148,14 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
 .pr.err { color: var(--bad); cursor: help; }
 .pr .checks.fail { color: var(--bad); }
 .pr .checks.pending { color: var(--wait); }
+
+/* Spike: terminals (docs/spikes/terminal.md) */
+.termicon { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--dim); flex: none; }
+.termwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.termbar { display: flex; gap: 8px; align-items: center; padding: 4px 10px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.termbar .spacer { flex: 1; }
+.termbar .meta { color: var(--dim); }
+.termstatus { color: var(--dim); }
+.termstatus.up { color: var(--ok); }
+.termstatus.down, .termstatus.gone { color: var(--bad); }
+.term { flex: 1; min-height: 0; padding: 6px 8px; background: #161616; overflow: hidden; }

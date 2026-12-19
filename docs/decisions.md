@@ -144,8 +144,11 @@ A decision is revised by a later dated entry, not silently edited.
 
 - **Spike features before designing further.** A first try showed docket is not yet useful enough for serious
   work. PR tracking and a terminal in the GUI are built as spikes, without specs, so a real test drive can give
-  feedback; their design is revisited afterwards ([spikes/prs.md](spikes/prs.md)). Triggers and messaging, several machines, discovery adapters and
+  feedback; their design is revisited afterwards ([spikes/prs.md](spikes/prs.md),
+  [spikes/terminal.md](spikes/terminal.md)). Triggers and messaging, several machines, discovery adapters and
   per-bot credentials wait until after the test drive.
 - **The sandbox is the workspace.** A sandbox, when there is one, outlives sessions; terminals and sessions run
   in it. This leans open question 1 towards a container per workspace.
 - **PRs are polled through `gh` and `glab`** for now, from the branches of a workspace's worktrees.
+- **The GUI's terminal is libghostty in the browser** (ghostty-web, its VT parser as WASM), with the shell on a
+  pseudo-terminal hosted by `dk serve`, so terminals outlive the page like sessions do.

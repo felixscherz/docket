@@ -88,6 +88,23 @@ function indexSessions(snap) {
   return map;
 }
 
+// Spike (docs/spikes/terminal.md): every terminal in a snapshot, by tab key (`term:<id>`), with a title.
+function indexTerminals(snap) {
+  const map = {};
+  if (!snap) return map;
+  for (const b of snap.bots || []) {
+    for (const t of b.terminals || []) map[`term:${t.id}`] = { ...t, title: `${b.name} · terminal` };
+  }
+  for (const p of snap.projects || []) {
+    for (const w of p.workspaces || []) {
+      for (const t of w.terminals || []) map[`term:${t.id}`] = { ...t, title: `${w.slug} · terminal` };
+    }
+  }
+  return map;
+}
+
+const isTerm = (k) => k && k.startsWith('term:');
+
 function loadTabs() {
   try {
     const v = JSON.parse(localStorage.getItem('dk-tabs') || '{}');
@@ -147,6 +164,7 @@ function App() {
   }, [tabs, active]);
 
   const sessions = useMemo(() => indexSessions(snap), [snap]);
+  const terminals = useMemo(() => indexTerminals(snap), [snap]);
   const needs = Object.values(sessions).filter((s) => s.started_by === 'me' && s.activity === 'waiting');
 
   const open = (key) => {
@@ -171,7 +189,9 @@ function App() {
         <div class="tabs">
           ${tabs.map((k) => html`
             <div class=${`tab ${k === active ? 'active' : ''}`} onClick=${() => setActive(k)} key=${k} data-testid="tab">
-              ${k === 'needs' ? 'Needs you' : html`<${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || k.slice(0, 8)}`}
+              ${k === 'needs' ? 'Needs you'
+                : isTerm(k) ? html`<span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${k.slice(5)}`}`
+                : html`<${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || k.slice(0, 8)}`}
               <span class="x" title="Close" onClick=${(e) => { e.stopPropagation(); close(k); }}>×</span>
             </div>`)}
         </div>
@@ -181,7 +201,9 @@ function App() {
               dismiss=${(key) => setNotices((n) => n.filter((x) => x.key !== key))} />`}
           ${tabs.filter((k) => k !== 'needs').map((k) => html`
             <div key=${k} style=${{ display: k === active ? 'contents' : 'none' }}>
-              <${Chat} id=${k} info=${sessions[k]} up=${up} doneTick=${done[k] || 0} />
+              ${isTerm(k)
+                ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
+                : html`<${Chat} id=${k} info=${sessions[k]} up=${up} doneTick=${done[k] || 0} />`}
             </div>`)}
         </div>
       </div>
@@ -213,6 +235,7 @@ function Sidebar({ snap, active, open, needsCount, up }) {
                 <${Activity} activity=${busiest(w.sessions)} />
                 <span class="name">${w.slug}</span>
                 ${w.state !== 'active' && html`<span class="meta">${w.state}</span>`}
+                ${w.state === 'active' && html`<${TermButton} req=${{ space: w.slug, project: p.path }} up=${up} open=${open} />`}
                 ${w.state === 'active' && html`<button class="mini" disabled=${!up} title="New session"
                     onClick=${() => setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`)}>+</button>`}
               </div>
@@ -220,6 +243,7 @@ function Sidebar({ snap, active, open, needsCount, up }) {
               ${form === `${p.path}/${w.slug}` && html`<${NewSession} project=${p.path} slug=${w.slug} up=${up}
                   done=${(id) => { setForm(null); open(id); }} />`}
               ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="l3" active=${active} open=${open} key=${s.id} />`)}
+              ${(w.terminals || []).map((t) => html`<${TermRow} t=${t} cls="l3" active=${active} open=${open} key=${t.id} />`)}
             </div>`)}
         </div>`)}
     </div>`;
@@ -256,13 +280,15 @@ function BotRows({ b, active, open, up }) {
         ${!main && html`<button class="mini" disabled=${!up || busy} onClick=${(e) => { e.stopPropagation(); act({ op: 'bot_start', name: b.name }); }}>Start</button>`}
         ${main && html`<button class="mini" disabled=${!up || busy} title="Start a new main session"
             onClick=${(e) => { e.stopPropagation(); act({ op: 'bot_clear', name: b.name }); }}>Clear</button>`}
+        <${TermButton} req=${{ space: `bot:${b.name}` }} up=${up} open=${open} />
       </div>
       ${err && html`<div class="row l2 state">${err}</div>`}
       ${b.sessions.filter((s) => !s.main).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} key=${s.id} />`)}
+      ${(b.terminals || []).map((t) => html`<${TermRow} t=${t} cls="l2" active=${active} open=${open} key=${t.id} />`)}
     </div>`;
 }
 
-// ---------- spike: PRs (docs/spikes/prs.md) ----------
+// ---------- spikes: PRs (docs/spikes/prs.md) and terminals (docs/spikes/terminal.md) ----------
 
 function Prs({ prs }) {
   const repos = Object.entries(prs?.repos || {});
@@ -283,6 +309,123 @@ function Prs({ prs }) {
   }
   if (items.length === 0) return null;
   return html`<div class="prs" title=${prs.checked ? `checked ${new Date(prs.checked).toLocaleTimeString()}` : ''}>${items}</div>`;
+}
+
+function TermButton({ req, up, open }) {
+  const [busy, setBusy] = useState(false);
+  const start = async (e) => {
+    e.stopPropagation();
+    setBusy(true);
+    const r = await op({ op: 'term_new', ...req });
+    setBusy(false);
+    if (r.ok) open(`term:${r.data.id}`); else alert(r.error);
+  };
+  return html`<button class="mini" disabled=${!up || busy} title="New terminal" onClick=${start} data-testid="new-terminal">${'>_'}</button>`;
+}
+
+function TermRow({ t, cls, active, open }) {
+  const key = `term:${t.id}`;
+  return html`
+    <div class=${`row ${cls} ${active === key ? 'active' : ''}`} onClick=${() => open(key)} data-testid=${`terminal-${t.id}`}>
+      <span class="termicon">${'>_'}</span>
+      <span class="name">terminal</span>
+      <span class="meta">${t.id}</span>
+    </div>`;
+}
+
+let ghostty = null;
+function loadGhostty() {
+  if (!ghostty) ghostty = import('/vendor/ghostty-web.js').then(async (m) => { await m.init(); return m; });
+  return ghostty;
+}
+
+function bytesOf(b64) {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+function TerminalView({ id, visible, up, close }) {
+  const box = useRef(null);
+  const term = useRef(null);
+  const fit = useRef(null);
+  const ws = useRef(null);
+  const [status, setStatus] = useState('connecting'); // connecting | up | down | exited | gone
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    let done = false; // the terminal is over: no reconnects
+    let timer;
+    const send = (v) => { const w = ws.current; if (w && w.readyState === 1) w.send(JSON.stringify(v)); };
+    const sendSize = () => term.current && send({ type: 'resize', cols: term.current.cols, rows: term.current.rows });
+    (async () => {
+      let g;
+      try { g = await loadGhostty(); } catch (e) { setStatus('gone'); setMsg(`cannot load the terminal: ${e}`); return; }
+      if (!alive) return;
+      const t = new g.Terminal({
+        fontSize: 13,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        cursorBlink: true,
+        scrollback: 10000,
+        theme: { background: '#161616', foreground: '#e6e6e6', cursor: '#e6e6e6' },
+      });
+      const f = new g.FitAddon();
+      t.loadAddon(f);
+      t.open(box.current);
+      term.current = t; fit.current = f;
+      try { f.fit(); } catch {}
+      f.observeResize();
+      t.onData((d) => send({ type: 'input', data: d }));
+      t.onResize(() => sendSize());
+      const connect = () => {
+        if (!alive || done) return;
+        setStatus('connecting');
+        ws.current = stream(
+          { op: 'term_attach', id },
+          (m) => {
+            if (m.type === 'attached') { t.reset(); setStatus('up'); setMsg(''); sendSize(); }
+            else if (m.type === 'output') t.write(bytesOf(m.data));
+            else if (m.type === 'exit') { done = true; setStatus('exited'); setMsg(`The shell exited${m.code != null ? ` with ${m.code}` : ''}.`); }
+            else if (m.type === 'fatal' && m.message !== NOT_RUNNING) { done = true; setStatus('gone'); setMsg(m.message); }
+          },
+          () => {
+            if (!alive || done) return;
+            setStatus('down');
+            timer = setTimeout(connect, RETRY_MS);
+          },
+        );
+      };
+      connect();
+    })();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      ws.current && ws.current.close();
+      fit.current && fit.current.dispose();
+      term.current && term.current.dispose();
+    };
+  }, [id]);
+
+  useEffect(() => {
+    if (!visible || !term.current) return;
+    requestAnimationFrame(() => { try { fit.current.fit(); } catch {} term.current.focus(); });
+  }, [visible, status]);
+
+  const kill = async () => { await op({ op: 'term_kill', id }); };
+  return html`
+    <div class="termwrap" data-testid="terminal">
+      <div class="termbar">
+        <span class=${`termstatus ${status}`} data-testid="terminal-status">${status}</span>
+        <span class="meta">${msg}</span>
+        <span class="spacer"></span>
+        ${(status === 'exited' || status === 'gone')
+          ? html`<button class="mini" onClick=${close}>Close tab</button>`
+          : html`<button class="mini" disabled=${!up} onClick=${kill} title="End the shell">Kill</button>`}
+      </div>
+      <div class="term" ref=${box} onClick=${() => term.current && term.current.focus()}></div>
+    </div>`;
 }
 
 function NewSession({ project, slug, up, done }) {
