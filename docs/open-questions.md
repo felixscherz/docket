@@ -77,12 +77,15 @@ on the same machines and bots, or is it personal by design?
 
 ## 9. From the spikes for the test drive
 
-PR tracking was built as a spike on 2026-12-19, to make docket usable enough for a real
-test drive (see [decisions.md](decisions.md)). The spike note lists the design questions to revisit once the
+PR tracking and a terminal in the GUI were built as spikes on 2026-12-19, to make docket usable enough for a real
+test drive (see [decisions.md](decisions.md)). Each spike note lists the design questions to revisit once the
 test drive has given feedback:
 
 - [spikes/prs.md](spikes/prs.md): which PRs belong to a workspace, polling against events, what state to show,
   whether merged means done, forge configuration and credentials, event names.
+- [spikes/terminal.md](spikes/terminal.md): the terminal inside the sandbox, terminals that outlive `dk serve`,
+  whether a terminal is a file, who is in it, its environment, `dk term attach`, session TUIs in GUI terminals,
+  layout, libghostty on the server.
 
 ## Next steps
 
@@ -90,7 +93,7 @@ test drive has given feedback:
 2. Decide the topology of machines (2).
 3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
    [GUI spec](specs/gui.md), built on one machine. A first try showed it is not yet enough for serious work, so
-   PR tracking was added as a spike (9). Next is test-driving it with them, then revisiting
+   PR tracking and a GUI terminal were added as spikes (9). Next is test-driving it with them, then revisiting
    the design.
 4. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
    gets recorded.

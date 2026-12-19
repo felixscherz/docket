@@ -213,6 +213,15 @@ fn asset(path: &str) -> Option<(&'static str, &'static str)> {
             "text/javascript; charset=utf-8",
             include_str!("../web/vendor/purify.js"),
         ),
+        // Spike (docs/spikes/terminal.md): libghostty's VT parser as WASM, with an xterm.js-like API.
+        "vendor/ghostty-web.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../web/vendor/ghostty-web.js"),
+        ),
+        "vendor/__vite-browser-external-2447137e.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../web/vendor/__vite-browser-external-2447137e.js"),
+        ),
         _ => return None,
     })
 }
@@ -271,7 +280,7 @@ async fn op(State(app): State<Arc<App>>, body: String) -> Response {
             )
         }
     };
-    if matches!(req["op"].as_str(), Some("attach" | "watch")) {
+    if matches!(req["op"].as_str(), Some("attach" | "watch" | "term_attach")) {
         return json_response(
             StatusCode::BAD_REQUEST,
             json!({"ok": false, "error": "a streaming operation goes to /api/stream"}),
@@ -308,7 +317,7 @@ async fn op(State(app): State<Arc<App>>, body: String) -> Response {
         .into_response()
 }
 
-/// `GET /api/stream`: a WebSocket for one streaming request (`watch`, `attach`).
+/// `GET /api/stream`: a WebSocket for one streaming request (`watch`, `attach`, `term_attach`).
 async fn stream(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     let origin = headers
         .get(header::ORIGIN)

@@ -55,6 +55,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PrCmd,
     },
+    /// Terminals in spaces, hosted by dk serve (a spike: docs/spikes/terminal.md).
+    Term {
+        #[command(subcommand)]
+        cmd: TermCmd,
+    },
     /// Send a notification (a `notify` event) from the caller.
     Notify { text: Vec<String> },
     /// Stream snapshots of every bot, workspace and session, and every event, as JSON lines.
@@ -103,6 +108,20 @@ enum PrCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum TermCmd {
+    /// Start a login shell in a space (a workspace slug or bot:<name>); attach to it from the GUI.
+    New {
+        space: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// List the terminals dk serve hosts.
+    Ls,
+    /// End a terminal.
+    Kill { id: String },
 }
 
 #[derive(Subcommand)]
@@ -282,6 +301,7 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Bot { cmd } => bot(cmd),
         Cmd::Session { cmd } => session(cmd),
         Cmd::Pr { cmd } => pr(cmd),
+        Cmd::Term { cmd } => term(cmd),
         Cmd::Notify { text } => simple(json!({"op": "notify", "text": text.join(" ")})),
         Cmd::Watch => watch(),
         Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
@@ -481,6 +501,34 @@ fn pr(cmd: PrCmd) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+fn term(cmd: TermCmd) -> Result<i32> {
+    match cmd {
+        TermCmd::New { space, project } => {
+            let v = request(json!({"op": "term_new", "space": space, "project": project}))?;
+            println!(
+                "started terminal {} in {}",
+                v["id"].as_str().unwrap_or(""),
+                v["space"].as_str().unwrap_or("")
+            );
+            Ok(0)
+        }
+        TermCmd::Ls => {
+            let v = request(json!({"op": "term_ls"}))?;
+            for t in v.as_array().cloned().unwrap_or_default() {
+                println!(
+                    "{:<10} {:<30} {:<22} {}",
+                    t["id"].as_str().unwrap_or(""),
+                    t["space"].as_str().unwrap_or(""),
+                    t["created"].as_str().unwrap_or(""),
+                    t["by"].as_str().unwrap_or("")
+                );
+            }
+            Ok(0)
+        }
+        TermCmd::Kill { id } => simple(json!({"op": "term_kill", "id": id})),
+    }
 }
 
 fn project(cmd: ProjectCmd) -> Result<i32> {
