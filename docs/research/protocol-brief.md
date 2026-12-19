@@ -1,6 +1,6 @@
 # Protocol brief: AHP and ACP for several clients and machines
 
-For the open question on machines ([challenges.md](challenges.md), 2): how do several clients (laptop UI, phone, CLI, bots)
+For the open question on machines ([open-questions.md](../open-questions.md), 2): how do several clients (laptop UI, phone, CLI, bots)
 watch and drive the same sessions, and how do they reach agents on several machines?
 Researched 2026-12-18 from the AHP and ACP documentation. Not tested; version labels in the AHP docs are inconsistent,
 so treat details as "as documented", to be confirmed in a spike.

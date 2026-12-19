@@ -3,7 +3,7 @@
 The problem space, split into responsibilities rather than features.
 Each one answers a question someone (me, a bot, an agent) asks of the environment.
 Consolidated on 2026-12-18 after the conversations in [bots.md](bots.md) and [days.md](days.md);
-the reasons for each choice are in [decisions.md](decisions.md).
+the reasons for each choice are in [decisions.md](../decisions.md).
 
 ## The shape in one paragraph
 

@@ -1,9 +1,9 @@
 # Vision
 
 Status: Confirmed, 2026-12-18.
-Sources in brackets are documents in the `what-are-ades` repository (`~/workspaces/personal/what-are-ades/docs/`):
-[D] `decisions.md`, [B] `bots.md`, [T] `days.md`, [P] `protocol-brief.md`, [L] `learnings.md`;
-[dk] is the earlier docket's `docs/vision.md` on `main`.
+Sources in brackets: [D] [decisions.md](decisions.md), [B] [research/bots.md](research/bots.md),
+[T] [research/days.md](research/days.md), [P] [research/protocol-brief.md](research/protocol-brief.md),
+[L] [research/learnings.md](research/learnings.md); [dk] is the earlier docket's `docs/vision.md` on `main`.
 
 Read this before designing a feature, and whenever a task raises a question of scope.
 

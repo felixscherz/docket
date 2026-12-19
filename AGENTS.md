@@ -13,8 +13,23 @@ it is inspiration, not something to keep or migrate.
   Read it before designing a feature and whenever a task raises a question of scope.
 - [docs/specs/](docs/specs/): the designs to build: [spaces.md](docs/specs/spaces.md) for the core,
   [gui.md](docs/specs/gui.md) for the GUI.
-- The research and decisions behind the vision are in `~/workspaces/personal/what-are-ades/docs/`.
-  Read them when a spec's reasoning is not enough.
+- [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
+  Read it when a spec's reasoning is not enough.
+- [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
+
+## Where documents go
+
+All of docket's design lives in this repository:
+
+- `docs/vision.md`: changes only with my approval, in its own commit.
+- `docs/decisions.md`: a decision is added as a new dated entry; one that revises an earlier entry says so,
+  and earlier entries are not edited.
+- `docs/open-questions.md`: questions still open; a question that gets settled moves to `decisions.md` or a spec.
+- `docs/specs/<slug>.md`: designs to build.
+- `docs/research/`: the dated background the ADE started from; not kept up to date.
+- `docs/spikes/<name>.md`, with code and logs in `spikes/<name>/`: experiments and what they showed.
+  This repository is public: in committed logs, replace private paths with `$SCRATCH` and `~`, and leave out
+  traces that record my own configuration.
 
 ## Building from a spec
 

@@ -6,20 +6,20 @@ bots and agents, instead of a chat UI of our own.
 
 ## Setup
 
-- [`spikes/acp-proxy/host.mjs`](../spikes/acp-proxy/host.mjs): a tiny host on a Unix socket in front of one
+- [`spikes/acp-proxy/host.mjs`](../../spikes/acp-proxy/host.mjs): a tiny host on a Unix socket in front of one
   `opencode acp` process (opencode 2.6.1, with `permission: ask` for bash and edit). It keeps a log of every
   `session/update` per session, fans updates out to every attached client, queues prompts while a turn runs,
   echoes each prompt to the *other* clients as `user_message_chunk`, and sends permission requests to every
   attached client: the first answer wins, the others are told.
-- [`spikes/acp-proxy/acp.mjs`](../spikes/acp-proxy/acp.mjs): the `dk acp` stand-in, an ACP agent on stdio.
+- [`spikes/acp-proxy/acp.mjs`](../../spikes/acp-proxy/acp.mjs): the `dk acp` stand-in, an ACP agent on stdio.
   It advertises `loadSession` and `sessionCapabilities.list`; `session/new` creates a host session,
   `session/load` attaches and replays the host's log, `session/list` lists host sessions, `session/prompt` is
   queued by the host. `--attach <id>` makes `session/new` attach to an existing session instead (fallback).
-- [`spikes/acp-proxy/client2.mjs`](../spikes/acp-proxy/client2.mjs): a scripted second client that loads the
+- [`spikes/acp-proxy/client2.mjs`](../../spikes/acp-proxy/client2.mjs): a scripted second client that loads the
   same session and prompts it or answers permissions, standing in for a bot.
 - Toad 0.6.20 (`batrachian-toad`, needs Python 3.14), run as `toad acp 'node acp.mjs' <dir>` in tmux,
   driven with `send-keys` and read with `capture-pane`, with its own `HOME`. Its source was read for the
-  behaviour behind what was seen. Logs: [`spikes/acp-proxy/logs/`](../spikes/acp-proxy/logs/).
+  behaviour behind what was seen. Logs: [`spikes/acp-proxy/logs/`](../../spikes/acp-proxy/logs/); the raw Toad traces are not kept, since they record the configuration of my own harness.
 
 ## Results
 

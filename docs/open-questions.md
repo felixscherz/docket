@@ -1,7 +1,7 @@
 # Open questions
 
 What is still open after the walk-through on 2026-12-18. What was settled is in [decisions.md](decisions.md);
-the conversations that settled it are in [bots.md](bots.md) and [days.md](days.md).
+the conversations that settled it are in [bots.md](research/bots.md) and [days.md](research/days.md).
 
 ## 1. Sandboxing through the workspace
 
@@ -25,7 +25,7 @@ Decided: several machines from the start, the laptop one of them, one machine in
 - **Topology**: a daemon per machine that clients connect to one by one, or one coordinator that knows every machine?
   Where does a bot live, and can it create a workspace on another machine?
 - **Going deep remotely**: a terminal and Neovim in a workspace on another machine (ssh, a remote terminal in the UI).
-- **The protocol between clients and machines**: see [protocol-brief.md](protocol-brief.md).
+- **The protocol between clients and machines**: see [protocol-brief.md](research/protocol-brief.md).
   It suggests a host per machine speaking ACP to agents and AHP to clients, with the ADE's own layer beside it.
 - **Moving work**: does a workspace ever move between machines, or does it live where it was created until it is deleted?
 
@@ -71,7 +71,7 @@ on the same machines and bots, or is it personal by design?
 
 ## Next steps
 
-1. Done: [protocol-brief.md](protocol-brief.md) and [spike-ahp.md](spike-ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
+1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
 2. Decide the topology of machines and where bots live (2, 3).
 3. Spike on one machine: one bot that creates a workspace from a project, starts ACP agents that message it
    through a CLI, and notifies me only when it needs me.

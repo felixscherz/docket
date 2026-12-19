@@ -13,7 +13,7 @@ It builds on `docs/specs/spaces.md`, which it does not change except for one new
 and `dk acp` for ACP clients such as Toad. Using the primitives from the CLI works,
 but it is not enough to judge docket as an ADE.
 
-Two days with Orca (`what-are-ades/docs/learnings.md`) showed what I need from a GUI.
+Two days with Orca ([`docs/research/learnings.md`](../research/learnings.md)) showed what I need from a GUI.
 Its window has bots in a sidebar, each with its chats, and below them the projects with their workspaces;
 the middle holds tabs, each a chat or a terminal; a spinning circle on a bot or workspace shows where agents are working.
 My main workflow was switching between talking to bots and going deep into workspaces.
@@ -21,7 +21,7 @@ The panel on the right (chat search, file tree, integrations) I hardly used.
 
 The vision (`docs/vision.md`) asks for one overview of all work by project with the state of each workspace,
 notifications I work through as a stack, and talking to bots.
-`what-are-ades/docs/decisions.md` had decided "no built-in chat": chat was left to ACP clients through `dk acp`.
+[`docs/decisions.md`](../decisions.md) had decided "no built-in chat": chat was left to ACP clients through `dk acp`.
 That decision is reversed for the GUI: the GUI is an app built on top of the core, and it includes chat,
 as one client of the core among others.
 

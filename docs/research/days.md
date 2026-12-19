@@ -1,6 +1,6 @@
 # A typical day
 
-Step 1 of the next steps in [challenges.md](challenges.md): a day of work as I want it to go with the ADE,
+Step 1 of the next steps in [open-questions.md](../open-questions.md): a day of work as I want it to go with the ADE,
 walked through the [responsibilities](responsibilities.md) to find what it needs and what is missing.
 Described on 2026-12-18.
 
