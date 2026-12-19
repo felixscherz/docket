@@ -76,10 +76,21 @@ enum Cmd {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Inspect docket itself, without dk serve.
+    Debug {
+        #[command(subcommand)]
+        cmd: DebugCmd,
+    },
     #[command(name = "__fake-agent", hide = true)]
     FakeAgent,
     #[command(name = "__notify", hide = true)]
     NotifyMac,
+}
+
+#[derive(Subcommand)]
+enum DebugCmd {
+    /// Print where docket's files are: the user configuration with the inventory.
+    Paths,
 }
 
 #[derive(Subcommand)]
@@ -347,9 +358,22 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Notify { text } => simple(json!({"op": "notify", "text": text.join(" ")})),
         Cmd::Watch => watch(),
         Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
+        Cmd::Debug {
+            cmd: DebugCmd::Paths,
+        } => debug_paths(),
         Cmd::FakeAgent => Ok(crate::fake_agent::run()),
         Cmd::NotifyMac => Ok(crate::events::notify_mac()),
     }
+}
+
+/// `dk debug paths`: one `<label>  <path>` line per file, resolved here as dk serve resolves them.
+fn debug_paths() -> Result<i32> {
+    let paths = [("config", crate::paths::user_config())];
+    let width = paths.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
+    for (label, path) in paths {
+        println!("{label:<width$}  {}", path.display());
+    }
+    Ok(0)
 }
 
 fn serve(action: Option<String>) -> Result<i32> {
