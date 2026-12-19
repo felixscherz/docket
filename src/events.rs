@@ -7,7 +7,22 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::broadcast;
+
+static BUS: OnceLock<broadcast::Sender<Value>> = OnceLock::new();
+
+/// Everything `watch` streams: `{"type": "event", "event": …}` for each event emitted, and
+/// `{"type": "changed"}` when a session's state or activity changes.
+pub fn bus() -> &'static broadcast::Sender<Value> {
+    BUS.get_or_init(|| broadcast::channel(4096).0)
+}
+
+/// Tell `watch` clients that something changed.
+pub fn changed() {
+    let _ = bus().send(json!({"type": "changed"}));
+}
 
 pub fn session_json(r: &SessionRecord) -> Value {
     json!({"id": r.id, "harness": r.harness, "started_by": r.started_by, "state": r.state})
@@ -100,6 +115,7 @@ pub fn emit_as(
         "session": session.map(session_json),
         "data": data,
     });
+    let _ = bus().send(json!({"type": "event", "event": ev.clone()}));
     let cwd = space
         .map(|s| s.dir.clone())
         .filter(|d| d.is_dir())

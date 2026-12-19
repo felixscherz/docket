@@ -127,6 +127,7 @@ impl Sess {
             s.state = inner.record.state.clone();
             s.activity = activity.into();
         });
+        crate::events::changed();
     }
 
     pub fn subscribe_status(&self) -> watch::Receiver<Status> {
@@ -328,6 +329,20 @@ impl Host {
         });
         map.insert(id.to_string(), s.clone());
         Ok(s)
+    }
+
+    /// The open request of a session as `{rid, method, params}`, or null, without making a runtime for it.
+    pub async fn request_of(&self, id: &str) -> Value {
+        let sess = self.sessions.lock().unwrap().get(id).cloned();
+        match sess {
+            Some(s) => match s.open_request().await {
+                Some((rid, method, params)) => {
+                    json!({"rid": rid, "method": method, "params": params})
+                }
+                None => Value::Null,
+            },
+            None => Value::Null,
+        }
     }
 
     /// The activity of a session without making a runtime for it.

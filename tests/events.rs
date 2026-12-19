@@ -487,8 +487,12 @@ fn deleting_from_a_session_inside_returns_at_once() {
         out.stdout
     );
     e.until("the folder to go", || !w.exists());
-    let log = std::fs::read_to_string(e.root().join("state/serve.log")).unwrap();
-    assert!(log.contains("deleted workspace w"), "{log}");
+    // The log line is written just after the folder goes.
+    e.until("the log line", || {
+        std::fs::read_to_string(e.root().join("state/serve.log"))
+            .unwrap_or_default()
+            .contains("deleted workspace w")
+    });
 }
 
 #[test]

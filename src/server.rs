@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
@@ -110,6 +111,9 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
     let op = req["op"].as_str().unwrap_or("").to_string();
     if op == "attach" {
         return attach(host, req, lines, w).await;
+    }
+    if op == "watch" {
+        return watch(host, lines, w).await;
     }
     if op == "stop" {
         write_line(&mut w, &json!({"ok": true, "data": "stopping"})).await?;
@@ -315,7 +319,7 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
             host.answer(
                 &sess,
                 &ctx.caller,
-                None,
+                req["rid"].as_u64(),
                 Answer::Text(req["answer"].as_str().unwrap_or("").into()),
             )
             .await?;
@@ -618,6 +622,118 @@ fn replay(path: &Path) -> Vec<Value> {
         }
     }
     out
+}
+
+/// `watch`: a snapshot, then every event, and a new snapshot after changes (at most one per 100 ms).
+async fn watch(
+    host: Arc<Host>,
+    mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    mut w: tokio::net::unix::OwnedWriteHalf,
+) -> Result<()> {
+    use tokio::sync::broadcast::error::RecvError;
+    let gap = Duration::from_millis(100);
+    let mut rx = events::bus().subscribe();
+    write_line(
+        &mut w,
+        &json!({"type": "snapshot", "snapshot": snapshot(&host).await}),
+    )
+    .await?;
+    let mut last = tokio::time::Instant::now();
+    let mut dirty = false;
+    loop {
+        let due = last + gap;
+        tokio::select! {
+            m = rx.recv() => match m {
+                Ok(v) => {
+                    if v["type"] == "event" && write_line(&mut w, &v).await.is_err() {
+                        break;
+                    }
+                    dirty = true;
+                }
+                Err(RecvError::Lagged(_)) => dirty = true,
+                Err(RecvError::Closed) => break,
+            },
+            _ = tokio::time::sleep_until(due), if dirty => {
+                dirty = false;
+                last = tokio::time::Instant::now();
+                let v = json!({"type": "snapshot", "snapshot": snapshot(&host).await});
+                if write_line(&mut w, &v).await.is_err() {
+                    break;
+                }
+            }
+            l = lines.next_line() => match l {
+                Ok(Some(_)) => {}
+                _ => break,
+            },
+        }
+    }
+    Ok(())
+}
+
+/// The sessions of a space that have not ended, as `dk session ls` gives them, with their open request.
+async fn space_sessions(host: &Arc<Host>, sp: &space::Space, ids: &[String]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for r in sp.records().iter().filter(|r| r.state != "ended") {
+        let mut v = host::session_summary(
+            sp,
+            r,
+            &host.activity(&r.id),
+            &crate::names::handle(&r.id, ids),
+        );
+        v["request"] = host.request_of(&r.id).await;
+        out.push(v);
+    }
+    out
+}
+
+/// What `watch` sends: every bot and every project with its workspaces, each with its sessions.
+async fn snapshot(host: &Arc<Host>) -> Value {
+    let cfg = match user() {
+        Ok(c) => c,
+        Err(e) => return json!({"bots": [], "projects": [], "error": format!("{e:#}")}),
+    };
+    let ids = space::all_session_ids(&cfg);
+    let mut bots = Vec::new();
+    for b in inventory::bots(&cfg) {
+        bots.push(match b.status {
+            BotStatus::Ok(c) => {
+                let sp = space::bot_space(&cfg, &b.path, &c);
+                json!({"name": c.name, "path": b.path, "project": c.project, "main": sp.main_session(),
+                    "status": "ok", "sessions": space_sessions(host, &sp, &ids).await})
+            }
+            BotStatus::Unavailable(why) => {
+                json!({"path": b.path, "status": "unavailable", "reason": why, "sessions": []})
+            }
+            BotStatus::Conflict(paths) => {
+                let name = config::load_bot(&b.path).map(|c| c.name).unwrap_or_default();
+                json!({"name": name, "path": b.path, "status": "conflict", "reason": paths, "sessions": []})
+            }
+        });
+    }
+    let mut projects = Vec::new();
+    for p in inventory::projects(&cfg) {
+        let name = p
+            .path
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut list = Vec::new();
+        if p.available {
+            for s in space::project_workspaces(&p.path) {
+                let sessions = space_sessions(host, &s, &ids).await;
+                list.push(match s.workspace_toml() {
+                    Ok(w) => json!({"slug": w.slug, "title": w.title, "state": w.state,
+                        "created_by": w.created_by, "repos": w.repos.keys().collect::<Vec<_>>(),
+                        "sessions": sessions}),
+                    Err(_) => json!({"slug": s.name, "state": "unreadable", "sessions": sessions}),
+                });
+            }
+        }
+        projects.push(
+            json!({"path": p.path, "name": name, "available": p.available, "workspaces": list}),
+        );
+    }
+    json!({"bots": bots, "projects": projects})
 }
 
 /// A `dk acp` client attached to one session: replay, then live pushes; prompts, answers and cancel back.
