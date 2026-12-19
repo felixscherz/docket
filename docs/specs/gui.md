@@ -1,6 +1,6 @@
 # The GUI: `dk-web`
 
-Status: Accepted (revision 2; revision 1 is implemented)
+Status: Accepted (revision 3; revision 1 and the chat additions of revision 3 are implemented)
 Date: 2026-12-19, revised the same day after the first test drive (see Changes)
 
 A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
@@ -157,6 +157,22 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
 - **Chat.** A tab attaches with `attach` and draws the replay and then the live updates:
   my prompts and other clients' prompts, the agent's text as Markdown (sanitized), tool calls folded to one line with
   their title and status, and plans. A text box at the bottom sends a prompt; Stop cancels the running turn.
+- **Tool calls.** A tool call's line also counts the files its diffs change. When the call has content, locations
+  or raw input, clicking the line expands it: the locations as paths (with their line), each `diff` as a line diff
+  of its path (a new file when `oldText` is null; unchanged runs folded to three lines of context), each `content`
+  block as text, and, when there is no content, the raw input as JSON. `terminal` content is named, not shown,
+  since docket does not offer ACP terminals. A field of a `tool_call_update` replaces the same field of the call.
+- **Permission requests show what they ask for.** A permission card shows the tool call's details, expanded: the
+  call in the chat with the same ID, with the request's own `toolCall` fields over it. Options of kind `allow_*`
+  and `reject_*` are marked apart.
+- **Stop reasons.** A turn that ends with a stop reason other than `end_turn` (`cancelled`, `max_tokens`,
+  `max_turn_requests`, `refusal`) says so in the chat, whoever sent its prompt: the page takes the reason from
+  the `session.done` event. It is shown only live: replay does not carry stop reasons, so turns that ended before
+  the tab attached show none.
+- **Slash commands.** The chat keeps the agent's last `available_commands_update` (live or from the replay).
+  While the text box holds `/` and the start of a name, a menu lists the matching commands with their
+  descriptions; arrows move, Tab, Enter or a click completes `/<name> `, Escape closes it. A command that takes
+  input shows its hint under the box. The command is sent as an ordinary text prompt, as ACP has it.
 - NORMATIVE. **Requests in the chat.** An open permission request shows its options as buttons; a question shows a
   form with a field per property of its schema. Answering sends `session_answer` through `/api/op` with the request's
   `rid` and the option's ID or the answer as JSON (`session_answer` takes an optional `rid` and refuses with
@@ -247,6 +263,9 @@ its repositories with their branch and base, its sessions, and the operations ab
   the model and harness in the chat, the harness list and its launcher, the project tab, creating a workspace, and
   a new and a forked bot session (`docket-web/e2e/tests/test-drive.spec.js`); and, once built, each proposed
   operation in the table. Node is needed only for these.
+- The chat's tool call details, permission diffs, stop reasons and slash commands: Playwright tests
+  (`docket-web/e2e/tests/chat-acp.spec.js`) with the fake agent, which reports two commands on `session/new` and
+  has the prompts `edit`, `permission edit` and `stop <reason>`.
 - The model, `harness_ls` and `project_show`: Rust tests with the fake agent, which reports a model in
   `session/new` and changes it on the prompt `model <id>` (`tests/test_drive.rs`).
 
@@ -263,6 +282,10 @@ None for this build.
 
 ## Changes
 
+- 2026-12-19, revision 3, approved by me: more of ACP in the chat, built in the page alone: tool call details
+  (diffs, output, locations), the tool call's details on permission cards, stop reasons other than `end_turn`,
+  and a menu of the agent's slash commands. Stop reasons come from `session.done` events and are live only;
+  showing them in replay would change the attach stream, which `dk acp` clients share. Implemented.
 - 2026-12-19, revision 2, after the first test drive ([`docs/feedback.md`](../feedback.md)), approved by me:
   - Added the rule that operations come to the CLI first and the GUI exposes them where they make sense, and the
     table of operations in the GUI.

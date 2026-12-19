@@ -98,6 +98,31 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
 .msg.tool .st { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 .msg.tool .st.completed { color: var(--ok); }
 .msg.tool .st.failed { color: var(--bad); }
+.msg.tool .chg { font-size: 11px; }
+details.msg.tool { display: block; }
+details.msg.tool summary { cursor: pointer; display: flex; gap: 8px; align-items: center; list-style: none; }
+details.msg.tool summary::-webkit-details-marker { display: none; }
+details.msg.tool summary::after { content: '▸'; font-size: 10px; }
+details.msg.tool[open] summary::after { content: '▾'; }
+.tool-details { margin: 6px 0 0 18px; display: grid; gap: 6px; color: var(--text); }
+.card .tool-details { margin: 0 0 10px; }
+.tool-details .locs code { color: var(--dim); font-size: 12px; }
+.tool-details pre { margin: 0; background: #111; padding: 6px 8px; border-radius: 6px; overflow-x: auto; font-size: 12px; }
+.tool-details .note { color: var(--dim); font-size: 12px; }
+.diff .path { font-size: 12px; color: var(--dim); margin-bottom: 2px; }
+.diff .add { color: var(--ok); background: rgba(95, 211, 141, .08); }
+.diff .del { color: var(--bad); background: rgba(255, 107, 107, .08); }
+.diff .fold { color: var(--dim); }
+.msg.note.stop { color: var(--wait); }
+.card button.allow { border-color: var(--ok); }
+.card button.reject { border-color: var(--bad); }
+.compose .commands {
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); margin-bottom: 6px;
+  max-height: 220px; overflow-y: auto; font-size: 13px;
+}
+.compose .cmd { padding: 5px 10px; cursor: pointer; }
+.compose .cmd span { color: var(--dim); }
+.compose .cmd.on, .compose .cmd:hover { background: var(--raised); }
 .msg.plan { border-left: 2px solid var(--line); padding-left: 10px; font-size: 13px; }
 .msg.plan .completed { text-decoration: line-through; color: var(--dim); }
 .msg.note { color: var(--dim); font-size: 12px; text-align: center; }
