@@ -17,16 +17,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tokio::sync::Notify;
 
 const DEFAULT_INTERVAL: u64 = 60;
 const CLI_TIMEOUT: u64 = 30;
-
-/// Wakes the poller early (`dk pr ls --refresh` polls the workspaces it names itself).
-fn wake() -> &'static Notify {
-    static N: OnceLock<Notify> = OnceLock::new();
-    N.get_or_init(Notify::new)
-}
 
 /// The poller `dk serve` runs: every active workspace, then sleep for `[forge] interval` seconds.
 pub async fn poller() {
@@ -45,10 +38,7 @@ pub async fn poller() {
             }
         }
         let wait = if interval == 0 { 60 } else { interval };
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
-            _ = wake().notified() => {}
-        }
+        tokio::time::sleep(Duration::from_secs(wait)).await;
     }
 }
 
@@ -76,6 +66,12 @@ pub fn read(sp: &Space) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Polls write `prs.json` one at a time, so two polls of one workspace never both report the same change.
+fn writing() -> &'static tokio::sync::Mutex<()> {
+    static M: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    M.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 /// Poll one workspace now, write `prs.json`, and emit `workspace.pr` for each PR that is new or changed state.
 pub async fn poll(sp: &Space) -> Result<Value> {
     let ws = sp.workspace_toml()?;
@@ -84,38 +80,41 @@ pub async fn poll(sp: &Space) -> Result<Value> {
         .clone()
         .ok_or_else(|| anyhow!("{} is not a workspace", sp.label()))?;
     let pc = config::load_project(&project)?;
-    let before = read(sp);
+    // Ask the forge first: it can take a while, and nothing is held meanwhile.
     let mut repos = BTreeMap::new();
     for repo in ws.repos.keys() {
-        let wt = sp.dir.join(repo);
         let setting = pc
             .repos
             .get(repo)
             .and_then(|r| r.forge.clone())
             .or_else(|| pc.forge.clone());
-        let entry = match repo_prs(&wt, &ws.slug, setting.as_deref()).await {
+        let entry = match repo_prs(&sp.dir.join(repo), &ws.slug, setting.as_deref()).await {
             Ok(v) => v,
             Err(e) => json!({"error": format!("{e:#}"), "prs": []}),
         };
+        repos.insert(repo.clone(), entry);
+    }
+    let now = json!({"checked": paths::now_rfc3339(), "repos": repos});
+    let _w = writing().lock().await;
+    // The workspace may have been deleted, or started deleting, while the forge answered: then write nothing,
+    // and never make its folder again.
+    if sp.state() != "active" || !sp.docket_dir().is_dir() {
+        bail!("{} is no longer active", sp.label());
+    }
+    let before = read(sp);
+    for (repo, entry) in &repos {
         for pr in entry["prs"].as_array().into_iter().flatten() {
             let old = before["repos"][repo]["prs"]
                 .as_array()
                 .and_then(|a| a.iter().find(|p| p["number"] == pr["number"]));
-            let changed = match old {
-                None => true,
-                Some(o) => o["state"] != pr["state"],
-            };
-            if changed {
+            if old.is_none_or(|o| o["state"] != pr["state"]) {
                 let mut data = pr.clone();
                 data["repo"] = json!(repo);
                 data["previous"] = old.map(|o| o["state"].clone()).unwrap_or(Value::Null);
                 events::emit("workspace.pr", Some(sp), None, data);
             }
         }
-        repos.insert(repo.clone(), entry);
     }
-    let now = json!({"checked": paths::now_rfc3339(), "repos": repos});
-    std::fs::create_dir_all(sp.docket_dir())?;
     let tmp = prs_path(sp).with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&now)?)?;
     std::fs::rename(&tmp, prs_path(sp))?;
@@ -334,9 +333,6 @@ pub async fn pr_ls(spaces: Vec<Space>, refresh: bool) -> Result<Value> {
             "repos": prs["repos"],
             "error": prs["error"],
         }));
-    }
-    if refresh {
-        wake().notify_one();
     }
     Ok(json!(out))
 }

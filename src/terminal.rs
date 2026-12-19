@@ -215,16 +215,18 @@ impl Term {
         }
     }
 
-    /// Hang up the terminal's process group; kill it if it is still there after three seconds.
-    pub fn kill(&self) {
+    /// Hang up the terminal's process group; kill it if the terminal is still running after three seconds.
+    /// Once the shell has exited its process group ID may belong to someone else, so that is checked first.
+    pub fn kill(self: &Arc<Self>) {
         let pid = self.pid;
         unsafe {
             libc::kill(-pid, libc::SIGHUP);
         }
+        let t = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(3));
-            unsafe {
-                if libc::kill(-pid, 0) == 0 {
+            if t.out.lock().unwrap().exited.is_none() {
+                unsafe {
                     libc::kill(-pid, libc::SIGKILL);
                 }
             }
