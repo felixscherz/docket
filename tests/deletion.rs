@@ -661,3 +661,89 @@ fn a_session_start_against_a_deleted_workspace_leaves_nothing_behind() {
     );
     assert!(!w.exists(), "no .docket/ made again");
 }
+
+fn set_record_checkout(w: &Path, repo: &str, checkout: &str) {
+    let mut r = record(w);
+    r["repos"][repo]["checkout"] = toml::Value::String(checkout.into());
+    std::fs::write(
+        w.join(".docket/workspace.toml"),
+        toml::to_string(&r).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_missing_clone_never_leads_removal_through_a_symlinked_parent() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(
+        p.join("docket.toml"),
+        t.replacen("[repos.api]\n", "[repos.api]\ncheckout = \"libs/api\"\n", 1),
+    )
+    .unwrap();
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let w = p.join("workspaces/w");
+    std::fs::rename(p.join("repositories/api"), e.root().join("moved-clone")).unwrap();
+    let outside = e.root().join("outside");
+    std::fs::create_dir_all(outside.join("api")).unwrap();
+    std::fs::write(outside.join("api/precious.txt"), "p").unwrap();
+    std::fs::remove_dir_all(w.join("libs")).unwrap();
+    std::os::unix::fs::symlink(&outside, w.join("libs")).unwrap();
+    let out = e.dk_in(&p, &["ws", "rm", "w"]);
+    out.ok();
+    assert!(
+        out.stdout
+            .contains("of api is missing; removed its checkout"),
+        "{}",
+        out.stdout
+    );
+    assert!(!w.exists());
+    assert!(outside.join("api/precious.txt").exists());
+}
+
+#[test]
+fn a_record_checkout_with_dotdot_is_never_removed_with_or_without_its_clone() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let outside = e.root().join("outside");
+    std::fs::create_dir_all(outside.join("api")).unwrap();
+    std::fs::write(outside.join("api/precious.txt"), "p").unwrap();
+    // Without its clone: the path resolves outside the workspace folder.
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let w = p.join("workspaces/w");
+    set_record_checkout(&w, "api", "../../../outside/api");
+    let clone = p.join("repositories/api");
+    let moved = e.root().join("moved-clone");
+    std::fs::rename(&clone, &moved).unwrap();
+    let out = e.dk_in(&p, &["ws", "rm", "w"]);
+    out.ok();
+    assert!(
+        out.stdout.contains("in the record:") && out.stdout.contains("not removed as a checkout"),
+        "{}",
+        out.stdout
+    );
+    assert!(!w.exists());
+    assert!(outside.join("api/precious.txt").exists());
+    std::fs::rename(&moved, &clone).unwrap();
+    git(&clone, &["worktree", "prune"]);
+    // With its clone: the path resolves to another workspace's registered checkout.
+    e.dk_in(&p, &["ws", "new", "a"]).ok();
+    e.dk_in(&p, &["ws", "new", "b"]).ok();
+    let a = p.join("workspaces/a");
+    let b = p.join("workspaces/b");
+    set_record_checkout(&a, "api", "../b/api");
+    e.dk_in(&p, &["ws", "rm", "a"]).ok();
+    assert!(!a.exists());
+    assert!(
+        b.join("api/README.md").exists(),
+        "the other workspace survives"
+    );
+    assert_eq!(
+        git(&b.join("api"), &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "b"
+    );
+    assert!(git(&clone, &["worktree", "list"]).contains(&b.join("api").display().to_string()));
+    e.dk_in(&p, &["ws", "rm", "b"]).ok();
+    assert!(!b.exists());
+}

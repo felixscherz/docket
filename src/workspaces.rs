@@ -1113,14 +1113,20 @@ pub async fn remove_checkouts(
     let mut repos: Vec<(&String, &RepoState)> = ws.repos.iter().collect();
     repos.sort_by_key(|(_, r)| config::normalize_checkout(&r.checkout) == ".");
     let missing = |r: &RepoState| r.clone.as_os_str().is_empty() || !r.clone.is_dir();
+    // A record's checkout path is held to docket.toml's rules: one that is absolute or has a `..` component
+    // (a corrupt record) is never a checkout, and nothing is removed through it.
     let mut found = Vec::new();
-    for (_, r) in &repos {
-        let path = space::checkout_path(dir, &r.checkout);
-        found.push(if missing(r) {
-            AtPath::Absent
-        } else {
-            at_path(dir, &path, &r.clone).await
-        });
+    for (repo, r) in &repos {
+        let c = config::normalize_checkout(&r.checkout);
+        found.push(
+            if let Err(why) = config::check_checkouts(&[(repo.to_string(), c.clone())]) {
+                AtPath::Bad(why)
+            } else if missing(r) {
+                AtPath::Absent
+            } else {
+                at_path(dir, &space::checkout_path(dir, &c), &r.clone).await
+            },
+        );
     }
     // 1. End a rebase, remove bisect state, detach HEAD: in registered checkouts only.
     for ((_, r), at) in repos.iter().zip(&found) {
@@ -1170,24 +1176,38 @@ pub async fn remove_checkouts(
     for ((repo, r), at) in repos.iter().zip(&found) {
         let path = space::checkout_path(dir, &r.checkout);
         let path_s = path.display().to_string();
+        if let AtPath::Bad(why) = at {
+            if mode == Removal::Rollback {
+                left.push(format!(
+                    "checkout {:?} of {repo}: {why}; left as it is",
+                    r.checkout
+                ));
+            } else {
+                warnings.push(format!(
+                    "checkout {:?} of {repo} in the record: {why}; not removed as a checkout",
+                    r.checkout
+                ));
+            }
+            continue;
+        }
         if missing(r) {
-            if !r.clone.as_os_str().is_empty() {
+            // Nothing is removed on its own here: a deletion's step 7 removes the workspace folder, which never
+            // follows a symlink; a rollback leaves it.
+            if mode == Removal::Rollback {
+                left.push(format!(
+                    "{path_s}: clone {} of {repo} is missing; left as it is",
+                    r.clone.display()
+                ));
+            } else if !r.clone.as_os_str().is_empty() {
                 warnings.push(format!(
                     "clone {} of {repo} is missing; removed its checkout",
                     r.clone.display()
                 ));
             }
-            // remove_dir_all removes a symlink as a link, never what it points to.
-            if path != dir
-                && path.symlink_metadata().is_ok()
-                && std::fs::remove_dir_all(&path).is_err()
-            {
-                left.push(path_s);
-            }
             continue;
         }
         match at {
-            AtPath::Absent => continue,
+            AtPath::Absent | AtPath::Bad(_) => continue,
             AtPath::Checkout => {}
             AtPath::Link(link) => {
                 let link_s = link.display().to_string();
@@ -1300,6 +1320,8 @@ enum AtPath {
     Other,
     /// The clone's worktrees could not be listed: why.
     Unknown(String),
+    /// The record's checkout path breaks docket.toml's rules (absolute, `..`): why.
+    Bad(String),
 }
 
 async fn at_path(dir: &Path, path: &Path, clone: &Path) -> AtPath {
