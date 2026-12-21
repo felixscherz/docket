@@ -299,6 +299,11 @@ None for this build.
 
 ## Changes
 
+- 2026-12-21, with [project-sessions.md](project-sessions.md), whose "The GUI" section changes this spec: the
+  snapshot gives each available project its own `sessions`; the sidebar lists them under the project, above its
+  workspaces, with the project row showing their activity; the project tab has "New session", sending
+  `session_new` with the space `project:<path>`; "Needs you" lists them; the table of operations adds the project
+  tab to `session_new`. Where the two differ, project-sessions.md holds.
 - 2026-12-21, revision 4, approved by me with [projects.md](projects.md): the snapshot gives each workspace's
   `repos` with checkout path and branch, and every state; the sidebar marks `setting_up` and `setup_failed`; the
   project tab lists the repositories from `docket.toml`; "New workspace" sends `ws_new` over `/api/stream`; the
