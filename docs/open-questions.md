@@ -120,8 +120,6 @@ on 2026-12-19 in [decisions.md](decisions.md).
 - **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers
   would implement a search interface of their own; it could become a bridge that onboards outside sessions into
   docket (see 5).
-- **Workspaces from existing branches or PRs.** Which branches a workspace may check out, and that deleting it
-  never deletes a branch it did not create.
 - **Schedules** go with triggers.
 
 ## Next steps
