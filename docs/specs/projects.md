@@ -1,6 +1,6 @@
 # Projects: repositories, checkouts and setup
 
-Status: Draft (revision 4)
+Status: Accepted (revision 5)
 Date: 2026-12-21
 
 How a project describes the workspaces made from it: which repositories, where their checkouts go, which files they
@@ -332,8 +332,8 @@ project IDs differ. `<host>/<path>`, lowercased without a trailing `.git` or `/`
 It holds the workspace's lock for steps 3 to 5, and the state does not change until setup starts; a `dk ws add` or
 `dk ws setup` that finds the lock held fails at once with `workspace <slug> is being changed`, and `dk ws rm` waits
 for it. Without a `setup` command, the setup part is skipped as in step 6.
-Success sets `active` and emits `workspace.setup_done` (and `workspace.created` when it was never `active`). A
-repository already in the workspace, or a checkout path that is taken or not allowed beside the others, is refused.
+Success sets `active` and emits `workspace.setup_done` when setup ran (and `workspace.created` when it was never
+`active`). A repository already in the workspace, or a checkout path that is taken or not allowed beside the others, is refused.
 When steps 3 to 5 fail, it removes what it made for them and restores `workspace.toml`; when setup fails, the
 checkouts stay and the state becomes `setup_failed`, as in creation.
 
@@ -377,6 +377,9 @@ gives a slug). Step 4 fails creation as in "When it fails" with:
 - A repository's patterns are the lines of `.worktreeinclude` at the root of its clone's working tree, tracked or
   not, followed by its `include` setting; docket writes them to a temporary file. They are gitignore patterns
   (comments, blank lines, `!`, `/` anchors, `**`). Only the root `.worktreeinclude` is read.
+- `.worktreeinclude` is read from the clone's working tree, never from the branch being checked out, as `docket.toml`
+  is read from the project folder's working tree: a branch that changes it affects workspaces once the clone has the
+  change.
 - The files copied are those listed both by `git ls-files --others --ignored --exclude-standard` and by
   `git ls-files --others --ignored --exclude-from=<that file>` in the clone: ignored, untracked files that the
   patterns select, with gitignore's meaning, so a `!` pattern cannot select a file inside a folder a pattern excluded.
@@ -520,12 +523,13 @@ guidance for converting one).
   every state; the sidebar marks `setting_up` and `setup_failed`, and a workspace's tab shows the end of `setup.log`;
   the project tab lists the repositories from `docket.toml` (path, remote, base, checkout path, cloned or not); "New
   workspace" sends the new `ws_new` over `/api/stream`, at least the repositories; "The bridge" lists `ws_new`,
-  `ws_add` and `ws_setup` among the streaming requests.
+  `ws_add` and `ws_setup` among the streaming requests. Accepting this spec approves these changes; gui.md records
+  them as a revision of its own.
 - [files.md](../files.md): the fields of `docket.toml` and `workspace.toml`, `workspace-folders` and `setup.pid`.
 - On acceptance: [decisions.md](../decisions.md) records normal clones over bare clones, overlays replaced by
   included files and setup, setup kept on failure, and workspaces of a single-repository project beside its clone;
-  the deferred "workspaces from existing branches or PRs" there and the workspace item of
-  [open-questions.md](../open-questions.md) point here.
+  the deferred "workspaces from existing branches or PRs" there and the item "Workspaces from existing branches or
+  PRs" in [open-questions.md](../open-questions.md), 10, point here.
 
 ### How it is verified
 
@@ -629,6 +633,10 @@ fake `git` on `PATH` that waits, during which the test kills `dk serve`. The min
 
 ## Changes
 
+- 2026-12-21: accepted.
+- 2026-12-21, revision 5, from reviewing it for acceptance: `dk ws add` emits `workspace.setup_done` only when setup
+  ran, as in step 7; `.worktreeinclude` read from the clone's working tree, with the reason; accepting this spec
+  approves its changes to gui.md; the open question it settles named.
 - 2026-12-21, revision 4, from the third review: a creation `id` checked after every lock; setup started before the
   lock is released; the workspaces folder made with its parents and recorded first; removal ending a rebase or bisect
   and forcing locked entries; leftover folders recognised without `docket.toml`; the streaming requests in `dk-web`;
