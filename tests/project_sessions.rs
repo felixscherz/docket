@@ -848,3 +848,27 @@ fn handler_notes_and_the_export_when_docket_toml_is_missing_or_unreadable() {
         );
     }
 }
+
+#[test]
+fn a_workspace_folder_without_its_record_is_no_space() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    let left = p.join("workspaces/left");
+    std::fs::create_dir_all(left.join(".docket")).unwrap();
+    std::fs::create_dir_all(left.join("sub")).unwrap();
+    for cwd in [left.clone(), left.join("sub")] {
+        let err = acp_space_of(&e, &cwd, &[]).unwrap_err();
+        assert!(
+            err.contains(&format!("{} is not a workspace", left.display())),
+            "{err}"
+        );
+        let out = e.dk_in(&cwd, &["session", "new", "left"]);
+        out.fails();
+    }
+    assert!(
+        !p.join(".docket/sessions").exists(),
+        "a session started in the project"
+    );
+    assert!(!left.join(".docket/sessions").exists());
+}
