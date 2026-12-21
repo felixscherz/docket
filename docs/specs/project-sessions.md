@@ -1,6 +1,6 @@
 # Project sessions: chatting with an agent in a project
 
-Status: Accepted (revision 1)
+Status: Implemented (revision 1)
 Date: 2026-12-21
 
 A project becomes a third kind of space, beside workspaces and bots, so a session can run in the project folder.
@@ -172,6 +172,9 @@ None.
 
 ## Changes
 
+- 2026-12-21: implemented. Adaptations of the guidance: the test of an agent running `dk ws new` calls the `dk`
+  under test by its path, since a `dk` on the agent's `PATH` may be another build; in a folder that no longer
+  exists, `dk session read` has no text to show, since no log is written there.
 - 2026-12-21, revision 1, approved by the user on 2026-12-21, from the builder's review: unavailable projects are
   reported with their reason, and a resume or fork counts as a start; the lock never makes the project folder again;
   sessions an unavailable project leaves running are found until `dk serve` restarts, and no file is written into a
