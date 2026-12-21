@@ -247,8 +247,17 @@ pub fn tail(dir: &Path, n: usize) -> Vec<String> {
     lines[lines.len().saturating_sub(n)..].to_vec()
 }
 
-/// When `dk serve` stops on request: end every setup it started.
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `dk serve` is stopping on request, so a setup that ends now leaves its workspace's state alone.
+pub fn stopping() -> bool {
+    STOPPING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// When `dk serve` stops on request: end every setup it started, leaving the states to its next start.
 pub async fn end_all() {
+    // Set before any setup is signalled, so the setup's waiting task sees it when the setup ends.
+    STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
     let groups: Vec<u32> = running().lock().unwrap().values().copied().collect();
     let ends: Vec<_> = groups
         .into_iter()

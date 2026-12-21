@@ -234,6 +234,10 @@ async fn make_folder(
         return Err(e);
     }
     let wl = lock(&space.lock_path(), "the workspace").await?;
+    // As after every lock: the record must still be this workspace's.
+    if space.workspace_toml().map(|w| w.id).ok().as_deref() != Some(ws.id.as_str()) {
+        bail!("workspace {slug} was deleted while it was being created");
+    }
     Ok((space, ws, wl))
 }
 
@@ -582,6 +586,16 @@ async fn setup_then_activate(
     let finish = async move {
         let result = running.wait(out).await;
         let slug = space.name.clone();
+        // A dk serve stopping on request ended this setup: the state is left for its next start's sweep.
+        if setup::stopping() {
+            return Err(anyhow!("dk serve stopped during setup of {slug}"));
+        }
+        // For tests only: hold here while the file exists, so a deletion and a new creation can come between.
+        if let Some(gate) = std::env::var_os("DOCKET_TEST_SETUP_END_GATE") {
+            while Path::new(&gate).exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
         let deleted = || anyhow!("workspace {slug} was deleted during setup");
         let Some((lock, mut ws)) = relock(&space, &id, Wait::Forever).await? else {
             return Err(deleted());
@@ -797,15 +811,15 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
             None,
             json!({"by": caller, "reason": format!("{e:#}")}),
         );
-        let (mut left, _) = remove_checkouts(&dir, &ws).await;
-        if dir.exists() && std::fs::remove_dir_all(&dir).is_err() && dir.exists() {
+        let (mut left, kept) = remove_checkouts(&dir, &ws).await;
+        // The folder is docket's, made in this run; it goes once nothing in it is left behind.
+        let removed = left.is_empty()
+            && (!dir.exists() || std::fs::remove_dir_all(&dir).is_ok() || !dir.exists());
+        if !removed {
             left.push(dir.display().to_string());
         }
         drop(ws_lock);
-        if left.is_empty() {
-            return Err(e);
-        }
-        return Err(anyhow!("{e:#}\nleft behind:\n  {}", left.join("\n  ")));
+        return Err(rollback_error(e, left, kept));
     }
     // Steps 6 and 7.
     let no_wait_msg = if pc.setup.is_some() {
@@ -892,6 +906,16 @@ pub async fn ws_add(
             );
         }
         taken.push((p.repo.clone(), p.checkout.clone()));
+        // A path that exists is taken: what is there is not docket's to make into a checkout, or to remove.
+        let path = space::checkout_path(&space.dir, &p.checkout);
+        if path.symlink_metadata().is_ok() {
+            bail!(
+                "checkout path {} of {} is taken: {} exists",
+                p.checkout,
+                p.repo,
+                path.display()
+            );
+        }
     }
     let mut ws = before.clone();
     for p in &plans {
@@ -936,12 +960,9 @@ pub async fn ws_add(
         added
             .repos
             .retain(|k, _| plans.iter().any(|p| &p.repo == k));
-        let (left, _) = remove_checkouts(&space.dir, &added).await;
+        let (left, kept) = remove_checkouts(&space.dir, &added).await;
         space::write_workspace(&space.dir, &before)?;
-        if left.is_empty() {
-            return Err(e);
-        }
-        return Err(anyhow!("{e:#}\nleft behind:\n  {}", left.join("\n  ")));
+        return Err(rollback_error(e, left, kept));
     }
     let list = repos.join(", ");
     let no_wait_msg = if pc.setup.is_some() {
@@ -951,7 +972,8 @@ pub async fn ws_add(
     };
     let done = json!(format!("added {list} to {slug}"));
     if pc.setup.is_none() {
-        // The state does not change without setup.
+        // Step 7 without setup: active, and workspace.created when it never was.
+        activate(&space, &mut ws, false, caller)?;
         drop(lock);
         return Ok(if no_wait { json!(no_wait_msg) } else { done });
     }
@@ -1146,21 +1168,56 @@ pub async fn remove_checkouts(dir: &Path, ws: &WorkspaceToml) -> (Vec<String>, V
             }
             continue;
         }
-        if path.join(".git").exists() || path.exists() && path != dir {
-            let path_s = path.display().to_string();
-            if let Err(e) = git(
-                &r.clone,
-                &["worktree", "remove", "--force", "--force", &path_s],
-            )
+        if !path.exists() {
+            continue;
+        }
+        let path_s = path.display().to_string();
+        // Only a worktree the clone has registered is removed; any other folder is left as it is and reported.
+        if !worktrees_of(&r.clone)
             .await
-            {
-                if path != dir {
-                    let _ = std::fs::remove_dir_all(&path);
-                }
-                if path != dir && path.exists() {
-                    left.push(format!("{path_s}: {e:#}"));
+            .iter()
+            .any(|w| space::same_path(w, &path))
+        {
+            if path != dir {
+                left.push(format!(
+                    "{path_s}: not a checkout of {repo}'s clone; left as it is"
+                ));
+            }
+            continue;
+        }
+        {
+            // git removes a worktree in no particular order, and one that fails halfway may no longer be
+            // registered, so a rerun would not know it as a checkout. Its files go first while it is registered,
+            // .git last with the worktree; for the "." checkout .docket/ too, since it holds the record.
+            let mut stuck = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if name == ".git" || (path == dir && name == ".docket") {
+                        continue;
+                    }
+                    let p = entry.path();
+                    let res = match entry.file_type() {
+                        Ok(t) if t.is_dir() => std::fs::remove_dir_all(&p),
+                        _ => std::fs::remove_file(&p),
+                    };
+                    if let Err(e) = res {
+                        stuck.push(format!("{}: {e}", p.display()));
+                    }
                 }
             }
+            if !stuck.is_empty() {
+                left.extend(stuck);
+                continue;
+            }
+        }
+        if let Err(e) = git(
+            &r.clone,
+            &["worktree", "remove", "--force", "--force", &path_s],
+        )
+        .await
+        {
+            left.push(format!("{path_s}: {e:#}"));
         }
     }
     let mut pruned: Vec<&PathBuf> = Vec::new();
@@ -1173,7 +1230,29 @@ pub async fn remove_checkouts(dir: &Path, ws: &WorkspaceToml) -> (Vec<String>, V
     (left, warnings)
 }
 
-/// The worktree (the clone itself included) that has the branch checked out, if any.
+/// A failed step's error, with every path and branch its rollback left behind.
+fn rollback_error(e: anyhow::Error, left: Vec<String>, kept: Vec<String>) -> anyhow::Error {
+    let mut msg = format!("{e:#}");
+    if !left.is_empty() {
+        msg.push_str(&format!("\nleft behind:\n  {}", left.join("\n  ")));
+    }
+    for k in kept {
+        msg.push_str(&format!("\n{k}"));
+    }
+    anyhow!(msg)
+}
+
+/// The worktrees a clone has registered, the clone itself included.
+async fn worktrees_of(clone: &Path) -> Vec<PathBuf> {
+    git(clone, &["worktree", "list", "--porcelain"])
+        .await
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// Whether two checkout paths cannot be in one workspace: the same, either ".", or one inside the other.
 fn checkouts_clash(a: &str, b: &str) -> bool {
     let under = |x: &str, y: &str| y.starts_with(&format!("{x}/"));

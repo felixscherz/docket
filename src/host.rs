@@ -312,6 +312,35 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
         .unwrap_or_else(|| "claude".into()))
 }
 
+/// Take a space's lock to start a session. A workspace's lock file is never made again, and its record is read
+/// again after the lock is taken: a missing record or another `id` means it was deleted meanwhile.
+async fn lock_space(space: &Space) -> Result<crate::space::Lock> {
+    if space.kind != Kind::Workspace {
+        return lock(&space.lock_path(), "the space").await;
+    }
+    let gone = || {
+        anyhow!(
+            "no workspace {} in {}",
+            space.name,
+            space.project.as_deref().unwrap_or(Path::new("?")).display()
+        )
+    };
+    let id = space.workspace_toml().map_err(|_| gone())?.id;
+    let l = match crate::space::lock_with(&space.lock_path(), false, crate::space::Wait::Ten).await
+    {
+        Ok(l) => l,
+        Err(crate::space::LockError::Missing) => return Err(gone()),
+        Err(crate::space::LockError::Held) => {
+            bail!("another command is changing the space; try again")
+        }
+        Err(crate::space::LockError::Other(e)) => return Err(e),
+    };
+    match space.workspace_toml() {
+        Ok(w) if w.id == id => Ok(l),
+        _ => Err(gone()),
+    }
+}
+
 /// The workspace states in which sessions and terminals start (docs/specs/projects.md, "States").
 pub fn starts_in(state: &str) -> bool {
     matches!(state, "active" | "setup_failed")
@@ -701,7 +730,7 @@ impl Host {
         caller: &str,
         forked_from: Option<String>,
     ) -> Result<SessionRecord> {
-        let _l = lock(&space.lock_path(), "the space").await?;
+        let _l = lock_space(space).await?;
         check_sessions_start(space)?;
         let r = SessionRecord {
             id: crate::names::new_id(),
