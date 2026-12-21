@@ -422,3 +422,76 @@ fn the_space_around_the_current_directory() {
         "{err}"
     );
 }
+
+#[test]
+fn a_running_session_outlives_its_project_becoming_unavailable() {
+    let mut e = Env::serving();
+    let p = multi(&e, "proj");
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    let crasher = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    std::fs::remove_file(p.join("docket.toml")).unwrap();
+    // Listed, sent to, waited on, read.
+    let ls = e.dk(&["session", "ls"]);
+    ls.ok();
+    assert!(
+        ls.stdout.contains("project:proj") && ls.stdout.contains(&id[..4]),
+        "{}",
+        ls.stdout
+    );
+    assert!(ask(&e, &id[..4], "hello").contains("echo: hello"));
+    // Naming the project now fails, for a listing and a new session alike.
+    for args in [
+        vec!["session", "ls", "project:proj"],
+        vec!["session", "new", "project:proj"],
+        vec!["session", "new", "project:proj", "--fork", &id],
+    ] {
+        let out = e.dk(&args);
+        out.fails();
+        assert!(
+            out.stderr
+                .contains("project proj is unavailable: no docket.toml"),
+            "{args:?}: {}",
+            out.stderr
+        );
+    }
+    // A session that became interrupted is not resumed.
+    let _ = e.dk(&["session", "send", &crasher, "crash"]);
+    e.until("the crash", || e.state_of(&p, &crasher) == "interrupted");
+    let out = e.dk(&["session", "send", &crasher, "again"]);
+    out.fails();
+    assert!(
+        out.stderr
+            .contains("project proj is unavailable: no docket.toml"),
+        "{}",
+        out.stderr
+    );
+    // Stopped.
+    e.dk(&["session", "stop", &id]).ok();
+    assert_eq!(e.state_of(&p, &id), "ended");
+    // After dk serve restarts, not found.
+    e.kill_serve();
+    e.start_serve();
+    let out = e.dk(&["session", "read", &crasher]);
+    out.fails();
+    assert!(out.stderr.contains("no session"), "{}", out.stderr);
+}
+
+#[test]
+fn a_removed_project_folder_is_never_made_again() {
+    let e = Env::serving();
+    let p = multi(&e, "proj");
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    std::fs::remove_dir_all(&p).unwrap();
+    // Sent to and waited on; with no log written, there is no text to read back.
+    e.dk(&["session", "send", &id, "hello"]).ok();
+    assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
+    e.dk(&["session", "stop", &id]).ok();
+    let ls = e.dk(&["session", "ls", "--all"]);
+    assert!(ls.stdout.contains(&id[..4]), "{}", ls.stdout);
+    assert!(!p.exists(), "the folder was made again");
+    let log = std::fs::read_to_string(e.root().join("state/serve.log")).unwrap();
+    assert!(
+        log.contains(&format!("{} no longer exists", p.display())),
+        "{log}"
+    );
+}

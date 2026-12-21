@@ -305,7 +305,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                             "--harness does not go with --fork: a fork keeps the source's harness"
                         );
                     }
-                    let (fs, fr) = space::find_session(&cfg, &f)?;
+                    let (fs, fr) = host.find_session(&cfg, &f).await?;
                     if fs.dir != sp.dir {
                         bail!("session {f} is not in {}", sp.label());
                     }
@@ -321,9 +321,9 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             space,
             project,
             all,
-        } => data(session_ls(host, space, project, all, ctx)?),
+        } => data(session_ls(host, space, project, all, ctx).await?),
         Request::SessionRead { id, all } => {
-            let (sp, r) = space::find_session(&user()?, &id)?;
+            let (sp, r) = host.find_session(&user()?, &id).await?;
             let mut text = host::render_log(&host::read_log(&sp.log_path(&r.id)), all);
             let sess = host.sess(&sp, &r.id)?;
             if let Some((_, m, p)) = sess.open_request().await {
@@ -332,14 +332,14 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             data(text)
         }
         Request::SessionSend { id, text } => {
-            let (sp, r) = space::find_session(&user()?, &id)?;
+            let (sp, r) = host.find_session(&user()?, &id).await?;
             let sess = host.sess(&sp, &r.id)?;
             host.send(&sess, json!([{"type": "text", "text": text}]), None, None)
                 .await?;
             data("sent")
         }
         Request::SessionWait { id, timeout } => {
-            let (sp, r) = space::find_session(&user()?, &id)?;
+            let (sp, r) = host.find_session(&user()?, &id).await?;
             let sess = host.sess(&sp, &r.id)?;
             let code = host.wait(&sess, timeout).await;
             let what = match code {
@@ -351,23 +351,23 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             Ok(Reply::Exit(json!(what), code))
         }
         Request::SessionAnswer { id, rid, answer } => {
-            let (sp, r) = space::find_session(&user()?, &id)?;
+            let (sp, r) = host.find_session(&user()?, &id).await?;
             let sess = host.sess(&sp, &r.id)?;
             host.answer(&sess, &ctx.caller, rid, Answer::Text(answer))
                 .await?;
             data("answered")
         }
         Request::SessionStop { id } => {
-            let (sp, r) = space::find_session(&user()?, &id)?;
+            let (sp, r) = host.find_session(&user()?, &id).await?;
             host.stop(&sp, &r.id).await?;
             data(format!("stopped {}", host::handle_of(&r.id)))
         }
         Request::SessionOpen { id } => {
-            let (sp, r) = space::find_session(&user()?, &id)?;
+            let (sp, r) = host.find_session(&user()?, &id).await?;
             data(host.handover(&sp, &r.id).await?)
         }
         Request::SessionExport { id } => {
-            let (sp, r) = space::find_session(&user()?, &id)?;
+            let (sp, r) = host.find_session(&user()?, &id).await?;
             data(host.export(&sp, &r.id).await?)
         }
         Request::Notify { text } => {
@@ -445,7 +445,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         }
         Request::AcpNew { target, project } => acp_new(host, target, project, ctx).await,
         Request::AcpList { target, project } => {
-            let sp = acp_space(target.as_deref(), project.as_deref(), ctx)?;
+            let sp = acp_space(host, target.as_deref(), project.as_deref(), ctx).await?;
             let mut list = Vec::new();
             for r in sp.records() {
                 if r.state != "ended" {
@@ -455,7 +455,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             data(json!(list))
         }
         Request::AcpCheck { target, project } => {
-            acp_space(target.as_deref(), project.as_deref(), ctx)?;
+            acp_space(host, target.as_deref(), project.as_deref(), ctx).await?;
             data("ok")
         }
         Request::Stop
@@ -597,13 +597,18 @@ async fn run_streamed(req: Request, ctx: &Ctx, out: crate::setup::Out) -> Result
 }
 
 /// The space a `dk acp` target names, or the one around the client's folder.
-fn acp_space(target: Option<&str>, project: Option<&str>, ctx: &Ctx) -> Result<Space> {
+async fn acp_space(
+    host: &Arc<Host>,
+    target: Option<&str>,
+    project: Option<&str>,
+    ctx: &Ctx,
+) -> Result<Space> {
     let cfg = user()?;
     match target {
         Some(t) if t.starts_with("bot:") || t.starts_with("project:") => {
             space::parse_space(&cfg, t, None, &ctx.cwd)
         }
-        Some(t) => match space::find_session(&cfg, t) {
+        Some(t) => match host.find_session(&cfg, t).await {
             Ok((sp, _)) => Ok(sp),
             Err(_) => space::parse_space(&cfg, t, project, &ctx.cwd),
         },
@@ -621,12 +626,12 @@ async fn acp_new(
     let cfg = user()?;
     if let Some(t) = &target {
         if !t.starts_with("bot:") && !t.starts_with("project:") {
-            if let Ok((_, r)) = space::find_session(&cfg, t) {
+            if let Ok((_, r)) = host.find_session(&cfg, t).await {
                 return data(json!({"id": r.id, "attach": true}));
             }
         }
     }
-    let sp = acp_space(target.as_deref(), project.as_deref(), ctx)?;
+    let sp = acp_space(host, target.as_deref(), project.as_deref(), ctx).await?;
     if sp.kind == Kind::Bot && target.is_some() {
         let id = host.ensure_main(&sp, &ctx.caller).await?;
         return data(json!({"id": id, "attach": true}));
@@ -848,7 +853,7 @@ async fn bot_rm(
     }
 }
 
-fn session_ls(
+async fn session_ls(
     host: &Arc<Host>,
     space: Option<String>,
     project: Option<String>,
@@ -856,15 +861,32 @@ fn session_ls(
     ctx: &Ctx,
 ) -> Result<Value> {
     let cfg = user()?;
-    let spaces = match space {
-        Some(sp) => vec![space::parse_space(&cfg, &sp, project.as_deref(), &ctx.cwd)?],
+    let spaces = match &space {
+        Some(sp) => vec![space::parse_space(&cfg, sp, project.as_deref(), &ctx.cwd)?],
         None => space::all_spaces(&cfg),
     };
-    let ids = space::all_session_ids(&cfg);
+    let ids = host::session_ids(&cfg);
     let mut out = Vec::new();
-    for sp in spaces {
-        let list: Vec<Value> = sp
-            .records()
+    // Sessions dk serve holds in a project that became unavailable, under their project's label
+    // (docs/specs/project-sessions.md).
+    let mut held: Vec<(Space, Vec<space::SessionRecord>)> = Vec::new();
+    if space.is_none() {
+        for (sp, r) in host.held_elsewhere(&spaces).await {
+            match held.iter_mut().find(|(s, _)| s.dir == sp.dir) {
+                Some((_, rs)) => rs.push(r),
+                None => held.push((sp, vec![r])),
+            }
+        }
+    }
+    let listed = spaces
+        .into_iter()
+        .map(|sp| {
+            let rs = sp.records();
+            (sp, rs)
+        })
+        .chain(held);
+    for (sp, records) in listed {
+        let list: Vec<Value> = records
             .iter()
             .filter(|r| all || r.state != "ended")
             .map(|r| {
@@ -1174,7 +1196,7 @@ async fn snapshot(host: &Arc<Host>) -> Value {
         Ok(c) => c,
         Err(e) => return json!({"bots": [], "projects": [], "error": format!("{e:#}")}),
     };
-    let ids = space::all_session_ids(&cfg);
+    let ids = host::session_ids(&cfg);
     let mut bots = Vec::new();
     for b in inventory::bots(&cfg) {
         bots.push(match b.status {
@@ -1232,7 +1254,7 @@ async fn attach(
     mut w: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
     let cfg = user()?;
-    let (sp, r) = match space::find_session(&cfg, id) {
+    let (sp, r) = match host.find_session(&cfg, id).await {
         Ok(x) => x,
         Err(e) => {
             write_line(
@@ -1244,7 +1266,7 @@ async fn attach(
         }
     };
     if let Some((target, project)) = check_space {
-        match acp_space(target.as_deref(), project.as_deref(), ctx) {
+        match acp_space(&host, target.as_deref(), project.as_deref(), ctx).await {
             Ok(t) if t.dir == sp.dir => {}
             _ => {
                 write_line(&mut w, &json!({"type": "fatal", "message": format!("session {} is not in the target space", r.id)})).await?;

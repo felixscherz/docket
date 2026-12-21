@@ -264,10 +264,35 @@ impl Space {
     }
 
     pub fn write_record(&self, r: &SessionRecord) -> Result<()> {
+        if self.kind == Kind::Project && gone(&self.dir) {
+            return Ok(());
+        }
         let text = toml::to_string(r)?;
         crate::paths::write_atomic(&self.record_path(&r.id), &text)?;
         Ok(())
     }
+}
+
+/// Is a project folder gone? Then docket writes nothing into it, so it never makes it again; the first time is
+/// noted in `serve.log` (docs/specs/project-sessions.md, "When the project becomes unavailable").
+pub fn gone(dir: &Path) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static NOTED: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    if dir.is_dir() {
+        return false;
+    }
+    if NOTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .insert(dir.to_path_buf())
+    {
+        crate::paths::log(&format!(
+            "{} no longer exists; its sessions' records and logs are not written",
+            dir.display()
+        ));
+    }
+    true
 }
 
 pub fn read_workspace(dir: &Path) -> Result<WorkspaceToml> {
@@ -518,6 +543,11 @@ pub fn all_session_ids(cfg: &UserConfig) -> Vec<String> {
 
 /// A session by ID or handle, across every available space.
 pub fn find_session(cfg: &UserConfig, id: &str) -> Result<(Space, SessionRecord)> {
+    pick_session(session_hits(cfg, id), id)
+}
+
+/// The sessions of every available space whose ID starts with `id`.
+pub fn session_hits(cfg: &UserConfig, id: &str) -> Vec<(Space, SessionRecord)> {
     let mut hits = Vec::new();
     for s in all_spaces(cfg) {
         for r in s.records() {
@@ -526,6 +556,14 @@ pub fn find_session(cfg: &UserConfig, id: &str) -> Result<(Space, SessionRecord)
             }
         }
     }
+    hits
+}
+
+/// The session `id` names among the hits: the exact ID, else the one prefix match; an ambiguous prefix fails.
+pub fn pick_session(
+    mut hits: Vec<(Space, SessionRecord)>,
+    id: &str,
+) -> Result<(Space, SessionRecord)> {
     if let Some(exact) = hits.iter().position(|(_, r)| r.id == id) {
         return Ok(hits.swap_remove(exact));
     }
