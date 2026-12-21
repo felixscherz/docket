@@ -42,6 +42,45 @@ requests and docket's answers. A handover adds `{"time", "dir": "out", "note": "
 For a bot, `space.record` is `bot.toml` as JSON, `space.main_session` the main session's ID, and there is no
 `repos`. The same `space` object is what `before_delete` hooks get on stdin.
 
+## Project: `<project>/docket.toml` and `<project>/.docket/`
+
+`docket.toml`'s settings are in [specs/projects.md](specs/projects.md), "`docket.toml`": the top-level `harness`,
+`workspaces`, `setup`, `forge`, `[launchers]`, `[[on]]` and `[[before_delete]]`, and a `[repos.<name>]` table per
+repository with `path`, `url`, `base`, `checkout`, `include` and `forge`. Any other setting makes the project
+unreadable.
+
+- `<project>/.docket/workspace-folders`: every folder the project's workspaces have been made in, one absolute,
+  canonical path per line; the project's workspaces are the folders in them whose `workspace.toml` names it.
+
+## Workspace: `<workspace>/.docket/`
+
+`workspace.toml`:
+
+```toml
+slug = "fix-login"
+title = "fix-login"
+created_by = "me"
+created = "2026-12-21T10:00:00Z"
+state = "active"            # creating, setting_up, active, setup_failed or deleting
+port_offset = 100
+id = "3f9c1a7b2e04"         # chosen at creation; a different id after a lock means another workspace
+ready = true                # true once it has been active
+project = "/home/me/workspaces/acme"
+
+[repos.api]
+clone = "/home/me/workspaces/acme/repositories/api"
+checkout = "api"            # "." when the workspace folder is the worktree
+branch = "fix-login"
+branch_created = true       # docket made the local branch, so dk ws rm deletes it
+base = "main"
+base_commit = "…"
+```
+
+- `setup.log`: the last setup's stdout and stderr; `setup.log.1` the one before.
+- `setup.pid`: while setup runs, its process group ID and start time (`<pgid> <start>`), so a later `dk serve` ends
+  a setup an earlier one left.
+- `include-<repo>`: the patterns of included files, only while step 5 lists them.
+
 ## Other files
 
 - `<bot>/.docket/main`: the main session's ID.

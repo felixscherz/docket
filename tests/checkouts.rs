@@ -272,3 +272,104 @@ fn dk_ws_add_refuses_a_checkout_path_beside_the_others() {
         .get("web")
         .is_none());
 }
+
+/// "Code that reads checkouts": an export, the watch snapshot, project_show and dk ws ls, in a workspace whose
+/// checkout is "." on an existing branch.
+#[test]
+fn readers_of_checkouts_use_the_record() {
+    use std::io::BufRead;
+    let e = Env::serving();
+    let p = single(&e, "app");
+    let src = e.root().join("src-app");
+    git(&src, &["checkout", "-q", "-b", "topic"]);
+    std::fs::write(src.join("t.txt"), "t").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-q", "-m", "t"]);
+    git(
+        &src,
+        &[
+            "push",
+            "-q",
+            &format!("{}/remotes/app.git", e.root().display()),
+            "topic",
+        ],
+    );
+    e.dk_in(&p, &["ws", "new", "t", "--branch", "topic"]).ok();
+    let w = e.root().join("app-workspaces/t");
+    let head = git(&w, &["rev-parse", "HEAD"]);
+    let r = record(&w);
+    let id = Env::id(&e.dk_in(&p, &["session", "new", "t"]));
+    let ex = e.dk(&["session", "export", &id]);
+    ex.ok();
+    let v = ex.json();
+    assert_eq!(v["repos"]["app"]["head"].as_str(), Some(head.as_str()));
+    assert_eq!(v["repos"]["app"]["base"], "main");
+    assert_eq!(
+        v["repos"]["app"]["base_commit"].as_str(),
+        r["repos"]["app"]["base_commit"].as_str()
+    );
+    // The snapshot.
+    let mut child = e.spawn_dk(&e.root(), &["watch"]);
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    let snap: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let ws = &snap["snapshot"]["projects"][0]["workspaces"][0];
+    assert_eq!(ws["slug"], "t");
+    assert_eq!(
+        ws["repos"],
+        serde_json::json!({"app": {"checkout": ".", "branch": "topic"}})
+    );
+    // project_show.
+    let show = e.dk_in(&p, &["project", "show"]);
+    show.ok();
+    let v = show.json();
+    assert_eq!(v["repos"][0]["checkout"], ".");
+    assert_eq!(v["repos"][0]["cloned"], true);
+    // dk ws ls.
+    let ls = e.dk_in(&p, &["ws", "ls"]);
+    assert!(
+        ls.stdout.contains("  t ") && ls.stdout.contains("active"),
+        "{}",
+        ls.stdout
+    );
+}
+
+#[test]
+fn a_workspace_of_a_referenced_clone_and_a_cloned_one() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let bare = e.remote("lib");
+    let lib = e.root().join("elsewhere/lib");
+    git(
+        &e.root(),
+        &[
+            "clone",
+            "-q",
+            &format!("file://{bare}"),
+            lib.to_str().unwrap(),
+        ],
+    );
+    e.dk_in(&p, &["repo", "add", lib.to_str().unwrap()]).ok();
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api", "--repo", "lib"])
+        .ok();
+    let w = p.join("workspaces/w");
+    let r = record(&w);
+    assert_eq!(
+        r["repos"]["lib"]["clone"].as_str(),
+        Some(lib.to_str().unwrap())
+    );
+    assert_eq!(
+        r["repos"]["api"]["clone"].as_str(),
+        Some(p.join("repositories/api").to_str().unwrap())
+    );
+    assert_eq!(
+        git(&w.join("lib"), &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "w"
+    );
+    e.dk_in(&p, &["ws", "rm", "w"]).ok();
+    assert!(git(&lib, &["branch", "--list", "w"]).is_empty());
+}

@@ -1,6 +1,6 @@
 # Projects: repositories, checkouts and setup
 
-Status: Accepted (revision 6)
+Status: Implemented (revision 6)
 Date: 2026-12-21
 
 How a project describes the workspaces made from it: which repositories, where their checkouts go, which files they
@@ -703,6 +703,7 @@ fake `git` on `PATH` that waits, during which the test kills `dk serve`. The min
 
 ## Changes
 
+- 2026-12-21: implemented.
 - 2026-12-21, revision 6, approved by me before building: `dk ws rm` waits for the workspace's lock without a time
   limit; a slug is refused when any workspace folder of the project has it; an empty folder at `path` is a
   repository not cloned; setup's stdin is an export's `space` (`dir`, `record`); resuming and forking count as
