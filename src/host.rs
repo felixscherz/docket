@@ -1383,7 +1383,8 @@ impl Host {
             let mut repos = serde_json::Map::new();
             if let Ok(w) = space.workspace_toml() {
                 for (name, st) in w.repos {
-                    let head = crate::git::git(&space.dir.join(&name), &["rev-parse", "HEAD"])
+                    let checkout = crate::space::checkout_path(&space.dir, &st.checkout);
+                    let head = crate::git::git(&checkout, &["rev-parse", "HEAD"])
                         .await
                         .ok();
                     repos.insert(

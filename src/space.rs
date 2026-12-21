@@ -32,11 +32,18 @@ pub struct Space {
     pub project: Option<PathBuf>,
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug, Default)]
+/// A repository of a workspace, as `workspace.toml` records it (docs/specs/projects.md, "On disk").
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
 pub struct RepoState {
-    #[serde(default)]
+    /// The clone, absolute.
+    pub clone: PathBuf,
+    /// The checkout path in the workspace; `.` for the folder itself.
+    pub checkout: String,
+    pub branch: String,
+    /// Whether docket created the local branch.
+    pub branch_created: bool,
     pub base: String,
-    #[serde(default)]
     pub base_commit: String,
 }
 
@@ -48,10 +55,36 @@ pub struct WorkspaceToml {
     #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
     pub ref_: Option<String>,
     pub state: String,
+    /// Chosen when the workspace is created; a step that takes the lock checks it is still the same workspace.
+    pub id: String,
+    /// `true` once the workspace has been `active`.
+    #[serde(default)]
+    pub ready: bool,
     pub created: String,
     pub port_offset: u32,
+    /// The project folder, absolute.
+    pub project: PathBuf,
     #[serde(default)]
     pub repos: BTreeMap<String, RepoState>,
+}
+
+impl WorkspaceToml {
+    /// The checkout of a repository, absolute.
+    pub fn checkout_dir(&self, dir: &Path, repo: &str) -> Option<PathBuf> {
+        self.repos
+            .get(repo)
+            .map(|r| checkout_path(dir, &r.checkout))
+    }
+}
+
+/// A checkout path in a workspace folder; `.` is the folder itself.
+pub fn checkout_path(dir: &Path, checkout: &str) -> PathBuf {
+    let c = checkout.trim_matches('/');
+    if c.is_empty() || c == "." {
+        dir.to_path_buf()
+    } else {
+        dir.join(c)
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -265,30 +298,98 @@ pub fn find_bot_space(cfg: &UserConfig, name: &str) -> Result<Space> {
     Ok(bot_space(cfg, &dir, &bot))
 }
 
-pub fn workspace_space(project: &Path, slug: &str) -> Space {
+/// A workspace folder as a space of its project.
+pub fn workspace_at(dir: &Path, project: &Path) -> Space {
     Space {
         kind: Kind::Workspace,
-        name: slug.to_string(),
-        dir: project.join("workspaces").join(slug),
+        name: dir
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        dir: dir.to_path_buf(),
         project: Some(project.to_path_buf()),
     }
 }
 
-/// The workspaces of a project, by folder.
-pub fn project_workspaces(project: &Path) -> Vec<Space> {
-    let mut out = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(project.join("workspaces")) {
-        let mut names: Vec<String> = rd
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
-        names.sort();
-        for n in names {
-            out.push(workspace_space(project, &n));
+/// Do two paths name the same folder? Compared canonically when they exist.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let c = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    a == b || c(a) == c(b)
+}
+
+/// `<project>/.docket/workspace-folders`.
+pub fn workspace_folders_file(project: &Path) -> PathBuf {
+    project.join(".docket").join("workspace-folders")
+}
+
+/// The workspace folders of a project: every folder its `workspaces` setting named when a workspace was created.
+pub fn workspace_folders(project: &Path) -> Vec<PathBuf> {
+    std::fs::read_to_string(workspace_folders_file(project))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// A folder in one of the project's workspace folders, with its record when it is readable and names the project.
+pub struct Found {
+    pub space: Space,
+    /// `None` when the folder has no readable `workspace.toml`.
+    pub record: Option<WorkspaceToml>,
+}
+
+/// Every folder directly inside the project's workspace folders that is one of its workspaces, or that has no
+/// readable `workspace.toml` (a leftover, which may be the project's). Sorted by slug.
+pub fn project_folders(project: &Path) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for wf in workspace_folders(project) {
+        let Ok(rd) = std::fs::read_dir(&wf) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let dir = e.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            match read_workspace(&dir) {
+                Ok(w) if same_path(&w.project, project) => out.push(Found {
+                    space: workspace_at(&dir, project),
+                    record: Some(w),
+                }),
+                Ok(_) => {}
+                Err(_) => out.push(Found {
+                    space: workspace_at(&dir, project),
+                    record: None,
+                }),
+            }
         }
     }
+    out.sort_by(|a, b| {
+        a.space
+            .name
+            .cmp(&b.space.name)
+            .then(a.space.dir.cmp(&b.space.dir))
+    });
     out
+}
+
+/// The workspaces of a project: the folders in its workspace folders whose `workspace.toml` names it.
+pub fn project_workspaces(project: &Path) -> Vec<Space> {
+    project_folders(project)
+        .into_iter()
+        .filter(|f| f.record.is_some())
+        .map(|f| f.space)
+        .collect()
+}
+
+/// A workspace of the project by slug.
+pub fn find_workspace(project: &Path, slug: &str) -> Result<Space> {
+    project_workspaces(project)
+        .into_iter()
+        .find(|s| s.name == slug)
+        .ok_or_else(|| anyhow!("no workspace {slug} in {}", project.display()))
 }
 
 /// Every available space: every available bot, every workspace of every available project.
@@ -318,11 +419,7 @@ pub fn parse_space(
         return find_bot_space(cfg, name);
     }
     let p = inventory::resolve_project(cfg, project, cwd)?;
-    let s = workspace_space(&p, arg);
-    if !s.dir.join(".docket/workspace.toml").is_file() {
-        bail!("no workspace {arg} in {}", p.display());
-    }
-    Ok(s)
+    find_workspace(&p, arg)
 }
 
 /// Every session ID across every available space.
@@ -364,17 +461,8 @@ pub fn space_at(cfg: &UserConfig, dir: &Path) -> Result<Space> {
     let mut d = Some(dir);
     while let Some(x) = d {
         if x.join(".docket/workspace.toml").is_file() {
-            let slug = x
-                .file_name()
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let project = x.parent().and_then(|p| p.parent()).map(Path::to_path_buf);
-            return Ok(Space {
-                kind: Kind::Workspace,
-                name: slug,
-                dir: x.to_path_buf(),
-                project,
-            });
+            let w = read_workspace(x)?;
+            return Ok(workspace_at(x, &w.project));
         }
         if x.join("bot.toml").is_file() {
             let bot = config::load_bot(x)?;
@@ -388,26 +476,69 @@ pub fn space_at(cfg: &UserConfig, dir: &Path) -> Result<Space> {
 /// An exclusive `flock` on a lock file, held until dropped.
 pub struct Lock(#[allow(dead_code)] std::fs::File);
 
-/// Take the lock, waiting up to 10 seconds (scaled).
+/// How long to wait for a lock that is held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// Up to 10 seconds (scaled), then fail.
+    Ten,
+    /// Without a time limit.
+    Forever,
+    /// Not at all.
+    Never,
+}
+
+/// Why a lock was not taken.
+#[derive(Debug)]
+pub enum LockError {
+    /// The lock file does not exist (and was not to be created).
+    Missing,
+    /// Another process holds it.
+    Held,
+    Other(anyhow::Error),
+}
+
+/// Take the lock, waiting up to 10 seconds (scaled); creates the lock file and its folder.
 pub async fn lock(path: &Path, what: &str) -> Result<Lock> {
-    use std::os::unix::io::AsRawFd;
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+    match lock_with(path, true, Wait::Ten).await {
+        Ok(l) => Ok(l),
+        Err(LockError::Held) => bail!("another command is changing {what}; try again"),
+        Err(LockError::Missing) => bail!("{} is missing", path.display()),
+        Err(LockError::Other(e)) => Err(e),
     }
-    let f = std::fs::OpenOptions::new()
-        .create(true)
+}
+
+/// Take a lock; `create` makes the lock file (and its folder) when it is missing.
+pub async fn lock_with(path: &Path, create: bool, wait: Wait) -> Result<Lock, LockError> {
+    use std::os::unix::io::AsRawFd;
+    if create {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| LockError::Other(e.into()))?;
+        }
+    }
+    let f = match std::fs::OpenOptions::new()
+        .create(create)
         .truncate(false)
         .write(true)
         .open(path)
-        .with_context(|| format!("opening {}", path.display()))?;
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(LockError::Missing),
+        Err(e) => {
+            return Err(LockError::Other(
+                anyhow::Error::new(e).context(format!("opening {}", path.display())),
+            ))
+        }
+    };
     let deadline = std::time::Instant::now() + crate::paths::timeout(10);
     loop {
         let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if r == 0 {
             return Ok(Lock(f));
         }
-        if std::time::Instant::now() >= deadline {
-            bail!("another command is changing {what}; try again");
+        match wait {
+            Wait::Never => return Err(LockError::Held),
+            Wait::Ten if std::time::Instant::now() >= deadline => return Err(LockError::Held),
+            _ => {}
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }

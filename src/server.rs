@@ -140,10 +140,23 @@ fn user() -> Result<UserConfig> {
 async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
     match req {
         Request::Ping => data("pong"),
-        Request::Init => data(workspaces::init(&paths::absolute(&ctx.cwd, Path::new("."))).await?),
-        Request::RepoAdd { url, project } => {
+        Request::Init { no_repo } => {
+            data(crate::project::init(&paths::absolute(&ctx.cwd, Path::new(".")), no_repo).await?)
+        }
+        Request::RepoAdd {
+            sources,
+            name,
+            project,
+        } => {
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            data(workspaces::repo_add(&p, &url).await?)
+            let (text, failed) =
+                crate::project::repo_add(&p, &sources, name.as_deref(), &ctx.cwd).await?;
+            Ok(Reply::Exit(json!(text), if failed { 1 } else { 0 }))
+        }
+        Request::RepoClone { repos, project } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            let (text, failed) = crate::project::repo_clone(&p, &repos).await?;
+            Ok(Reply::Exit(json!(text), if failed { 1 } else { 0 }))
         }
         Request::WsNew {
             slug,
@@ -190,7 +203,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             force,
         } => {
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            let space = space::workspace_space(&p, &slug);
+            let space = space::find_workspace(&p, &slug)?;
             let own = ctx
                 .session
                 .as_ref()
@@ -199,8 +212,9 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             let caller = ctx.caller.clone();
             let label = slug.clone();
             let msg_label = slug.clone();
+            let sp = space.clone();
             let task = tokio::spawn(async move {
-                let r = workspaces::ws_rm(h, p, slug, force, caller.clone()).await;
+                let r = workspaces::ws_rm(h, sp, force, caller.clone()).await;
                 match &r {
                     Ok(m) => paths::log(m),
                     Err(e) => {
@@ -561,17 +575,11 @@ fn project_ls() -> Result<Value> {
                 continue;
             }
         };
-        let mut repos: Vec<String> = std::fs::read_dir(pc.repositories_dir(&p.path))
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| {
-                        let n = e.file_name().to_string_lossy().to_string();
-                        n.strip_suffix(".git").map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        repos.sort();
+        let repos: Vec<Value> = pc
+            .repos
+            .keys()
+            .map(|n| json!({"name": n, "cloned": pc.is_cloned(&p.path, n)}))
+            .collect();
         let spaces = space::project_workspaces(&p.path);
         let sessions: usize = spaces
             .iter()
@@ -787,64 +795,65 @@ fn harness_ls(sp: &Space) -> Result<Value> {
     Ok(json!({"space": sp.label(), "default": default, "harnesses": list}))
 }
 
-/// `project_show`: where a project is configured and what it uses.
+/// `project_show`: where a project is configured and what it uses; for an unreadable project, why.
 async fn project_show(project: &Path) -> Result<Value> {
     let cfg = user()?;
-    let pc = config::load_project(project)?;
     let toml_path = project.join("docket.toml");
     let entries: Vec<&String> = cfg
         .projects
         .iter()
         .filter(|e| inventory::matches_any(std::slice::from_ref(*e), project))
         .collect();
-    let dir = pc.repositories_dir(project);
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let n = e.file_name().to_string_lossy().to_string();
-                    n.strip_suffix(".git").map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    let mut repos = Vec::new();
-    for n in names {
-        let bare = dir.join(format!("{n}.git"));
-        let remote = crate::git::git(&bare, &["remote", "get-url", "origin"])
-            .await
-            .ok();
-        let rc = pc.repos.get(&n);
-        let forge = rc
-            .and_then(|r| r.forge.clone())
-            .or_else(|| pc.forge.clone())
-            .or_else(|| {
-                remote
-                    .as_deref()
-                    .and_then(crate::forge::detect)
-                    .map(|f| format!("{f} (from the remote)"))
-            });
-        repos.push(json!({"name": n, "path": bare, "remote": remote,
-            "base": rc.and_then(|r| r.base.clone()), "forge": forge}));
-    }
     let name = project
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_default();
-    Ok(json!({
+    let mut v = json!({
         "name": name,
         "path": project,
         "config": toml_path,
         "config_text": std::fs::read_to_string(&toml_path).unwrap_or_default(),
         "user_config": paths::user_config(),
         "inventory": entries,
-        "repositories": dir,
-        "repos": repos,
-        "forge": pc.forge,
         "workspaces": space::project_workspaces(project).len(),
-        "harnesses": harness_ls(&project_as_space(project))?,
-    }))
+        "workspace_folders": space::workspace_folders(project),
+    });
+    let pc = match config::load_project(project) {
+        Ok(pc) => pc,
+        Err(e) => {
+            v["unreadable"] = json!(format!("{e:#}"));
+            v["repos"] = json!([]);
+            return Ok(v);
+        }
+    };
+    let mut repos = Vec::new();
+    for (n, rc) in &pc.repos {
+        let path = pc.repo_path(project, n);
+        let cloned = pc.is_cloned(project, n);
+        let remote = if cloned {
+            crate::project::origin_url(&path).await
+        } else {
+            None
+        }
+        .or_else(|| rc.url.clone());
+        let forge = rc.forge.clone().or_else(|| pc.forge.clone()).or_else(|| {
+            remote
+                .as_deref()
+                .and_then(crate::forge::detect)
+                .map(|f| format!("{f} (from the remote)"))
+        });
+        repos.push(
+            json!({"name": n, "path": path, "remote": remote, "url": rc.url,
+            "base": rc.base, "forge": forge, "checkout": pc.checkout(n), "cloned": cloned,
+            "include": rc.include}),
+        );
+    }
+    v["repos"] = json!(repos);
+    v["workspaces_dir"] = json!(pc.workspaces_dir(project));
+    v["setup"] = json!(pc.setup);
+    v["forge"] = json!(pc.forge);
+    v["harnesses"] = harness_ls(&project_as_space(project))?;
+    Ok(v)
 }
 
 /// The replay of a session log, as `session/update` contents.
@@ -1044,7 +1053,7 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                 let sessions = space_sessions(host, &s, &ids).await;
                 list.push(match s.workspace_toml() {
                     Ok(w) => json!({"slug": w.slug, "title": w.title, "state": w.state,
-                        "created_by": w.created_by, "repos": w.repos.keys().collect::<Vec<_>>(),
+                        "created_by": w.created_by, "repos": workspaces::repos_json(&w),
                         "sessions": sessions,
                         // Spikes: docs/spikes/prs.md and docs/spikes/terminal.md.
                         "prs": crate::forge::read(&s), "terminals": terminals_of(&s)}),

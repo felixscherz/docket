@@ -202,6 +202,42 @@ impl Env {
         panic!("dk serve did not start");
     }
 
+    /// A folder with a `git` that runs the real one, except that `git fetch` waits while `<root>/hang-fetch`
+    /// exists (touching `<root>/fetch-hanging` first). Put it first on `dk serve`'s `PATH`.
+    pub fn fake_git_dir(&self) -> PathBuf {
+        let dir = self.root().join("fakegit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = String::from_utf8(
+            Command::new("sh")
+                .args(["-c", "command -v git"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let script = format!(
+            "#!/bin/sh
+if [ \"$1\" = fetch ] && [ -e \"{root}/hang-fetch\" ]; then touch \"{root}/fetch-hanging\"; \
+             while [ -e \"{root}/hang-fetch\" ]; do sleep 0.1; done; fi\nexec \"{real}\" \"$@\"\n",
+            root = self.root().display(),
+            real = real.trim()
+        );
+        let p = dir.join("git");
+        std::fs::write(&p, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    /// `PATH` with a folder first.
+    pub fn path_with(&self, dir: &Path) -> String {
+        format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+
     /// Kill `dk serve` hard (SIGKILL), as a crash.
     pub fn kill_serve(&mut self) {
         if let Some(mut c) = self.serve.take() {
@@ -266,7 +302,7 @@ impl Env {
         std::fs::create_dir_all(&p).unwrap();
         self.dk_in(&p, &["init"]).ok();
         for r in repos {
-            let url = self.remote(r);
+            let url = format!("file://{}", self.remote(r));
             self.dk_in(&p, &["repo", "add", &url]).ok();
         }
         p

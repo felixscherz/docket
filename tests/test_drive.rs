@@ -98,7 +98,10 @@ fn project_show_says_where_the_project_is_configured() {
     let toml = std::fs::read_to_string(p.join("docket.toml")).unwrap();
     std::fs::write(
         p.join("docket.toml"),
-        format!("harness = \"opencode\"\n{toml}\n[repos.api]\nforge = \"gh\"\n"),
+        format!(
+            "harness = \"opencode\"\n{}",
+            toml.replace("[repos.api]\n", "[repos.api]\nforge = \"gh\"\n")
+        ),
     )
     .unwrap();
     let v = e.dk_in(&p, &["project", "show"]).ok().json();

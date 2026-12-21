@@ -50,8 +50,13 @@ fn active_workspaces() -> Vec<Space> {
         .into_iter()
         .filter(|p| p.available)
         .flat_map(|p| space::project_workspaces(&p.path))
-        .filter(|s| s.state() == "active")
+        .filter(|s| polled(&s.state()))
         .collect()
+}
+
+/// The states in which a workspace's PRs are polled (docs/specs/projects.md, "States").
+fn polled(state: &str) -> bool {
+    matches!(state, "active" | "setup_failed")
 }
 
 fn prs_path(sp: &Space) -> std::path::PathBuf {
@@ -82,13 +87,14 @@ pub async fn poll(sp: &Space) -> Result<Value> {
     let pc = config::load_project(&project)?;
     // Ask the forge first: it can take a while, and nothing is held meanwhile.
     let mut repos = BTreeMap::new();
-    for repo in ws.repos.keys() {
+    for (repo, rs) in &ws.repos {
         let setting = pc
             .repos
             .get(repo)
             .and_then(|r| r.forge.clone())
             .or_else(|| pc.forge.clone());
-        let entry = match repo_prs(&sp.dir.join(repo), &ws.slug, setting.as_deref()).await {
+        let checkout = space::checkout_path(&sp.dir, &rs.checkout);
+        let entry = match repo_prs(&checkout, &rs.branch, setting.as_deref()).await {
             Ok(v) => v,
             Err(e) => json!({"error": format!("{e:#}"), "prs": []}),
         };
@@ -98,7 +104,7 @@ pub async fn poll(sp: &Space) -> Result<Value> {
     let _w = writing().lock().await;
     // The workspace may have been deleted, or started deleting, while the forge answered: then write nothing,
     // and never make its folder again.
-    if sp.state() != "active" || !sp.docket_dir().is_dir() {
+    if !polled(&sp.state()) || !sp.docket_dir().is_dir() {
         bail!("{} is no longer active", sp.label());
     }
     let before = read(sp);
@@ -125,13 +131,13 @@ pub async fn poll(sp: &Space) -> Result<Value> {
 }
 
 /// The PRs of one worktree's branch: `{"forge": "gh", "branch": …, "prs": [PR, …]}`.
-async fn repo_prs(wt: &Path, slug: &str, setting: Option<&str>) -> Result<Value> {
+async fn repo_prs(wt: &Path, recorded: &str, setting: Option<&str>) -> Result<Value> {
     if !wt.is_dir() {
         bail!("no worktree at {}", wt.display());
     }
     let branch = match git(wt, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
         Ok(b) if b != "HEAD" && !b.is_empty() => b,
-        _ => slug.to_string(),
+        _ => recorded.to_string(),
     };
     let forge = match setting {
         Some("gh" | "github") => "gh",

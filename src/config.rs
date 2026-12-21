@@ -78,21 +78,40 @@ pub struct ForgeSettings {
     pub interval: Option<u64>,
 }
 
+/// A repository of a project: `[repos.<name>]` in `docket.toml` (docs/specs/projects.md).
 #[derive(Deserialize, Default, Clone, Debug)]
 pub struct RepoConfig {
+    /// The clone, default `repositories/<name>`; relative to the project folder, `~` the home folder.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The remote to clone from.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The base branch for new branches.
     #[serde(default)]
     pub base: Option<String>,
-    /// Spike: the forge CLI for this repository (`gh`, `glab` or `none`); found from the remote when unset.
+    /// The checkout path in a workspace, default `<name>`.
+    #[serde(default)]
+    pub checkout: Option<String>,
+    /// Gitignore patterns of ignored files to copy, read after `.worktreeinclude`.
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// The forge CLI for this repository (`gh`, `glab` or `none`); found from the remote when unset.
     #[serde(default)]
     pub forge: Option<String>,
 }
 
+/// A project's `docket.toml`, checked by [`load_project`].
 #[derive(Deserialize, Default, Clone, Debug)]
 pub struct ProjectConfig {
     #[serde(default)]
-    pub repositories: Option<String>,
-    #[serde(default)]
     pub harness: Option<String>,
+    /// The folder new workspaces go in, default `workspaces`.
+    #[serde(default)]
+    pub workspaces: Option<String>,
+    /// The setup command, run through `sh -c` in each new workspace.
+    #[serde(default)]
+    pub setup: Option<String>,
     /// Spike: the forge CLI for every repository of the project (`gh`, `glab` or `none`).
     #[serde(default)]
     pub forge: Option<String>,
@@ -106,10 +125,184 @@ pub struct ProjectConfig {
     pub before_delete: Vec<Hook>,
 }
 
-impl ProjectConfig {
-    pub fn repositories_dir(&self, project: &Path) -> PathBuf {
-        project.join(self.repositories.as_deref().unwrap_or("repositories"))
+/// A path setting: `~` is the home folder, a relative path is relative to the project folder.
+pub fn project_relative(project: &Path, s: &str) -> PathBuf {
+    let p = crate::paths::expand_tilde(s);
+    crate::paths::absolute(project, &p)
+}
+
+/// A checkout path without `.` components, repeated `/` or a trailing `/`; `.` for the folder itself.
+pub fn normalize_checkout(s: &str) -> String {
+    let parts: Vec<&str> = s
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
+    let lead = if s.starts_with('/') { "/" } else { "" };
+    if parts.is_empty() && lead.is_empty() {
+        ".".into()
+    } else {
+        format!("{lead}{}", parts.join("/"))
     }
+}
+
+/// Check checkout paths against each other: `(repo, checkout)` pairs, normalised. An error names the setting.
+pub fn check_checkouts(pairs: &[(String, String)]) -> std::result::Result<(), String> {
+    for (repo, c) in pairs {
+        if c.starts_with('/') {
+            return Err(format!("repos.{repo}.checkout {c:?} is not relative"));
+        }
+        let comps: Vec<&str> = c.split('/').collect();
+        if comps.contains(&"..") {
+            return Err(format!("repos.{repo}.checkout {c:?} has a .. component"));
+        }
+        if matches!(comps[0], ".git" | ".docket") {
+            return Err(format!(
+                "repos.{repo}.checkout {c:?} is inside {}",
+                comps[0]
+            ));
+        }
+        if c == "." && pairs.len() > 1 {
+            return Err(format!(
+                "repos.{repo}.checkout is \".\", which needs a project with exactly one repository"
+            ));
+        }
+    }
+    for (i, (a, ca)) in pairs.iter().enumerate() {
+        for (b, cb) in pairs.iter().skip(i + 1) {
+            if ca == cb {
+                return Err(format!(
+                    "repos.{a}.checkout and repos.{b}.checkout are both {ca:?}"
+                ));
+            }
+            let under = |x: &str, y: &str| y.starts_with(&format!("{x}/"));
+            if under(ca, cb) || under(cb, ca) {
+                return Err(format!(
+                    "repos.{a}.checkout {ca:?} and repos.{b}.checkout {cb:?}: one is inside the other"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl ProjectConfig {
+    /// The folder new workspaces go in, absolute.
+    pub fn workspaces_dir(&self, project: &Path) -> PathBuf {
+        project_relative(project, self.workspaces.as_deref().unwrap_or("workspaces"))
+    }
+
+    /// A repository's clone, absolute.
+    pub fn repo_path(&self, project: &Path, name: &str) -> PathBuf {
+        match self.repos.get(name).and_then(|r| r.path.as_deref()) {
+            Some(p) => project_relative(project, p),
+            None => project.join("repositories").join(name),
+        }
+    }
+
+    /// A repository's checkout path, normalised.
+    pub fn checkout(&self, name: &str) -> String {
+        normalize_checkout(
+            self.repos
+                .get(name)
+                .and_then(|r| r.checkout.as_deref())
+                .unwrap_or(name),
+        )
+    }
+
+    /// Does the repository have a clone at its path? A missing path or an empty folder is not cloned.
+    pub fn is_cloned(&self, project: &Path, name: &str) -> bool {
+        is_clone(&self.repo_path(project, name))
+    }
+}
+
+/// Is this folder a clone (the root of a non-bare git working tree)? Checked as `<path>/.git` existing.
+pub fn is_clone(p: &Path) -> bool {
+    p.join(".git").symlink_metadata().is_ok()
+}
+
+/// Is this path missing or an empty folder?
+pub fn is_missing_or_empty(p: &Path) -> bool {
+    match std::fs::read_dir(p) {
+        Ok(mut rd) => rd.next().is_none(),
+        Err(_) => !p.exists(),
+    }
+}
+
+const PROJECT_KEYS: &[&str] = &[
+    "harness",
+    "workspaces",
+    "setup",
+    "forge",
+    "repos",
+    "launchers",
+    "on",
+    "before_delete",
+];
+const REPO_KEYS: &[&str] = &["path", "url", "base", "checkout", "include", "forge"];
+const HANDLER_KEYS: &[&str] = &["event", "run", "started_by"];
+const HOOK_KEYS: &[&str] = &["run"];
+
+/// Check a parsed `docket.toml` against the rules of docs/specs/projects.md; the reason names the setting.
+fn check_project(
+    dir: &Path,
+    table: &toml::Table,
+    pc: &ProjectConfig,
+) -> std::result::Result<(), String> {
+    for k in table.keys() {
+        if k == "repositories" {
+            return Err(
+                "repositories is no longer supported; name each repository under [repos]".into(),
+            );
+        }
+        if !PROJECT_KEYS.contains(&k.as_str()) {
+            return Err(format!("unknown setting {k}"));
+        }
+    }
+    if let Some(repos) = table.get("repos").and_then(|v| v.as_table()) {
+        for (name, v) in repos {
+            let Some(t) = v.as_table() else {
+                return Err(format!("repos.{name} is not a table"));
+            };
+            for k in t.keys() {
+                if !REPO_KEYS.contains(&k.as_str()) {
+                    return Err(format!("unknown setting repos.{name}.{k}"));
+                }
+            }
+        }
+    }
+    for (key, allowed) in [("on", HANDLER_KEYS), ("before_delete", HOOK_KEYS)] {
+        if let Some(list) = table.get(key).and_then(|v| v.as_array()) {
+            for (i, v) in list.iter().enumerate() {
+                if let Some(t) = v.as_table() {
+                    for k in t.keys() {
+                        if !allowed.contains(&k.as_str()) {
+                            return Err(format!("unknown setting {k} in [[{key}]] {}", i + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for name in pc.repos.keys() {
+        crate::names::check_name("repository name", name)
+            .map_err(|e| format!("repos.{name}: {e}"))?;
+    }
+    let pairs: Vec<(String, String)> = pc
+        .repos
+        .keys()
+        .map(|n| (n.clone(), pc.checkout(n)))
+        .collect();
+    check_checkouts(&pairs)?;
+    for name in pc.repos.keys() {
+        let p = pc.repo_path(dir, name);
+        if p.exists() && !is_missing_or_empty(&p) && !(p.is_dir() && is_clone(&p)) {
+            return Err(format!(
+                "repos.{name}: {} is not the root of a git working tree",
+                p.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -139,10 +332,19 @@ pub fn load_user() -> Result<UserConfig> {
     read_toml(&crate::paths::user_config())
 }
 
+/// Read and check a project's `docket.toml`. An error says why the project is unreadable, naming the setting.
 pub fn load_project(dir: &Path) -> Result<ProjectConfig> {
     let p = dir.join("docket.toml");
     let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-    toml::from_str(&s).with_context(|| format!("invalid {}", p.display()))
+    check_project_text(dir, &s).map_err(|e| anyhow!("invalid {}: {e:#}", p.display()))
+}
+
+/// Check the text of a project's `docket.toml` as [`load_project`] does.
+pub fn check_project_text(dir: &Path, text: &str) -> Result<ProjectConfig> {
+    let table: toml::Table = toml::from_str(text)?;
+    let pc: ProjectConfig = toml::Value::Table(table.clone()).try_into()?;
+    check_project(dir, &table, &pc).map_err(|e| anyhow!(e))?;
+    Ok(pc)
 }
 
 pub fn load_bot(dir: &Path) -> Result<BotConfig> {

@@ -24,8 +24,12 @@ enum Cmd {
         #[arg(value_parser = ["stop", "restart"])]
         action: Option<String>,
     },
-    /// Make this folder a project and add it to the inventory.
-    Init,
+    /// Make this folder a project and add it to the inventory; in a clone, the clone is its one repository.
+    Init {
+        /// Name no repository, even in a clone.
+        #[arg(long)]
+        no_repo: bool,
+    },
     /// Projects.
     Project {
         #[command(subcommand)]
@@ -107,9 +111,18 @@ enum ProjectCmd {
 
 #[derive(Subcommand)]
 enum RepoCmd {
-    /// Add a bare clone of a repository to the project.
+    /// Add repositories to docket.toml: a URL is cloned to repositories/<name>, a path names an existing clone.
     Add {
-        url: String,
+        #[arg(required = true)]
+        sources: Vec<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Clone the repositories (every one when none is named) that have a url and no clone yet.
+    Clone {
+        repos: Vec<String>,
         #[arg(long)]
         project: Option<String>,
     },
@@ -161,7 +174,7 @@ enum WsCmd {
     /// Create a workspace with a worktree per repository.
     New {
         slug: String,
-        #[arg(long = "repo", required = true)]
+        #[arg(long = "repo")]
         repos: Vec<String>,
         #[arg(long)]
         project: Option<String>,
@@ -321,13 +334,32 @@ fn simple(req: Request) -> Result<i32> {
     Ok(0)
 }
 
+/// Print the data; exit with the code `dk serve` gives.
+fn with_exit(req: Request) -> Result<i32> {
+    let (v, code) = request_exit(req)?;
+    print_data(&v);
+    Ok(code.unwrap_or(0))
+}
+
 fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Cmd::Serve { action } => serve(action),
-        Cmd::Init => simple(Request::Init),
+        Cmd::Init { no_repo } => simple(Request::Init { no_repo }),
         Cmd::Repo {
-            cmd: RepoCmd::Add { url, project },
-        } => simple(Request::RepoAdd { url, project }),
+            cmd:
+                RepoCmd::Add {
+                    sources,
+                    name,
+                    project,
+                },
+        } => with_exit(Request::RepoAdd {
+            sources,
+            name,
+            project,
+        }),
+        Cmd::Repo {
+            cmd: RepoCmd::Clone { repos, project },
+        } => with_exit(Request::RepoClone { repos, project }),
         Cmd::Ws { cmd } => ws(cmd),
         Cmd::Project { cmd } => project(cmd),
         Cmd::Bot { cmd } => bot(cmd),
@@ -629,9 +661,20 @@ fn project(cmd: ProjectCmd) -> Result<i32> {
                 let path = p["path"].as_str().unwrap_or("");
                 match p["status"].as_str() {
                     Some("ok") => {
-                        let repos: Vec<&str> = p["repos"]
+                        let repos: Vec<String> = p["repos"]
                             .as_array()
-                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .map(|a| {
+                                a.iter()
+                                    .map(|r| {
+                                        let n = r["name"].as_str().unwrap_or("?");
+                                        if r["cloned"] == false {
+                                            format!("{n} (not cloned)")
+                                        } else {
+                                            n.to_string()
+                                        }
+                                    })
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         let repos = if repos.is_empty() {
                             "-".to_string()
