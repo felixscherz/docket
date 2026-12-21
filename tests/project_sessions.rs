@@ -495,3 +495,27 @@ fn a_removed_project_folder_is_never_made_again() {
         "{log}"
     );
 }
+
+#[test]
+fn answers_reach_a_session_whose_project_is_unavailable_and_deleting_a_workspace_leaves_it() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    // Deleting a workspace of the project does not touch the project's sessions.
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    e.dk_in(&p, &["ws", "rm", "w"]).ok();
+    assert_eq!(e.state_of(&p, &id), "active");
+    assert!(e.launcher_alive(&id));
+    // Unavailable, it still takes an answer.
+    std::fs::remove_file(p.join("docket.toml")).unwrap();
+    e.dk(&["session", "send", &id, "permission"]).ok();
+    assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 2);
+    e.dk(&["session", "answer", &id, "1"]).ok();
+    assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
+    assert!(
+        read(&e, &id).contains("permission: allow"),
+        "{}",
+        read(&e, &id)
+    );
+    assert!(p.is_dir() && p.join(".docket/sessions").is_dir());
+}
