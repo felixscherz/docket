@@ -298,6 +298,22 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
         .unwrap_or_else(|| "claude".into()))
 }
 
+/// The workspace states in which sessions and terminals start (docs/specs/projects.md, "States").
+pub fn starts_in(state: &str) -> bool {
+    matches!(state, "active" | "setup_failed")
+}
+
+/// Refuse to start a session (a new one, a resume or a fork) in a workspace whose state does not allow it.
+pub fn check_sessions_start(space: &Space) -> Result<()> {
+    if space.kind == Kind::Workspace {
+        let st = space.state();
+        if !starts_in(&st) {
+            bail!("workspace {} is {st}", space.name);
+        }
+    }
+    Ok(())
+}
+
 /// The per-session launcher variables.
 pub fn session_env(space: &Space, r: &SessionRecord) -> Vec<(String, String)> {
     let mut env = space.env();
@@ -672,15 +688,7 @@ impl Host {
         forked_from: Option<String>,
     ) -> Result<SessionRecord> {
         let _l = lock(&space.lock_path(), "the space").await?;
-        if space.kind == Kind::Workspace {
-            let st = space.state();
-            if st != "active" {
-                bail!(
-                    "workspace {} is {st}; sessions start only in active workspaces",
-                    space.name
-                );
-            }
-        }
+        check_sessions_start(space)?;
         let r = SessionRecord {
             id: crate::names::new_id(),
             harness: harness.to_string(),
@@ -800,6 +808,7 @@ impl Host {
 
     /// Resume an `interrupted` session in a new launcher process.
     async fn resume(self: &Arc<Self>, sess: &Arc<Sess>) -> Result<()> {
+        check_sessions_start(&sess.space)?;
         let record = sess.record().await;
         let attempt = async {
             let (conn, caps, pgid, gen, loading, tail) =
@@ -1124,6 +1133,7 @@ impl Host {
         caller: &str,
         prompt: Option<String>,
     ) -> Result<String> {
+        check_sessions_start(space)?;
         let src = self.sess(space, source)?;
         let src_rec = src.record().await;
         if src_rec.state == "handed_over" || src_rec.state == "starting" {

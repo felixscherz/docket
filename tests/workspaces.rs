@@ -518,7 +518,8 @@ fn locks_time_out_with_a_message() {
         .unwrap()
         .read_exact(&mut buf)
         .unwrap();
-    let out = e.dk_in(&p, &["ws", "add", "l", "api"]);
+    let out = e.dk_in(&p, &["session", "new", "l"]);
+    let add = e.dk_in(&p, &["ws", "add", "l", "api"]);
     let _ = holder.kill();
     let _ = holder.wait();
     out.fails();
@@ -526,6 +527,12 @@ fn locks_time_out_with_a_message() {
         out.stderr.contains("another command is changing"),
         "{}",
         out.stderr
+    );
+    // dk ws add does not wait at all.
+    assert!(
+        add.stderr.contains("workspace l is being changed"),
+        "{}",
+        add.stderr
     );
 }
 

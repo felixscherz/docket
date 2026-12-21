@@ -34,7 +34,42 @@ impl Default for Ctx {
 }
 
 /// The operations whose connection stays open after the request: `dk-web` sends them over `/api/stream`.
-pub const STREAMING: &[&str] = &["attach", "watch", "term_attach"];
+pub const STREAMING: &[&str] = &[
+    "attach",
+    "watch",
+    "term_attach",
+    "ws_new",
+    "ws_add",
+    "ws_setup",
+];
+
+/// The streaming requests that end with one `result` line (docs/specs/projects.md, "The requests").
+pub const RESULT_STREAMING: &[&str] = &["ws_new", "ws_add", "ws_setup"];
+
+/// A repository named for a workspace: a new branch, or an existing one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepoArg {
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+impl RepoArg {
+    /// `<repo>` or `<repo>=<branch>`, split at the first `=`.
+    pub fn parse(s: &str) -> RepoArg {
+        match s.split_once('=') {
+            Some((r, b)) => RepoArg {
+                repo: r.into(),
+                branch: Some(b.into()),
+            },
+            None => RepoArg {
+                repo: s.into(),
+                branch: None,
+            },
+        }
+    }
+}
 
 pub fn is_streaming(op: &str) -> bool {
     STREAMING.contains(&op)
@@ -67,19 +102,48 @@ pub enum Request {
         #[serde(default)]
         project: Option<String>,
     },
+    /// Streaming: `out` lines, then one `result`.
     WsNew {
-        slug: String,
-        repos: Vec<String>,
+        #[serde(default)]
+        slug: Option<String>,
+        #[serde(default)]
+        repos: Vec<RepoArg>,
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
+        pr: Option<String>,
+        #[serde(default)]
+        new_branch: Option<String>,
+        #[serde(default)]
+        base: Option<String>,
         #[serde(default)]
         project: Option<String>,
         #[serde(default)]
         title: Option<String>,
         #[serde(default)]
         r#ref: Option<String>,
+        #[serde(default)]
+        no_wait: bool,
     },
+    /// Streaming: `out` lines, then one `result`.
     WsAdd {
         slug: String,
-        repos: Vec<String>,
+        repos: Vec<RepoArg>,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        no_wait: bool,
+    },
+    /// Streaming: `out` lines, then one `result`.
+    WsSetup {
+        slug: String,
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        no_wait: bool,
+    },
+    WsShow {
+        slug: String,
         #[serde(default)]
         project: Option<String>,
     },
@@ -87,8 +151,12 @@ pub enum Request {
         #[serde(default)]
         project: Option<String>,
     },
+    /// `slug` or `path`.
     WsRm {
-        slug: String,
+        #[serde(default)]
+        slug: Option<String>,
+        #[serde(default)]
+        path: Option<String>,
         #[serde(default)]
         project: Option<String>,
         #[serde(default)]
@@ -325,21 +393,79 @@ mod tests {
 
     #[test]
     fn a_request_reads_its_fields_and_ctx() {
-        let (ctx, r) = Request::parse(
-            json!({"op": "ws_new", "slug": "s", "repos": ["a"], "ref": "main",
-            "project": null, "ctx": {"cwd": "/x", "caller": "bot:b"}}),
-        )
+        let (ctx, r) = Request::parse(json!({"op": "ws_new", "slug": "s",
+            "repos": [{"repo": "a"}, {"repo": "b", "branch": "feat/x"}], "ref": "main",
+            "project": null, "no_wait": true, "ctx": {"cwd": "/x", "caller": "bot:b"}}))
         .unwrap();
         assert_eq!(ctx.caller, "bot:b");
         assert_eq!(ctx.cwd, PathBuf::from("/x"));
         assert_eq!(
             r,
             Request::WsNew {
-                slug: "s".into(),
-                repos: vec!["a".into()],
+                slug: Some("s".into()),
+                repos: vec![
+                    RepoArg {
+                        repo: "a".into(),
+                        branch: None
+                    },
+                    RepoArg {
+                        repo: "b".into(),
+                        branch: Some("feat/x".into())
+                    }
+                ],
+                branch: None,
+                pr: None,
+                new_branch: None,
+                base: None,
                 project: None,
                 title: None,
-                r#ref: Some("main".into())
+                r#ref: Some("main".into()),
+                no_wait: true,
+            }
+        );
+    }
+
+    #[test]
+    fn the_new_request_shapes_parse_and_the_old_repos_shape_is_refused() {
+        let e = parse(json!({"op": "ws_new", "slug": "s", "repos": ["a"]})).unwrap_err();
+        assert!(e.to_string().starts_with("bad request ws_new"), "{e}");
+        let e =
+            parse(json!({"op": "ws_new", "repos": [{"repo": "a", "brunch": "x"}]})).unwrap_err();
+        assert!(e.to_string().contains("brunch"), "{e}");
+        assert!(matches!(
+            parse(json!({"op": "ws_add", "slug": "s", "repos": [{"repo": "a", "branch": "b"}], "no_wait": true})).unwrap(),
+            Request::WsAdd { no_wait: true, .. }
+        ));
+        assert!(matches!(
+            parse(json!({"op": "ws_setup", "slug": "s", "project": "p"})).unwrap(),
+            Request::WsSetup { .. }
+        ));
+        assert!(matches!(
+            parse(json!({"op": "ws_rm", "path": "/w", "force": true})).unwrap(),
+            Request::WsRm { slug: None, .. }
+        ));
+        assert!(matches!(
+            parse(json!({"op": "repo_add", "sources": ["a", "b"], "name": null})).unwrap(),
+            Request::RepoAdd { .. }
+        ));
+        assert!(matches!(
+            parse(json!({"op": "repo_clone", "repos": ["a"]})).unwrap(),
+            Request::RepoClone { .. }
+        ));
+        assert!(matches!(
+            parse(json!({"op": "init", "no_repo": true})).unwrap(),
+            Request::Init { no_repo: true }
+        ));
+        assert!(matches!(
+            parse(json!({"op": "ws_show", "slug": "s"})).unwrap(),
+            Request::WsShow { .. }
+        ));
+        assert!(parse(json!({"op": "ws_setup", "slug": "s", "wait": false})).is_err());
+        assert_eq!(
+            RepoArg::parse("a=b=c"),
+            RepoArg {
+                repo: "a".into(),
+                branch: Some("b=c".into())
             }
         );
     }
@@ -389,11 +515,21 @@ mod tests {
         for op in STREAMING {
             let r = parse(json!({"op": op, "id": "x"}))
                 .or_else(|_| parse(json!({"op": op})))
+                .or_else(|_| parse(json!({"op": op, "slug": "s", "repos": []})))
+                .or_else(|_| parse(json!({"op": op, "slug": "s"})))
                 .unwrap();
             assert!(matches!(
                 r,
-                Request::Attach { .. } | Request::Watch | Request::TermAttach { .. }
+                Request::Attach { .. }
+                    | Request::Watch
+                    | Request::TermAttach { .. }
+                    | Request::WsNew { .. }
+                    | Request::WsAdd { .. }
+                    | Request::WsSetup { .. }
             ));
+        }
+        for op in RESULT_STREAMING {
+            assert!(is_streaming(op));
         }
     }
 

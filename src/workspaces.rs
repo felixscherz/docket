@@ -6,7 +6,9 @@ use crate::events;
 use crate::git::{git, git_ok};
 use crate::host::Host;
 use crate::paths;
-use crate::space::{self, lock, RepoState, Space, WorkspaceToml};
+use crate::protocol::RepoArg;
+use crate::setup::{self, Out};
+use crate::space::{self, lock, LockError, RepoState, Space, Wait, WorkspaceToml};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -229,17 +231,165 @@ async fn make_checkout(dir: &Path, ws: &mut WorkspaceToml, plan: &Plan) -> Resul
     Ok(())
 }
 
-/// `dk ws new`.
-pub async fn ws_new(
-    project: &Path,
-    slug: &str,
-    repos: &[String],
-    title: Option<String>,
-    ref_: Option<String>,
-    caller: &str,
+/// What `dk ws new` asks for.
+#[derive(Clone, Debug, Default)]
+pub struct NewArgs {
+    pub slug: Option<String>,
+    pub repos: Vec<RepoArg>,
+    pub branch: Option<String>,
+    pub pr: Option<String>,
+    pub new_branch: Option<String>,
+    pub base: Option<String>,
+    pub title: Option<String>,
+    pub ref_: Option<String>,
+    pub no_wait: bool,
+}
+
+/// Take a workspace's lock again and check it is still the same workspace (its `id`); `None` when it was deleted.
+async fn relock(
+    space: &Space,
+    id: &str,
+    wait: Wait,
+) -> Result<Option<(space::Lock, WorkspaceToml)>> {
+    let l = match space::lock_with(&space.lock_path(), false, wait).await {
+        Ok(l) => l,
+        Err(LockError::Missing) => return Ok(None),
+        Err(LockError::Held) => bail!("workspace {} is being changed", space.name),
+        Err(LockError::Other(e)) => return Err(e),
+    };
+    match space.workspace_toml() {
+        Ok(w) if w.id == id => Ok(Some((l, w))),
+        _ => Ok(None),
+    }
+}
+
+/// Emit a workspace event with the caller as `data.by` (or `null`).
+fn emit(event: &str, space: &Space, by: Option<&str>, extra: Value) {
+    let mut data = json!({"by": by});
+    if let (Some(d), Some(x)) = (data.as_object_mut(), extra.as_object()) {
+        for (k, v) in x {
+            d.insert(k.clone(), v.clone());
+        }
+    }
+    events::emit(event, Some(space), None, data);
+}
+
+/// Make a workspace `active`: `workspace.setup_done` when setup ran, `workspace.created` the first time.
+fn activate(space: &Space, ws: &mut WorkspaceToml, setup_ran: bool, caller: &str) -> Result<()> {
+    let first = !ws.ready;
+    ws.state = "active".into();
+    ws.ready = true;
+    space::write_workspace(&space.dir, ws)?;
+    if setup_ran {
+        emit("workspace.setup_done", space, Some(caller), json!({}));
+    }
+    if first {
+        emit("workspace.created", space, Some(caller), json!({}));
+    }
+    Ok(())
+}
+
+/// Steps 6 and 7 of creation, also for `dk ws add` and `dk ws setup`: the caller holds the workspace's lock.
+/// Returns `done` on success, or `no_wait_msg` once setup started when `no_wait`.
+#[allow(clippy::too_many_arguments)]
+async fn setup_then_activate(
+    space: Space,
+    mut ws: WorkspaceToml,
+    lock: space::Lock,
+    command: Option<String>,
+    caller: String,
+    out: Out,
+    no_wait: bool,
+    done: Value,
+    no_wait_msg: String,
 ) -> Result<Value> {
+    let Some(command) = command else {
+        activate(&space, &mut ws, false, &caller)?;
+        drop(lock);
+        return Ok(if no_wait { json!(no_wait_msg) } else { done });
+    };
+    ws.state = "setting_up".into();
+    space::write_workspace(&space.dir, &ws)?;
+    emit("workspace.setup_started", &space, Some(&caller), json!({}));
+    let running = match setup::start(&space, &ws, &command) {
+        Ok(r) => r,
+        Err(e) => {
+            ws.state = "setup_failed".into();
+            space::write_workspace(&space.dir, &ws)?;
+            emit(
+                "workspace.setup_failed",
+                &space,
+                Some(&caller),
+                json!({"reason": format!("{e:#}")}),
+            );
+            return Err(e);
+        }
+    };
+    drop(lock);
+    let id = ws.id.clone();
+    let finish = async move {
+        let result = running.wait(out).await;
+        let slug = space.name.clone();
+        let deleted = || anyhow!("workspace {slug} was deleted during setup");
+        let Some((lock, mut ws)) = relock(&space, &id, Wait::Forever).await? else {
+            return Err(deleted());
+        };
+        if ws.state != "setting_up" {
+            return Err(deleted());
+        }
+        match result {
+            Ok(()) => {
+                activate(&space, &mut ws, true, &caller)?;
+                drop(lock);
+                Ok(done)
+            }
+            Err(e) => {
+                ws.state = "setup_failed".into();
+                space::write_workspace(&space.dir, &ws)?;
+                emit(
+                    "workspace.setup_failed",
+                    &space,
+                    Some(&caller),
+                    json!({"reason": format!("{e:#}")}),
+                );
+                drop(lock);
+                let tail = setup::tail(&space.dir, 20).join("\n");
+                Err(anyhow!(
+                    "{e:#}\n{tail}\nsetup failed; fix it and run dk ws setup {slug}, or dk ws rm {slug}"
+                ))
+            }
+        }
+    };
+    if no_wait {
+        let label = format!("setup of {}", ws.slug);
+        tokio::spawn(async move {
+            if let Err(e) = finish.await {
+                paths::log(&format!("{label}: {e:#}"));
+            }
+        });
+        Ok(json!(no_wait_msg))
+    } else {
+        finish.await
+    }
+}
+
+/// `dk ws new`.
+pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Result<Value> {
     // Step 1: refuse, making nothing.
-    crate::names::check_name("workspace slug", slug)?;
+    let Some(slug) = args.slug.clone() else {
+        bail!("a slug is needed");
+    };
+    if crate::names::check_name("workspace slug", &slug).is_err() {
+        bail!("{slug} is not a valid slug");
+    }
+    if args.pr.is_some()
+        || args.branch.is_some()
+        || args.new_branch.is_some()
+        || args.base.is_some()
+        || args.repos.iter().any(|r| r.branch.is_some())
+    {
+        bail!("existing branches, PRs, --new-branch and --base are not built yet");
+    }
     let pc = config::load_project(project)?;
     if pc.repos.is_empty() {
         bail!(
@@ -247,7 +397,7 @@ pub async fn ws_new(
             project.display()
         );
     }
-    let mut names: Vec<String> = repos.to_vec();
+    let mut names: Vec<String> = args.repos.iter().map(|r| r.repo.clone()).collect();
     if names.is_empty() {
         if pc.repos.len() == 1 {
             names = pc.repos.keys().cloned().collect();
@@ -273,8 +423,16 @@ pub async fn ws_new(
         });
     }
     // Step 2.
-    let (space, mut ws, ws_lock) =
-        make_folder(project, &pc, slug, &plans, title, ref_, caller).await?;
+    let (space, mut ws, ws_lock) = make_folder(
+        project,
+        &pc,
+        &slug,
+        &plans,
+        args.title.clone(),
+        args.ref_.clone(),
+        caller,
+    )
+    .await?;
     let dir = space.dir.clone();
     let result: Result<()> = async {
         // Step 3.
@@ -312,26 +470,49 @@ pub async fn ws_new(
         }
         return Err(anyhow!("{e:#}\nleft behind:\n  {}", left.join("\n  ")));
     }
-    // Step 7.
-    ws.state = "active".into();
-    ws.ready = true;
-    space::write_workspace(&dir, &ws)?;
-    drop(ws_lock);
-    events::emit(
-        "workspace.created",
-        Some(&space),
-        None,
-        json!({"by": caller}),
-    );
-    Ok(json!({"slug": slug, "dir": dir, "port_offset": ws.port_offset}))
+    // Steps 6 and 7.
+    let no_wait_msg = if pc.setup.is_some() {
+        format!("created {slug}; setup runs in dk serve, dk ws ls shows its state")
+    } else {
+        format!("created {slug}")
+    };
+    let done = json!({"slug": slug, "dir": dir, "port_offset": ws.port_offset});
+    setup_then_activate(
+        space,
+        ws,
+        ws_lock,
+        pc.setup.clone(),
+        caller.to_string(),
+        out,
+        args.no_wait,
+        done,
+        no_wait_msg,
+    )
+    .await
 }
 
 /// `dk ws add`.
-pub async fn ws_add(project: &Path, slug: &str, repos: &[String]) -> Result<Value> {
+pub async fn ws_add(
+    project: &Path,
+    slug: &str,
+    repos: &[RepoArg],
+    no_wait: bool,
+    caller: &str,
+    out: Out,
+) -> Result<Value> {
+    if repos.iter().any(|r| r.branch.is_some()) {
+        bail!("existing branches are not built yet");
+    }
+    let repos: Vec<String> = repos.iter().map(|r| r.repo.clone()).collect();
     let pc = config::load_project(project)?;
     let space = space::find_workspace(project, slug)?;
-    let _l = lock(&space.lock_path(), "the workspace").await?;
-    let before = space.workspace_toml()?;
+    let id = space.workspace_toml()?.id;
+    let Some((lock, before)) = relock(&space, &id, Wait::Never).await? else {
+        bail!("no workspace {slug} in {}", project.display());
+    };
+    if before.state == "setting_up" {
+        bail!("setup is running in {slug}");
+    }
     if before.state != "active" && before.state != "setup_failed" {
         bail!("workspace {slug} is {}", before.state);
     }
@@ -382,19 +563,115 @@ pub async fn ws_add(project: &Path, slug: &str, repos: &[String]) -> Result<Valu
         Ok(())
     }
     .await;
-    match result {
-        Ok(()) => Ok(json!({"slug": slug, "added": repos})),
-        Err(e) => {
-            let mut added = ws.clone();
-            added
-                .repos
-                .retain(|k, _| plans.iter().any(|p| &p.repo == k));
-            let (left, _) = remove_checkouts(&space.dir, &added).await;
-            space::write_workspace(&space.dir, &before)?;
-            if left.is_empty() {
-                Err(e)
-            } else {
-                Err(anyhow!("{e:#}\nleft behind:\n  {}", left.join("\n  ")))
+    if let Err(e) = result {
+        let mut added = ws.clone();
+        added
+            .repos
+            .retain(|k, _| plans.iter().any(|p| &p.repo == k));
+        let (left, _) = remove_checkouts(&space.dir, &added).await;
+        space::write_workspace(&space.dir, &before)?;
+        if left.is_empty() {
+            return Err(e);
+        }
+        return Err(anyhow!("{e:#}\nleft behind:\n  {}", left.join("\n  ")));
+    }
+    let list = repos.join(", ");
+    let no_wait_msg = if pc.setup.is_some() {
+        format!("added {list} to {slug}; setup runs in dk serve, dk ws ls shows its state")
+    } else {
+        format!("added {list} to {slug}")
+    };
+    let done = json!(format!("added {list} to {slug}"));
+    if pc.setup.is_none() {
+        // The state does not change without setup.
+        drop(lock);
+        return Ok(if no_wait { json!(no_wait_msg) } else { done });
+    }
+    setup_then_activate(
+        space,
+        ws,
+        lock,
+        pc.setup.clone(),
+        caller.to_string(),
+        out,
+        no_wait,
+        done,
+        no_wait_msg,
+    )
+    .await
+}
+
+/// `dk ws setup`.
+pub async fn ws_setup(
+    project: &Path,
+    slug: &str,
+    no_wait: bool,
+    caller: &str,
+    out: Out,
+) -> Result<Value> {
+    let space = space::find_workspace(project, slug)?;
+    let id = space.workspace_toml()?.id;
+    let Some((lock, ws)) = relock(&space, &id, Wait::Never).await? else {
+        bail!("no workspace {slug} in {}", project.display());
+    };
+    if ws.state == "setting_up" {
+        bail!("setup is running in {slug}");
+    }
+    if ws.state != "active" && ws.state != "setup_failed" {
+        bail!("workspace {slug} is {}", ws.state);
+    }
+    let pc = config::load_project(project)?;
+    let Some(command) = pc.setup.clone() else {
+        bail!("{} has no setup command", project.display());
+    };
+    setup_then_activate(
+        space,
+        ws,
+        lock,
+        Some(command),
+        caller.to_string(),
+        out,
+        no_wait,
+        json!(format!("set up {slug}")),
+        "setup runs in dk serve, dk ws ls shows its state".into(),
+    )
+    .await
+}
+
+/// `dk ws show`: the folder, the record and the end of `setup.log`.
+pub fn ws_show(space: &Space) -> Result<Value> {
+    let ws = space.workspace_toml()?;
+    Ok(json!({
+        "slug": ws.slug,
+        "dir": space.dir,
+        "record": ws,
+        "setup_log": setup::tail(&space.dir, 20),
+    }))
+}
+
+/// When `dk serve` starts: end the setups an earlier `dk serve` left running, and fail the workspaces that were
+/// `setting_up`.
+pub async fn sweep_setups() {
+    let Ok(cfg) = config::load_user() else {
+        return;
+    };
+    for p in crate::inventory::projects(&cfg) {
+        for f in space::project_folders(&p.path) {
+            if f.space.dir.join(".docket/setup.pid").exists() {
+                setup::end_recorded(&f.space.dir).await;
+            }
+            if let Some(mut ws) = f.record {
+                if ws.state == "setting_up" {
+                    ws.state = "setup_failed".into();
+                    if space::write_workspace(&f.space.dir, &ws).is_ok() {
+                        emit(
+                            "workspace.setup_failed",
+                            &f.space,
+                            None,
+                            json!({"reason": "dk serve stopped during setup"}),
+                        );
+                    }
+                }
             }
         }
     }
@@ -545,11 +822,30 @@ pub async fn checked_out_in(clone: &Path, branch: &str) -> Option<PathBuf> {
 }
 
 /// `dk ws rm`, run in `dk serve`.
-pub async fn ws_rm(host: Arc<Host>, space: Space, force: bool, caller: String) -> Result<String> {
+pub async fn ws_rm(
+    host: Arc<Host>,
+    space: Space,
+    expected_id: Option<String>,
+    force: bool,
+    caller: String,
+) -> Result<String> {
     let slug = space.name.clone();
     let project = space.project.clone().unwrap_or_default();
-    let _l = lock(&space.lock_path(), "the workspace").await?;
-    let mut ws = space.workspace_toml()?;
+    let gone = || anyhow!("no workspace {slug} in {}", project.display());
+    // Wait without a time limit: a creation or a dk ws add holds the lock while it fetches.
+    let _l = match space::lock_with(&space.lock_path(), false, Wait::Forever).await {
+        Ok(l) => l,
+        Err(LockError::Missing) => return Err(gone()),
+        Err(LockError::Held) => unreachable!("waits forever"),
+        Err(LockError::Other(e)) => return Err(e),
+    };
+    let mut ws = space.workspace_toml().map_err(|_| gone())?;
+    if expected_id.as_deref().is_some_and(|id| id != ws.id) {
+        return Err(gone());
+    }
+    if ws.state == "setting_up" {
+        setup::end_recorded(&space.dir).await;
+    }
     let created_by = ws.created_by.clone();
     let mut warnings = Vec::new();
     // Set before removing checkouts, so a rerun after a failed removal goes on from there.
