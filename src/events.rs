@@ -180,15 +180,27 @@ async fn run_handler(h: &Handler, event: &str, ev: &Value, cwd: &std::path::Path
 
 /// The `before_delete` hooks of a space: the user's first, then the project's or the bot's.
 pub fn hooks_for(space: &Space) -> Vec<Hook> {
+    hooks_or_unreadable(space).0
+}
+
+/// The `before_delete` hooks of a space, and why the project's could not be read when they could not
+/// (docs/specs/projects.md, "When the project is unreadable": a failed hook).
+pub fn hooks_or_unreadable(space: &Space) -> (Vec<Hook>, Option<String>) {
     let mut out = Vec::new();
+    let mut unreadable = None;
     if let Ok(u) = config::load_user() {
         out.extend(u.before_delete);
     }
     match space.kind {
         Kind::Workspace => {
             if let Some(p) = &space.project {
-                if let Ok(pc) = config::load_project(p) {
-                    out.extend(pc.before_delete);
+                match config::load_project(p) {
+                    Ok(pc) => out.extend(pc.before_delete),
+                    Err(e) => {
+                        unreadable = Some(format!(
+                            "the project's before_delete hooks cannot be read: {e:#}"
+                        ))
+                    }
                 }
             }
         }
@@ -198,7 +210,7 @@ pub fn hooks_for(space: &Space) -> Vec<Hook> {
             }
         }
     }
-    out
+    (out, unreadable)
 }
 
 /// Run one hook synchronously; a non-zero exit or more than 5 minutes is a failure.

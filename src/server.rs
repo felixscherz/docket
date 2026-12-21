@@ -196,45 +196,63 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         }
         Request::WsRm {
             slug,
-            path: _,
+            path,
             project,
             force,
         } => {
-            let slug = slug.ok_or_else(|| anyhow!("name a workspace by slug or path"))?;
-            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            let space = space::find_workspace(&p, &slug)?;
-            let expected = space.workspace_toml().ok().map(|w| w.id);
-            let own = ctx
-                .session
-                .as_ref()
-                .is_some_and(|id| space.record_path(id).exists());
-            let h = host.clone();
-            let caller = ctx.caller.clone();
-            let label = slug.clone();
-            let msg_label = slug.clone();
-            let sp = space.clone();
-            let task = tokio::spawn(async move {
-                let r = workspaces::ws_rm(h, sp, expected, force, caller.clone()).await;
-                match &r {
-                    Ok(m) => paths::log(m),
-                    Err(e) => {
-                        paths::log(&format!("deleting workspace {label}: {e:#}"));
-                        events::emit(
-                            "workspace.error",
-                            Some(&space),
-                            None,
-                            json!({"by": caller, "reason": format!("{e:#}")}),
-                        );
+            let cfg = user()?;
+            match (slug, path) {
+                (Some(slug), None) => {
+                    let p = inventory::resolve_project(&cfg, project.as_deref(), &ctx.cwd)?;
+                    match space::find_workspace(&p, &slug) {
+                        Ok(space) => rm_space(host.clone(), ctx, space, force).await,
+                        Err(e) => {
+                            // A folder a creation stopped in step 2 left, in any of the workspace folders.
+                            let leftovers: Vec<PathBuf> = space::workspace_folders(&p)
+                                .iter()
+                                .map(|f| f.join(&slug))
+                                .filter(|d| d.exists())
+                                .collect();
+                            if leftovers.is_empty() {
+                                return Err(e);
+                            }
+                            let mut msgs = Vec::new();
+                            for d in leftovers {
+                                msgs.push(workspaces::rm_leftover(&p, &d).await?);
+                            }
+                            data(msgs.join("\n"))
+                        }
                     }
                 }
-                r
-            });
-            if own {
-                data(format!(
-                    "deleting workspace {msg_label}; dk serve finishes it"
-                ))
-            } else {
-                data(task.await??)
+                (None, Some(path)) => {
+                    let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(&path));
+                    let dir = std::fs::canonicalize(&dir)
+                        .map_err(|_| anyhow!("{} is not a workspace", dir.display()))?;
+                    if let Ok(w) = space::read_workspace(&dir) {
+                        let space = space::workspace_at(&dir, &w.project);
+                        return rm_space(host.clone(), ctx, space, force).await;
+                    }
+                    // A leftover folder: of the named project, the one around, or the one whose workspace folder
+                    // holds it.
+                    let mut candidates = Vec::new();
+                    if let Ok(p) = inventory::resolve_project(&cfg, project.as_deref(), &ctx.cwd) {
+                        candidates.push(p);
+                    }
+                    if project.is_none() {
+                        candidates.extend(inventory::projects(&cfg).into_iter().map(|p| p.path));
+                    }
+                    let parent = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let owner = candidates.into_iter().find(|p| {
+                        space::workspace_folders(p)
+                            .iter()
+                            .any(|f| space::same_path(f, &parent))
+                    });
+                    match owner {
+                        Some(p) => data(workspaces::rm_leftover(&p, &dir).await?),
+                        None => bail!("{} is not a workspace", dir.display()),
+                    }
+                }
+                _ => bail!("name a workspace by slug or path"),
             }
         }
         Request::BotNew {
@@ -449,6 +467,41 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         | Request::WsSetup { .. } => {
             unreachable!("connection handles the streaming requests and stop")
         }
+    }
+}
+
+/// `dk ws rm` of a workspace: in its own task, so it completes when the caller goes away; a session deleting its own
+/// workspace gets its answer at once.
+async fn rm_space(host: Arc<Host>, ctx: &Ctx, space: Space, force: bool) -> Result<Reply> {
+    let expected = space.workspace_toml().ok().map(|w| w.id);
+    let own = ctx
+        .session
+        .as_ref()
+        .is_some_and(|id| space.record_path(id).exists());
+    let caller = ctx.caller.clone();
+    let label = space.name.clone();
+    let name = space.name.clone();
+    let sp = space.clone();
+    let task = tokio::spawn(async move {
+        let r = workspaces::ws_rm(host, sp, expected, force, caller.clone()).await;
+        match &r {
+            Ok(m) => paths::log(m),
+            Err(e) => {
+                paths::log(&format!("deleting workspace {label}: {e:#}"));
+                events::emit(
+                    "workspace.error",
+                    Some(&space),
+                    None,
+                    json!({"by": caller, "reason": format!("{e:#}")}),
+                );
+            }
+        }
+        r
+    });
+    if own {
+        data(format!("deleting workspace {name}; dk serve finishes it"))
+    } else {
+        data(task.await??)
     }
 }
 
