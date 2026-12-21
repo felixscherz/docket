@@ -50,9 +50,20 @@ fn yes() -> bool {
 pub enum Request {
     Ping,
     Stop,
-    Init,
+    Init {
+        #[serde(default)]
+        no_repo: bool,
+    },
     RepoAdd {
-        url: String,
+        sources: Vec<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    RepoClone {
+        #[serde(default)]
+        repos: Vec<String>,
         #[serde(default)]
         project: Option<String>,
     },

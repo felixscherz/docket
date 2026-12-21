@@ -1,107 +1,23 @@
-//! Projects and workspaces: `dk init`, `dk repo add`, creating, extending, listing and deleting workspaces.
-//! All of it runs in `dk serve`.
+//! Workspaces: creating, extending, listing and deleting them (docs/specs/projects.md). All of it runs in
+//! `dk serve`.
 
 use crate::config::{self, ProjectConfig};
 use crate::events;
 use crate::git::{git, git_ok};
 use crate::host::Host;
-use crate::inventory;
-use crate::names::check_name;
 use crate::paths;
-use crate::space::{self, lock, workspace_space, RepoState, Space, WorkspaceToml};
+use crate::space::{self, lock, RepoState, Space, WorkspaceToml};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// `dk init`: `docket.toml`, `repositories/`, `.gitignore`, and the inventory.
-pub async fn init(dir: &Path) -> Result<String> {
-    let mut said = Vec::new();
-    let toml = dir.join("docket.toml");
-    if toml.exists() {
-        said.push("kept docket.toml".to_string());
-    } else {
-        std::fs::write(
-            &toml,
-            "# docket project. See docs/specs/spaces.md.\n# harness = \"claude\"\n",
-        )?;
-        said.push("wrote docket.toml".to_string());
-    }
-    let pc = config::load_project(dir)?;
-    std::fs::create_dir_all(pc.repositories_dir(dir))?;
-    if dir.join(".git").exists() {
-        let gi = dir.join(".gitignore");
-        let mut text = std::fs::read_to_string(&gi).unwrap_or_default();
-        let mut changed = false;
-        for line in ["/workspaces/", "/.docket/"] {
-            if !text.lines().any(|l| l.trim() == line) {
-                if !text.is_empty() && !text.ends_with('\n') {
-                    text.push('\n');
-                }
-                text.push_str(line);
-                text.push('\n');
-                changed = true;
-            }
-        }
-        if changed {
-            std::fs::write(&gi, text)?;
-            said.push("updated .gitignore".into());
-        }
-    }
-    let cfg = config::load_user()?;
-    if inventory::matches_any(&cfg.projects, dir) {
-        said.push("already in the inventory".into());
-    } else {
-        config::add_inventory_entry("projects", dir)?;
-        said.push("added to the inventory".into());
-    }
-    Ok(format!("{}: {}", dir.display(), said.join(", ")))
-}
-
-/// `dk repo add`: a bare clone with `origin/*` refs.
-pub async fn repo_add(project: &Path, url: &str) -> Result<String> {
-    let pc = config::load_project(project)?;
-    let name = url
-        .trim_end_matches('/')
-        .rsplit(['/', ':'])
-        .next()
-        .unwrap_or(url)
-        .trim_end_matches(".git")
-        .to_string();
-    if name.is_empty() {
-        bail!("cannot name a repository from {url}");
-    }
-    let repos = pc.repositories_dir(project);
-    std::fs::create_dir_all(&repos)?;
-    let dest = repos.join(format!("{name}.git"));
-    if dest.exists() {
-        bail!("{} exists", dest.display());
-    }
-    let dest_s = dest.display().to_string();
-    git(&repos, &["clone", "--bare", url, &dest_s]).await?;
-    git(
-        &dest,
-        &[
-            "config",
-            "remote.origin.fetch",
-            "+refs/heads/*:refs/remotes/origin/*",
-        ],
-    )
-    .await?;
-    git(&dest, &["fetch", "origin"]).await?;
-    Ok(format!("added {name} ({})", dest.display()))
-}
-
-fn bare(pc: &ProjectConfig, project: &Path, repo: &str) -> PathBuf {
-    pc.repositories_dir(project).join(format!("{repo}.git"))
-}
-
-/// The smallest multiple of 100, from 100, no other workspace folder of the project holds.
-fn port_offset(project: &Path, except: &Path) -> u32 {
-    let held: Vec<u32> = space::project_workspaces(project)
+/// The smallest multiple of 100, from 100, that none of the project's workspaces holds.
+fn port_offset(project: &Path) -> u32 {
+    let held: Vec<u32> = space::project_folders(project)
         .iter()
-        .filter(|s| s.dir != except)
-        .filter_map(|s| s.workspace_toml().ok().map(|w| w.port_offset))
+        .filter_map(|f| f.record.as_ref().map(|w| w.port_offset))
         .collect();
     let mut o = 100;
     while held.contains(&o) {
@@ -110,195 +26,206 @@ fn port_offset(project: &Path, except: &Path) -> u32 {
     o
 }
 
-/// What creating a worktree made, so a failure can remove it.
-#[derive(Default)]
-struct Made {
-    worktrees: Vec<(PathBuf, PathBuf)>, // (bare repo, worktree)
-    branches: Vec<(PathBuf, String)>,   // (bare repo, branch)
+/// Does the clone have a remote `origin`?
+async fn has_origin(clone: &Path) -> bool {
+    git_ok(clone, &["remote", "get-url", "origin"]).await
 }
 
-impl Made {
-    /// Remove what was made; the paths and branches left behind.
-    async fn undo(&self) -> Vec<String> {
-        let mut left = Vec::new();
-        for (bare, wt) in self.worktrees.iter().rev() {
-            let wts = wt.display().to_string();
-            if git(bare, &["worktree", "remove", "--force", &wts])
-                .await
-                .is_err()
-                && wt.exists()
-            {
-                let _ = std::fs::remove_dir_all(wt);
-                if wt.exists() {
-                    left.push(wts.clone());
+/// A repository of a workspace being made.
+#[derive(Clone, Debug)]
+struct Plan {
+    repo: String,
+    clone: PathBuf,
+    checkout: String,
+}
+
+/// Step 2: create the workspace folder and its record, holding the project's lock; the workspace's lock is held
+/// when it returns.
+async fn make_folder(
+    project: &Path,
+    pc: &ProjectConfig,
+    slug: &str,
+    plans: &[Plan],
+    title: Option<String>,
+    ref_: Option<String>,
+    caller: &str,
+) -> Result<(Space, WorkspaceToml, space::Lock)> {
+    let _plock = lock(&project.join(".docket/lock"), "the project").await?;
+    let wdir = pc.workspaces_dir(project);
+    std::fs::create_dir_all(&wdir).with_context(|| format!("creating {}", wdir.display()))?;
+    let wdir = std::fs::canonicalize(&wdir)?;
+    let listed = space::workspace_folders(project);
+    if !listed.iter().any(|p| p == &wdir) {
+        let mut text: String = listed
+            .iter()
+            .map(|p| format!("{}\n", p.display()))
+            .collect();
+        text.push_str(&format!("{}\n", wdir.display()));
+        paths::write_atomic(&space::workspace_folders_file(project), &text)?;
+    }
+    if let Some(s) = space::project_workspaces(project)
+        .into_iter()
+        .find(|s| s.name == slug)
+    {
+        let folder = s.dir.parent().map(Path::to_path_buf).unwrap_or_default();
+        bail!("workspace {slug} exists in {}", folder.display());
+    }
+    let dir = wdir.join(slug);
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!("workspace {slug} exists in {}", wdir.display())
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let space = space::workspace_at(&dir, project);
+    let ws = WorkspaceToml {
+        slug: slug.into(),
+        title: title.unwrap_or_else(|| slug.to_string()),
+        created_by: caller.into(),
+        ref_,
+        state: "creating".into(),
+        id: crate::names::new_id(),
+        ready: false,
+        created: paths::now_rfc3339(),
+        port_offset: port_offset(project),
+        project: project.to_path_buf(),
+        repos: plans
+            .iter()
+            .map(|p| {
+                (
+                    p.repo.clone(),
+                    RepoState {
+                        clone: p.clone.clone(),
+                        checkout: p.checkout.clone(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+    };
+    let made = (|| -> Result<()> {
+        space::write_workspace(&dir, &ws)?;
+        Ok(())
+    })();
+    if let Err(e) = made {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let wl = lock(&space.lock_path(), "the workspace").await?;
+    Ok((space, ws, wl))
+}
+
+/// The base branch of a repository: asked, else the repository's `base`, else the remote's default branch (or,
+/// without `origin`, the branch the clone has checked out).
+async fn find_base(
+    clone: &Path,
+    repo: &str,
+    asked: Option<&str>,
+    configured: Option<&str>,
+    origin: bool,
+) -> Result<Option<String>> {
+    if let Some(b) = asked.or(configured) {
+        return Ok(Some(b.to_string()));
+    }
+    if !origin {
+        return match git(clone, &["symbolic-ref", "--short", "-q", "HEAD"]).await {
+            Ok(b) if !b.is_empty() => Ok(Some(b)),
+            _ => bail!("{repo}'s clone has no branch checked out; name one with --base"),
+        };
+    }
+    if let Ok(out) = git(clone, &["ls-remote", "--symref", "origin", "HEAD"]).await {
+        for l in out.lines() {
+            if let Some(rest) = l.strip_prefix("ref: refs/heads/") {
+                if let Some(b) = rest.split_whitespace().next() {
+                    return Ok(Some(b.to_string()));
                 }
             }
-            let _ = git(bare, &["worktree", "prune"]).await;
         }
-        for (bare, b) in &self.branches {
-            if git(bare, &["branch", "-D", b]).await.is_err()
-                && git_ok(bare, &["show-ref", "--verify", &format!("refs/heads/{b}")]).await
-            {
-                left.push(format!("branch {b} in {}", bare.display()));
-            }
-        }
-        left
+    }
+    match git(clone, &["symbolic-ref", "refs/remotes/origin/HEAD"]).await {
+        Ok(h) => Ok(Some(
+            h.trim_start_matches("refs/remotes/origin/").to_string(),
+        )),
+        Err(_) => Ok(None),
     }
 }
 
-/// Steps 3 to 5 for one repository: fetch, worktree on a new branch, overlays.
-async fn make_worktree(
-    project: &Path,
-    pc: &ProjectConfig,
-    ws: &mut WorkspaceToml,
-    dir: &Path,
-    repo: &str,
-    made: &mut Made,
-) -> Result<()> {
-    let bare = bare(pc, project, repo);
-    git(&bare, &["fetch", "origin"])
-        .await
-        .with_context(|| format!("fetching {repo}"))?;
-    let base = match pc.repos.get(repo).and_then(|r| r.base.clone()) {
-        Some(b) => b,
-        None => {
-            let _ = git(&bare, &["remote", "set-head", "origin", "--auto"]).await;
-            let head = git(&bare, &["symbolic-ref", "refs/remotes/origin/HEAD"])
-                .await
-                .with_context(|| format!("finding the default branch of {repo}"))?;
-            head.trim_start_matches("refs/remotes/origin/").to_string()
-        }
-    };
-    let slug = &ws.slug;
-    if git_ok(
-        &bare,
-        &["show-ref", "--verify", &format!("refs/heads/{slug}")],
+/// Step 4 for one repository: base, branch, record, checkout.
+async fn make_checkout(dir: &Path, ws: &mut WorkspaceToml, plan: &Plan) -> Result<()> {
+    let repo = &plan.repo;
+    let clone = &plan.clone;
+    let origin = has_origin(clone).await;
+    let pc_base = config::load_project(&ws.project)
+        .ok()
+        .and_then(|pc| pc.repos.get(repo).and_then(|r| r.base.clone()));
+    let base = find_base(clone, repo, None, pc_base.as_deref(), origin).await?;
+    let branch = ws.slug.clone();
+    let local = git_ok(
+        clone,
+        &[
+            "show-ref",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ],
     )
-    .await
-        || git_ok(
-            &bare,
+    .await;
+    let remote = origin
+        && git_ok(
+            clone,
             &[
                 "show-ref",
                 "--verify",
-                &format!("refs/remotes/origin/{slug}"),
+                "-q",
+                &format!("refs/remotes/origin/{branch}"),
             ],
         )
-        .await
+        .await;
+    if local || remote {
+        bail!("branch {branch} exists in {repo}; use --repo {repo}={branch} or another slug");
+    }
+    let Some(base) = base else {
+        bail!("no base branch of {repo}: the remote has no default branch; name one with --base");
+    };
+    let start = if origin {
+        format!("origin/{base}")
+    } else {
+        base.clone()
+    };
+    let Ok(commit) = git(
+        clone,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{start}^{{commit}}"),
+        ],
+    )
+    .await
+    else {
+        bail!("no base branch {base} in {repo}");
+    };
     {
-        bail!("branch {slug} exists in {repo}");
+        let r = ws.repos.entry(repo.clone()).or_default();
+        r.branch = branch.clone();
+        r.branch_created = true;
+        r.base = base.clone();
     }
-    let wt = dir.join(repo);
-    let wts = wt.display().to_string();
-    let start = format!("origin/{base}");
-    git(&bare, &["worktree", "add", "-b", slug, &wts, &start])
-        .await
-        .with_context(|| format!("creating the worktree of {repo}"))?;
-    made.worktrees.push((bare.clone(), wt.clone()));
-    made.branches.push((bare.clone(), slug.clone()));
-    let commit = git(&bare, &["rev-parse", &start]).await?;
-    ws.repos.insert(
-        repo.to_string(),
-        RepoState {
-            base,
-            base_commit: commit,
-        },
-    );
     space::write_workspace(dir, ws)?;
-    apply_overlay(project, &bare, repo, &wt)
-}
-
-/// Overlay files: `.copy` files are copied without the suffix, others become symlinks; never replace a file.
-fn apply_overlay(project: &Path, bare: &Path, repo: &str, wt: &Path) -> Result<()> {
-    let root = project.join("overlays").join(repo);
-    if !root.is_dir() {
-        return Ok(());
+    let path = space::checkout_path(dir, &plan.checkout);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
-    let mut files = Vec::new();
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-        for e in std::fs::read_dir(dir)? {
-            let p = e?.path();
-            if p.is_dir() {
-                walk(&p, out)?;
-            } else {
-                out.push(p);
-            }
-        }
-        Ok(())
-    }
-    walk(&root, &mut files)?;
-    files.sort();
-    let exclude = bare.join("info").join("exclude");
-    let mut excl = std::fs::read_to_string(&exclude).unwrap_or_default();
-    for f in files {
-        let rel = f.strip_prefix(&root)?.to_path_buf();
-        if rel == Path::new("setup.sh") {
-            continue;
-        }
-        let rel_s = rel.to_string_lossy().to_string();
-        let (dest_rel, copy) = match rel_s.strip_suffix(".copy") {
-            Some(r) => (PathBuf::from(r), true),
-            None => (rel.clone(), false),
-        };
-        let dest = wt.join(&dest_rel);
-        if dest.symlink_metadata().is_ok() {
-            bail!("overlay {} would replace {}", f.display(), dest.display());
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        if copy {
-            std::fs::copy(&f, &dest)?;
-        } else {
-            std::os::unix::fs::symlink(&f, &dest)?;
-        }
-        let line = format!("/{}", dest_rel.to_string_lossy());
-        if !excl.lines().any(|l| l == line) {
-            if !excl.is_empty() && !excl.ends_with('\n') {
-                excl.push('\n');
-            }
-            excl.push_str(&line);
-            excl.push('\n');
-        }
-    }
-    if let Some(d) = exclude.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(&exclude, excl)?;
-    Ok(())
-}
-
-/// Step 6: run `overlays/<repo>/setup.sh` in the worktree.
-async fn run_setup(project: &Path, space: &Space, repo: &str) -> Result<()> {
-    let script = project.join("overlays").join(repo).join("setup.sh");
-    if !script.exists() {
-        return Ok(());
-    }
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(&script)?.permissions().mode();
-    if mode & 0o111 == 0 {
-        bail!("{} is not executable", script.display());
-    }
-    let mut cmd = tokio::process::Command::new(&script);
-    cmd.current_dir(space.dir.join(repo));
-    for v in crate::names::IDENTITY_VARS {
-        cmd.env_remove(v);
-    }
-    cmd.envs(space.env()).env("DOCKET_REPO", repo);
-    let out = cmd
-        .output()
+    git(clone, &["branch", "--no-track", &branch, &commit])
         .await
-        .with_context(|| format!("running {}", script.display()))?;
-    if !out.status.success() {
-        let mut all = String::from_utf8_lossy(&out.stdout).to_string();
-        all.push_str(&String::from_utf8_lossy(&out.stderr));
-        let lines: Vec<&str> = all.lines().collect();
-        let tail = lines[lines.len().saturating_sub(20)..].join("\n");
-        bail!(
-            "{} failed (exit {}):\n{tail}",
-            script.display(),
-            out.status.code().unwrap_or(-1)
-        );
-    }
+        .with_context(|| format!("creating branch {branch} in {repo}"))?;
+    let path_s = path.display().to_string();
+    git(clone, &["worktree", "add", "-q", &path_s, &branch])
+        .await
+        .with_context(|| format!("creating the checkout of {repo}"))?;
+    ws.repos.entry(repo.clone()).or_default().base_commit = commit;
+    space::write_workspace(dir, ws)?;
     Ok(())
 }
 
@@ -311,129 +238,146 @@ pub async fn ws_new(
     ref_: Option<String>,
     caller: &str,
 ) -> Result<Value> {
-    check_name("workspace slug", slug)?;
+    // Step 1: refuse, making nothing.
+    crate::names::check_name("workspace slug", slug)?;
     let pc = config::load_project(project)?;
-    if repos.is_empty() {
-        bail!("name at least one repository with --repo");
+    if pc.repos.is_empty() {
+        bail!(
+            "{} names no repositories; add one with dk repo add",
+            project.display()
+        );
     }
-    for (i, r) in repos.iter().enumerate() {
-        if repos[..i].contains(r) {
-            bail!("repository {r} is named twice");
-        }
-        if !bare(&pc, project, r).is_dir() {
-            bail!(
-                "no repository {r} in {}",
-                pc.repositories_dir(project).display()
-            );
+    let mut names: Vec<String> = repos.to_vec();
+    if names.is_empty() {
+        if pc.repos.len() == 1 {
+            names = pc.repos.keys().cloned().collect();
+        } else {
+            bail!("name the repositories with --repo");
         }
     }
-    let space = workspace_space(project, slug);
+    let mut plans = Vec::new();
+    for (i, r) in names.iter().enumerate() {
+        if names[..i].contains(r) {
+            bail!("{r} named more than once");
+        }
+        if !pc.repos.contains_key(r) {
+            bail!("no repository {r} in {}", project.display());
+        }
+        if !pc.is_cloned(project, r) {
+            bail!("{r} is not cloned; run dk repo clone {r}");
+        }
+        plans.push(Plan {
+            repo: r.clone(),
+            clone: pc.repo_path(project, r),
+            checkout: pc.checkout(r),
+        });
+    }
+    // Step 2.
+    let (space, mut ws, ws_lock) =
+        make_folder(project, &pc, slug, &plans, title, ref_, caller).await?;
     let dir = space.dir.clone();
-    // Step 2, under the project's lock.
-    let ws_lock;
-    let mut ws = {
-        let _plock = lock(&project.join(".docket/lock"), "the project").await?;
-        std::fs::create_dir_all(project.join("workspaces"))?;
-        match std::fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                bail!("workspace {slug} exists")
-            }
-            Err(e) => return Err(e.into()),
-        }
-        ws_lock = lock(&space.lock_path(), "the workspace").await?;
-        let ws = WorkspaceToml {
-            slug: slug.into(),
-            title: title.unwrap_or_else(|| slug.to_string()),
-            created_by: caller.into(),
-            ref_,
-            state: "creating".into(),
-            created: paths::now_rfc3339(),
-            port_offset: port_offset(project, &dir),
-            repos: repos
-                .iter()
-                .map(|r| (r.clone(), RepoState::default()))
-                .collect(),
-        };
-        space::write_workspace(&dir, &ws)?;
-        ws
-    };
-    let mut made = Made::default();
     let result: Result<()> = async {
-        for r in repos {
-            make_worktree(project, &pc, &mut ws, &dir, r, &mut made).await?;
+        // Step 3.
+        for p in &plans {
+            if has_origin(&p.clone).await {
+                git(&p.clone, &["fetch", "-q", "origin"])
+                    .await
+                    .with_context(|| format!("fetching {}", p.repo))?;
+            }
         }
-        for r in repos {
-            run_setup(project, &space, r).await?;
+        // Step 4.
+        for p in &plans {
+            let _ = git(&p.clone, &["worktree", "prune"]).await;
         }
-        ws.state = "active".into();
-        space::write_workspace(&dir, &ws)?;
+        for p in &plans {
+            make_checkout(&dir, &mut ws, p).await?;
+        }
         Ok(())
     }
     .await;
-    drop(ws_lock);
-    match result {
-        Ok(()) => {
-            events::emit(
-                "workspace.created",
-                Some(&space),
-                None,
-                json!({"by": caller}),
-            );
-            Ok(json!({"slug": slug, "dir": dir, "port_offset": ws.port_offset}))
+    if let Err(e) = result {
+        events::emit(
+            "workspace.error",
+            Some(&space),
+            None,
+            json!({"by": caller, "reason": format!("{e:#}")}),
+        );
+        let (mut left, _) = remove_checkouts(&dir, &ws).await;
+        if dir.exists() && std::fs::remove_dir_all(&dir).is_err() && dir.exists() {
+            left.push(dir.display().to_string());
         }
-        Err(e) => {
-            events::emit(
-                "workspace.error",
-                Some(&space),
-                None,
-                json!({"by": caller, "reason": format!("{e:#}")}),
-            );
-            let mut left = made.undo().await;
-            if std::fs::remove_dir_all(&dir).is_err() && dir.exists() {
-                left.push(dir.display().to_string());
-            }
-            if left.is_empty() {
-                Err(e)
-            } else {
-                Err(anyhow!("{e:#}\nleft behind:\n  {}", left.join("\n  ")))
-            }
+        drop(ws_lock);
+        if left.is_empty() {
+            return Err(e);
         }
+        return Err(anyhow!("{e:#}\nleft behind:\n  {}", left.join("\n  ")));
     }
+    // Step 7.
+    ws.state = "active".into();
+    ws.ready = true;
+    space::write_workspace(&dir, &ws)?;
+    drop(ws_lock);
+    events::emit(
+        "workspace.created",
+        Some(&space),
+        None,
+        json!({"by": caller}),
+    );
+    Ok(json!({"slug": slug, "dir": dir, "port_offset": ws.port_offset}))
 }
 
 /// `dk ws add`.
 pub async fn ws_add(project: &Path, slug: &str, repos: &[String]) -> Result<Value> {
     let pc = config::load_project(project)?;
-    let space = workspace_space(project, slug);
+    let space = space::find_workspace(project, slug)?;
     let _l = lock(&space.lock_path(), "the workspace").await?;
     let before = space.workspace_toml()?;
-    if before.state != "active" {
+    if before.state != "active" && before.state != "setup_failed" {
         bail!("workspace {slug} is {}", before.state);
     }
+    let mut plans = Vec::new();
     for (i, r) in repos.iter().enumerate() {
-        if repos[..i].contains(r) || before.repos.contains_key(r) {
-            bail!("repository {r} is named twice");
+        if before.repos.contains_key(r) {
+            bail!("{r} is already in {slug}");
         }
-        if !bare(&pc, project, r).is_dir() {
-            bail!(
-                "no repository {r} in {}",
-                pc.repositories_dir(project).display()
-            );
+        if repos[..i].contains(r) {
+            bail!("{r} named more than once");
         }
+        if !pc.repos.contains_key(r) {
+            bail!("no repository {r} in {}", project.display());
+        }
+        if !pc.is_cloned(project, r) {
+            bail!("{r} is not cloned; run dk repo clone {r}");
+        }
+        plans.push(Plan {
+            repo: r.clone(),
+            clone: pc.repo_path(project, r),
+            checkout: pc.checkout(r),
+        });
     }
     let mut ws = before.clone();
-    for r in repos {
-        ws.repos.insert(r.clone(), RepoState::default());
+    for p in &plans {
+        ws.repos.insert(
+            p.repo.clone(),
+            RepoState {
+                clone: p.clone.clone(),
+                checkout: p.checkout.clone(),
+                ..Default::default()
+            },
+        );
     }
     space::write_workspace(&space.dir, &ws)?;
-    let mut made = Made::default();
     let result: Result<()> = async {
-        for r in repos {
-            make_worktree(project, &pc, &mut ws, &space.dir, r, &mut made).await?;
+        for p in &plans {
+            if has_origin(&p.clone).await {
+                git(&p.clone, &["fetch", "-q", "origin"])
+                    .await
+                    .with_context(|| format!("fetching {}", p.repo))?;
+            }
         }
-        for r in repos {
-            run_setup(project, &space, r).await?;
+        for p in &plans {
+            let _ = git(&p.clone, &["worktree", "prune"]).await;
+            make_checkout(&space.dir, &mut ws, p).await?;
         }
         Ok(())
     }
@@ -441,7 +385,11 @@ pub async fn ws_add(project: &Path, slug: &str, repos: &[String]) -> Result<Valu
     match result {
         Ok(()) => Ok(json!({"slug": slug, "added": repos})),
         Err(e) => {
-            let left = made.undo().await;
+            let mut added = ws.clone();
+            added
+                .repos
+                .retain(|k, _| plans.iter().any(|p| &p.repo == k));
+            let (left, _) = remove_checkouts(&space.dir, &added).await;
             space::write_workspace(&space.dir, &before)?;
             if left.is_empty() {
                 Err(e)
@@ -457,61 +405,154 @@ pub fn ws_ls(projects: &[PathBuf]) -> Value {
     let mut out = Vec::new();
     for p in projects {
         let mut list = Vec::new();
-        for s in space::project_workspaces(p) {
-            match s.workspace_toml() {
-                Ok(w) => {
-                    let sessions = s.records().iter().filter(|r| r.state != "ended").count();
+        for f in space::project_folders(p) {
+            match f.record {
+                Some(w) => {
+                    let sessions = f
+                        .space
+                        .records()
+                        .iter()
+                        .filter(|r| r.state != "ended")
+                        .count();
                     list.push(json!({
-                        "slug": w.slug, "title": w.title, "state": w.state,
+                        "slug": w.slug, "title": w.title, "state": w.state, "dir": f.space.dir,
                         "created_by": w.created_by, "repos": w.repos.keys().collect::<Vec<_>>(),
                         "port_offset": w.port_offset, "sessions": sessions,
                     }));
                 }
-                Err(_) => list.push(json!({"slug": s.name, "state": "unreadable"})),
+                None => list
+                    .push(json!({"slug": f.space.name, "dir": f.space.dir, "state": "unreadable"})),
             }
         }
-        out.push(json!({"project": p, "workspaces": list}));
+        let mut entry = json!({"project": p, "workspaces": list});
+        if let Err(e) = config::load_project(p) {
+            entry["unreadable"] = json!(format!("{e:#}"));
+        }
+        out.push(entry);
     }
     json!(out)
 }
 
-/// `dk ws rm`, run in `dk serve`.
-pub async fn ws_rm(
-    host: Arc<Host>,
-    project: PathBuf,
-    slug: String,
-    force: bool,
-    caller: String,
-) -> Result<String> {
-    let space = workspace_space(&project, &slug);
-    if !space.dir.exists() {
-        bail!("no workspace {slug} in {}", project.display());
-    }
-    let pc = config::load_project(&project)?;
-    let _l = lock(&space.lock_path(), "the workspace").await?;
-    let mut ws = match space.workspace_toml() {
-        Ok(ws) => ws,
-        // An earlier run removed part of the folder: finish removing it.
-        Err(_)
-            if space.docket_dir().join("removing").exists()
-                || !space.docket_dir().join("workspace.toml").exists() =>
-        {
-            std::fs::remove_dir_all(&space.dir)
-                .with_context(|| format!("removing {}", space.dir.display()))?;
-            events::emit_as(
-                "workspace.deleted",
-                Some(&space),
-                None,
-                None,
-                json!({"by": caller}),
-            );
-            return Ok(format!("deleted workspace {slug}"));
+/// Remove a workspace's checkouts as "Removing checkouts" says, the one at `.` last: the paths and branches left
+/// behind, and warnings.
+pub async fn remove_checkouts(dir: &Path, ws: &WorkspaceToml) -> (Vec<String>, Vec<String>) {
+    let mut left = Vec::new();
+    let mut warnings = Vec::new();
+    // `.` last, so the record it holds is the last thing to go.
+    let mut repos: Vec<(&String, &RepoState)> = ws.repos.iter().collect();
+    repos.sort_by_key(|(_, r)| config::normalize_checkout(&r.checkout) == ".");
+    let missing = |r: &RepoState| r.clone.as_os_str().is_empty() || !r.clone.is_dir();
+    // 1. End a rebase, remove bisect state, detach HEAD.
+    for (_, r) in &repos {
+        let path = space::checkout_path(dir, &r.checkout);
+        if missing(r) || !path.join(".git").exists() {
+            continue;
         }
-        Err(e) => return Err(e),
-    };
+        if let Ok(gd) = git(&path, &["rev-parse", "--absolute-git-dir"]).await {
+            let gd = PathBuf::from(gd);
+            if gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists() {
+                let _ = git(&path, &["rebase", "--quit"]).await;
+            }
+            if let Ok(rd) = std::fs::read_dir(&gd) {
+                for e in rd.flatten() {
+                    if e.file_name().to_string_lossy().starts_with("BISECT_") {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+        if let Ok(commit) = git(&path, &["rev-parse", "--verify", "-q", "HEAD"]).await {
+            let _ = git(&path, &["update-ref", "--no-deref", "HEAD", &commit]).await;
+        }
+    }
+    // 2. Delete the branches docket created.
+    for (repo, r) in &repos {
+        if missing(r) || !r.branch_created || r.branch.is_empty() {
+            continue;
+        }
+        let refname = format!("refs/heads/{}", r.branch);
+        if !git_ok(&r.clone, &["show-ref", "--verify", "-q", &refname]).await {
+            continue;
+        }
+        if let Some(wt) = checked_out_in(&r.clone, &r.branch).await {
+            warnings.push(format!(
+                "kept branch {} of {repo}: it is checked out in {}",
+                r.branch,
+                wt.display()
+            ));
+            continue;
+        }
+        if let Err(e) = git(&r.clone, &["branch", "-D", &r.branch]).await {
+            left.push(format!("branch {} in {repo}: {e:#}", r.branch));
+        }
+    }
+    // 3. Remove the checkouts, then prune.
+    for (repo, r) in &repos {
+        let path = space::checkout_path(dir, &r.checkout);
+        if missing(r) {
+            if !r.clone.as_os_str().is_empty() {
+                warnings.push(format!(
+                    "clone {} of {repo} is missing; removed its checkout",
+                    r.clone.display()
+                ));
+            }
+            if path != dir && path.exists() && std::fs::remove_dir_all(&path).is_err() {
+                left.push(path.display().to_string());
+            }
+            continue;
+        }
+        if path.join(".git").exists() || path.exists() && path != dir {
+            let path_s = path.display().to_string();
+            if let Err(e) = git(
+                &r.clone,
+                &["worktree", "remove", "--force", "--force", &path_s],
+            )
+            .await
+            {
+                if path != dir {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+                if path != dir && path.exists() {
+                    left.push(format!("{path_s}: {e:#}"));
+                }
+            }
+        }
+    }
+    let mut pruned: Vec<&PathBuf> = Vec::new();
+    for (_, r) in &repos {
+        if !missing(r) && !pruned.contains(&&r.clone) {
+            let _ = git(&r.clone, &["worktree", "prune"]).await;
+            pruned.push(&r.clone);
+        }
+    }
+    (left, warnings)
+}
+
+/// The worktree (the clone itself included) that has the branch checked out, if any.
+pub async fn checked_out_in(clone: &Path, branch: &str) -> Option<PathBuf> {
+    let out = git(clone, &["worktree", "list", "--porcelain"])
+        .await
+        .ok()?;
+    let mut path = None;
+    for l in out.lines() {
+        if let Some(p) = l.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(p));
+        } else if l == format!("branch refs/heads/{branch}") {
+            return path;
+        }
+    }
+    None
+}
+
+/// `dk ws rm`, run in `dk serve`.
+pub async fn ws_rm(host: Arc<Host>, space: Space, force: bool, caller: String) -> Result<String> {
+    let slug = space.name.clone();
+    let project = space.project.clone().unwrap_or_default();
+    let _l = lock(&space.lock_path(), "the workspace").await?;
+    let mut ws = space.workspace_toml()?;
     let created_by = ws.created_by.clone();
     let mut warnings = Vec::new();
-    // Set before step 6, so a rerun after a failed removal goes on from there.
+    // Set before removing checkouts, so a rerun after a failed removal goes on from there.
     let removing = space.docket_dir().join("removing");
     if ws.state != "creating" && !removing.exists() {
         ws.state = "deleting".into();
@@ -576,34 +617,14 @@ pub async fn ws_rm(
             }
         }
     }
-    std::fs::write(&removing, "")?;
-    // 6. Worktrees and local branches.
-    let mut left = Vec::new();
-    for repo in ws.repos.keys() {
-        let bare = bare(&pc, &project, repo);
-        let wt = space.dir.join(repo);
-        if wt.exists() {
-            let wts = wt.display().to_string();
-            if let Err(e) = git(&bare, &["worktree", "remove", "--force", &wts]).await {
-                let _ = std::fs::remove_dir_all(&wt);
-                if wt.exists() {
-                    left.push(format!("{wts}: {e:#}"));
-                }
-            }
-        }
-        let _ = git(&bare, &["worktree", "prune"]).await;
-        if git_ok(
-            &bare,
-            &["show-ref", "--verify", &format!("refs/heads/{slug}")],
-        )
-        .await
-        {
-            if let Err(e) = git(&bare, &["branch", "-D", &slug]).await {
-                left.push(format!("branch {slug} in {repo}: {e:#}"));
-            }
-        }
+    if space.docket_dir().is_dir() {
+        std::fs::write(&removing, "")?;
     }
-    if left.is_empty() {
+    // 6. Removing checkouts.
+    let (mut left, w) = remove_checkouts(&space.dir, &ws).await;
+    warnings.extend(w);
+    // 7. The folder.
+    if left.is_empty() && space.dir.exists() {
         if let Err(e) = std::fs::remove_dir_all(&space.dir) {
             left.push(format!("{}: {e}", space.dir.display()));
         }
@@ -626,4 +647,14 @@ pub async fn ws_rm(
         msg.push_str(&format!("\nskipped: {w}"));
     }
     Ok(msg)
+}
+
+/// The workspaces' repositories as the `watch` snapshot gives them: `{"<repo>": {"checkout", "branch"}}`.
+pub fn repos_json(ws: &WorkspaceToml) -> Value {
+    let m: BTreeMap<&String, Value> = ws
+        .repos
+        .iter()
+        .map(|(k, r)| (k, json!({"checkout": r.checkout, "branch": r.branch})))
+        .collect();
+    json!(m)
 }

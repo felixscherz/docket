@@ -2,7 +2,6 @@
 
 mod common;
 use common::{git, Env};
-use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn every_command_needs_dk_serve() {
@@ -53,14 +52,13 @@ fn init_writes_project_and_inventory_keeping_comments() {
     let p = e.root().join("proj");
     std::fs::create_dir_all(&p).unwrap();
     git(&p, &["init", "-q"]);
-    e.dk_in(&p, &["init"]).ok();
+    e.dk_in(&p, &["init", "--no-repo"]).ok();
     assert!(p.join("docket.toml").exists());
-    assert!(p.join("repositories").is_dir());
+    assert!(!p.join("repositories").exists());
     let gi = std::fs::read_to_string(p.join(".gitignore")).unwrap();
-    assert!(
-        gi.lines().any(|l| l == "/workspaces/") && gi.lines().any(|l| l == "/.docket/"),
-        "{gi}"
-    );
+    for l in ["/workspaces/", "/repositories/", "/.docket/"] {
+        assert!(gi.lines().any(|x| x == l), "{gi}");
+    }
     let cfg = std::fs::read_to_string(e.config_path()).unwrap();
     assert!(
         cfg.contains("# my comment") && cfg.contains("# trailing"),
@@ -76,6 +74,40 @@ fn init_writes_project_and_inventory_keeping_comments() {
     );
     let cfg = std::fs::read_to_string(e.config_path()).unwrap();
     assert_eq!(cfg.matches(&p.display().to_string()).count(), 1, "{cfg}");
+}
+
+#[test]
+fn init_in_a_clone_names_it_and_outside_git_names_nothing() {
+    let e = Env::serving();
+    let c = e.root().join("docket");
+    std::fs::create_dir_all(&c).unwrap();
+    git(&c, &["init", "-q", "-b", "main"]);
+    e.dk_in(&c, &["init"]).ok();
+    let t = std::fs::read_to_string(c.join("docket.toml")).unwrap();
+    let v: toml::Value = toml::from_str(&t).unwrap();
+    assert_eq!(
+        v["workspaces"].as_str(),
+        Some("../docket-workspaces"),
+        "{t}"
+    );
+    assert_eq!(v["repos"]["docket"]["path"].as_str(), Some("."), "{t}");
+    assert_eq!(v["repos"]["docket"]["checkout"].as_str(), Some("."), "{t}");
+    let ex = std::fs::read_to_string(c.join(".git/info/exclude")).unwrap();
+    assert_eq!(ex.matches("/.docket/\n").count(), 1, "{ex}");
+    assert!(!c.join(".gitignore").exists());
+    // Again: the file is kept and the exclude line not repeated.
+    e.dk_in(&c, &["init"]).ok();
+    assert_eq!(std::fs::read_to_string(c.join("docket.toml")).unwrap(), t);
+    let ex = std::fs::read_to_string(c.join(".git/info/exclude")).unwrap();
+    assert_eq!(ex.matches("/.docket/\n").count(), 1, "{ex}");
+    // Outside git: no repository, no .gitignore.
+    let o = e.root().join("plain");
+    std::fs::create_dir_all(&o).unwrap();
+    e.dk_in(&o, &["init"]).ok();
+    let v: toml::Value =
+        toml::from_str(&std::fs::read_to_string(o.join("docket.toml")).unwrap()).unwrap();
+    assert!(v.get("repos").is_none());
+    assert!(!o.join(".gitignore").exists());
 }
 
 #[test]
@@ -106,9 +138,8 @@ fn project_must_be_in_the_inventory() {
 fn ws_new_creates_worktrees_on_branch_and_records_bases() {
     let e = Env::serving();
     let p = e.project("proj", &["api", "web"]);
-    assert!(p.join("repositories/api.git").is_dir());
-    let bare = p.join("repositories/api.git");
-    assert!(!git(&bare, &["for-each-ref", "refs/remotes/origin/"]).is_empty());
+    let clone = p.join("repositories/api");
+    assert!(clone.join(".git").is_dir(), "a normal clone");
     e.dk_in(
         &p,
         &[
@@ -128,11 +159,21 @@ fn ws_new_creates_worktrees_on_branch_and_records_bases() {
         toml::from_str(&std::fs::read_to_string(ws.join(".docket/workspace.toml")).unwrap())
             .unwrap();
     assert_eq!(t["state"].as_str(), Some("active"));
+    assert_eq!(t["ready"].as_bool(), Some(true));
+    assert_eq!(t["id"].as_str().unwrap().len(), 12);
+    assert_eq!(t["project"].as_str(), Some(p.to_str().unwrap()));
     assert_eq!(t["title"].as_str(), Some("Feature"));
     assert_eq!(t["created_by"].as_str(), Some("me"));
     assert_eq!(t["port_offset"].as_integer(), Some(100));
-    assert_eq!(t["repos"]["api"]["base"].as_str(), Some("main"));
-    assert_eq!(t["repos"]["api"]["base_commit"].as_str().unwrap().len(), 40);
+    let api = &t["repos"]["api"];
+    assert_eq!(api["clone"].as_str(), Some(clone.to_str().unwrap()));
+    assert_eq!(api["checkout"].as_str(), Some("api"));
+    assert_eq!(api["branch"].as_str(), Some("feat-1"));
+    assert_eq!(api["branch_created"].as_bool(), Some(true));
+    assert_eq!(api["base"].as_str(), Some("main"));
+    assert_eq!(api["base_commit"].as_str().unwrap().len(), 40);
+    let folders = std::fs::read_to_string(p.join(".docket/workspace-folders")).unwrap();
+    assert_eq!(folders, format!("{}\n", p.join("workspaces").display()));
     // From another folder with --project, by name.
     e.dk(&["ws", "new", "feat-2", "--repo", "api", "--project", "proj"])
         .ok();
@@ -188,6 +229,9 @@ fn assert_clean(p: &std::path::Path, slug: &str) {
     );
     for r in std::fs::read_dir(p.join("repositories")).unwrap() {
         let bare = r.unwrap().path();
+        if !bare.join(".git").exists() {
+            continue;
+        }
         let refs = git(
             &bare,
             &["for-each-ref", "--format=%(refname)", "refs/heads/"],
@@ -211,9 +255,10 @@ fn creation_failing_at_each_step_leaves_nothing() {
     let p = e.project("proj", &["api", "web"]);
     // Step 3: the fetch fails (the remote is gone) for the second repository.
     let url = git(
-        &p.join("repositories/web.git"),
+        &p.join("repositories/web"),
         &["remote", "get-url", "origin"],
     );
+    let url = url.trim_start_matches("file://").to_string();
     std::fs::rename(&url, format!("{url}.moved")).unwrap();
     let out = e.dk_in(&p, &["ws", "new", "s3", "--repo", "api", "--repo", "web"]);
     out.fails();
@@ -231,99 +276,6 @@ fn creation_failing_at_each_step_leaves_nothing() {
         out.stderr
     );
     assert_clean(&p, "s4");
-    // Step 5: an overlay would replace a file.
-    std::fs::create_dir_all(p.join("overlays/web")).unwrap();
-    std::fs::write(p.join("overlays/web/README.md"), "x").unwrap();
-    let out = e.dk_in(&p, &["ws", "new", "s5", "--repo", "api", "--repo", "web"]);
-    out.fails();
-    assert!(out.stderr.contains("would replace"), "{}", out.stderr);
-    assert_clean(&p, "s5");
-    std::fs::remove_file(p.join("overlays/web/README.md")).unwrap();
-    // Step 6: setup.sh fails; the error carries its last 20 lines.
-    let setup = p.join("overlays/web/setup.sh");
-    std::fs::write(
-        &setup,
-        "#!/bin/sh\nfor i in $(seq 1 30); do echo line$i; done\nexit 4\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let out = e.dk_in(&p, &["ws", "new", "s6", "--repo", "api", "--repo", "web"]);
-    out.fails();
-    assert!(
-        out.stderr.contains("line30") && out.stderr.contains("line11"),
-        "{}",
-        out.stderr
-    );
-    assert!(!out.stderr.contains("line10\n"), "{}", out.stderr);
-    assert_clean(&p, "s6");
-    // setup.sh not executable.
-    std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let out = e.dk_in(&p, &["ws", "new", "s7", "--repo", "web"]);
-    out.fails();
-    assert!(out.stderr.contains("not executable"), "{}", out.stderr);
-    assert_clean(&p, "s7");
-}
-
-#[test]
-fn overlays_and_setup() {
-    let e = Env::serving();
-    let p = e.project("proj", &["api"]);
-    let o = p.join("overlays/api");
-    std::fs::create_dir_all(o.join("conf")).unwrap();
-    std::fs::write(o.join(".env.copy"), "A=1\n").unwrap();
-    std::fs::write(o.join("conf/local.toml"), "x").unwrap();
-    std::fs::write(
-        o.join("setup.sh"),
-        format!(
-            "#!/bin/sh\nenv | grep '^DOCKET_' | sort > \"{}/setup-env\"\npwd >> \"{}/setup-env\"\n",
-            e.root().display(),
-            e.root().display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(o.join("setup.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    e.dk_in(&p, &["ws", "new", "ov", "--repo", "api"]).ok();
-    let wt = p.join("workspaces/ov/api");
-    assert!(!wt
-        .join(".env")
-        .symlink_metadata()
-        .unwrap()
-        .file_type()
-        .is_symlink());
-    assert_eq!(std::fs::read_to_string(wt.join(".env")).unwrap(), "A=1\n");
-    let link = std::fs::read_link(wt.join("conf/local.toml")).unwrap();
-    assert_eq!(link, o.join("conf/local.toml"));
-    assert!(!wt.join("setup.sh").exists());
-    let excl = std::fs::read_to_string(p.join("repositories/api.git/info/exclude")).unwrap();
-    assert_eq!(excl.matches("/.env\n").count(), 1);
-    assert_eq!(excl.matches("/conf/local.toml\n").count(), 1);
-    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
-    let env = std::fs::read_to_string(e.root().join("setup-env")).unwrap();
-    for want in [
-        "DOCKET_KIND=workspace",
-        "DOCKET_NAME=ov",
-        "DOCKET_PORT_OFFSET=100",
-        "DOCKET_REPO=api",
-    ] {
-        assert!(env.contains(want), "{want} missing:\n{env}");
-    }
-    assert!(
-        env.contains(&format!("DOCKET_DIR={}", p.join("workspaces/ov").display())),
-        "{env}"
-    );
-    for not in [
-        "DOCKET_SESSION",
-        "DOCKET_HARNESS",
-        "DOCKET_STARTED_BY",
-        "DOCKET_BOT_ID",
-    ] {
-        assert!(!env.contains(not), "{not} present:\n{env}");
-    }
-    assert!(env.ends_with(&format!("{}\n", wt.display())), "{env}");
-    // A second workspace adds no duplicate exclude lines.
-    e.dk_in(&p, &["ws", "new", "ov2", "--repo", "api"]).ok();
-    let excl = std::fs::read_to_string(p.join("repositories/api.git/info/exclude")).unwrap();
-    assert_eq!(excl.matches("/.env\n").count(), 1);
 }
 
 #[test]
@@ -355,45 +307,49 @@ fn ws_add_adds_and_restores_on_failure() {
     );
     let before = std::fs::read_to_string(p.join("workspaces/w/.docket/workspace.toml")).unwrap();
     assert!(before.contains("[repos.web]"));
-    std::fs::create_dir_all(p.join("overlays/lib")).unwrap();
-    std::fs::write(p.join("overlays/lib/README.md"), "x").unwrap();
+    // The branch w exists on lib's remote: adding lib fails and changes nothing.
+    let url = git(
+        &p.join("repositories/lib"),
+        &["remote", "get-url", "origin"],
+    );
+    git(
+        &e.root().join("src-lib"),
+        &[
+            "push",
+            "-q",
+            url.trim_start_matches("file://"),
+            "HEAD:refs/heads/w",
+        ],
+    );
     e.dk_in(&p, &["ws", "add", "w", "lib"]).fails();
     assert_eq!(
         std::fs::read_to_string(p.join("workspaces/w/.docket/workspace.toml")).unwrap(),
         before
     );
     assert!(!p.join("workspaces/w/lib").exists());
-    assert!(git(&p.join("repositories/lib.git"), &["branch", "--list", "w"]).is_empty());
+    assert!(git(&p.join("repositories/lib"), &["branch", "--list", "w"]).is_empty());
 }
 
 #[test]
 fn killed_creation_stays_creating_and_rm_removes_it() {
     let mut e = Env::serving();
     let p = e.project("proj", &["api"]);
-    let setup = p.join("overlays/api/setup.sh");
-    std::fs::create_dir_all(setup.parent().unwrap()).unwrap();
-    std::fs::write(&setup, "#!/bin/sh\nsleep 30\n").unwrap();
-    std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut child = std::process::Command::new(common::dk_bin())
-        .current_dir(&p)
-        .env("HOME", e.root().join("home"))
-        .env("DOCKET_CONFIG_DIR", e.root().join("config"))
-        .env("DOCKET_STATE_DIR", e.root().join("state"))
-        .args(["ws", "new", "k", "--repo", "api"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let wt = p.join("workspaces/k/api");
-    e.until("the worktree", || wt.join("README.md").exists());
-    std::thread::sleep(std::time::Duration::from_millis(300));
     e.kill_serve();
+    let fake = e.fake_git_dir();
+    let path = e.path_with(&fake);
+    e.start_serve_with(&[("PATH", &path)]);
+    std::fs::write(e.root().join("hang-fetch"), "").unwrap();
+    let mut child = e.spawn_dk(&p, &["ws", "new", "k", "--repo", "api"]);
+    e.until("the fetch to hang", || {
+        e.root().join("fetch-hanging").exists()
+    });
+    e.kill_serve();
+    let _ = child.kill();
     let _ = child.wait();
-    // setup.sh's sleep may still hold the worktree; that's fine for git.
+    std::fs::remove_file(e.root().join("hang-fetch")).unwrap();
     e.start_serve();
     let ls = e.dk_in(&p, &["ws", "ls"]);
     assert!(ls.stdout.contains("incomplete"), "{}", ls.stdout);
-    std::fs::remove_file(&setup).unwrap();
     e.dk_in(&p, &["ws", "rm", "k"]).ok();
     assert_clean(&p, "k");
 }
@@ -577,7 +533,8 @@ fn locks_time_out_with_a_message() {
 fn project_ls_lists_every_project_with_repos_workspaces_and_sessions() {
     let e = Env::serving();
     let api = e.project("api", &["svc", "web"]);
-    std::fs::write(api.join("docket.toml"), "harness = \"fake\"\n").unwrap();
+    let t = std::fs::read_to_string(api.join("docket.toml")).unwrap();
+    std::fs::write(api.join("docket.toml"), format!("harness = \"fake\"\n{t}")).unwrap();
     e.project("empty", &[]);
     let gone = e.project("gone", &[]);
     std::fs::remove_file(gone.join("docket.toml")).unwrap();
