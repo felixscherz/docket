@@ -346,3 +346,79 @@ fn events_handlers_and_exports_of_a_project_session() {
     let ex: Value = serde_json::from_str(&e.dk(&["session", "export", &id2]).ok().stdout).unwrap();
     assert_eq!(ex["space"]["record"], Value::Null);
 }
+
+/// `dk acp` without a target in a folder: the error at `initialize`, or the folder of the space whose session
+/// `session/new` started.
+fn acp_space_of(e: &Env, cwd: &Path, spaces: &[&Path]) -> Result<PathBuf, String> {
+    let mut c = common::AcpClient::start(e, cwd, &[]);
+    let id = c.request(
+        "initialize",
+        serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
+    );
+    let r = c.response(id);
+    if let Some(m) = r["error"]["message"].as_str() {
+        return Err(m.to_string());
+    }
+    let r = c.call(
+        "session/new",
+        serde_json::json!({"cwd": "/", "mcpServers": []}),
+    );
+    let sid = r["result"]["sessionId"]
+        .as_str()
+        .or(r["sessionId"].as_str())
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_string();
+    let found = spaces
+        .iter()
+        .find(|s| s.join(format!(".docket/sessions/{sid}.toml")).exists())
+        .map(|s| s.to_path_buf())
+        .unwrap_or_else(|| panic!("session {sid} in none of {spaces:?}"));
+    e.dk(&["session", "stop", &sid]).ok();
+    Ok(found)
+}
+
+#[test]
+fn the_space_around_the_current_directory() {
+    let e = Env::serving();
+    // In a project folder and below it.
+    let p = e.project("proj", &["api"]);
+    assert_eq!(acp_space_of(&e, &p, &[&p]).unwrap(), p);
+    assert_eq!(
+        acp_space_of(&e, &p.join("repositories/api"), &[&p]).unwrap(),
+        p
+    );
+    // In a checkout holding a docket.toml inside a multi-repository workspace: the workspace.
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    let w = p.join("workspaces/w");
+    std::fs::write(w.join("api/docket.toml"), "").unwrap();
+    assert_eq!(acp_space_of(&e, &w.join("api"), &[&p, &w]).unwrap(), w);
+    // A bot.toml inside a workspace: still the workspace.
+    std::fs::write(w.join("api/bot.toml"), "name = \"inner\"\n").unwrap();
+    assert_eq!(acp_space_of(&e, &w.join("api"), &[&p, &w]).unwrap(), w);
+    // In a workspace of a single-repository project whose docket.toml is committed: the workspace.
+    let c = single(&e, "app");
+    git(&c, &["add", "docket.toml"]);
+    git(&c, &["commit", "-q", "-m", "docket"]);
+    git(&c, &["push", "-q", "origin", "HEAD:main"]);
+    e.dk_in(&c, &["ws", "new", "x"]).ok();
+    let x = e.root().join("app-workspaces/x");
+    assert!(x.join("docket.toml").exists());
+    assert_eq!(acp_space_of(&e, &x, &[&c, &x]).unwrap(), x);
+    assert_eq!(acp_space_of(&e, &c, &[&c, &x]).unwrap(), c);
+    // A folder with bot.toml and docket.toml: the bot.
+    let b = e.bot("po");
+    std::fs::write(b.join("docket.toml"), "").unwrap();
+    assert_eq!(acp_space_of(&e, &b, &[&b]).unwrap(), b);
+    // A docket.toml folder the inventory does not match is no space.
+    let stray = e.root().join("stray");
+    std::fs::create_dir_all(stray.join("sub")).unwrap();
+    std::fs::write(stray.join("docket.toml"), "").unwrap();
+    let err = acp_space_of(&e, &stray.join("sub"), &[]).unwrap_err();
+    assert!(
+        err.contains(&format!(
+            "{} is not in the inventory; run dk init there",
+            stray.display()
+        )),
+        "{err}"
+    );
+}
