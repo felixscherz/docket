@@ -350,7 +350,18 @@ fn events_handlers_and_exports_of_a_project_session() {
 /// `dk acp` without a target in a folder: the error at `initialize`, or the folder of the space whose session
 /// `session/new` started.
 fn acp_space_of(e: &Env, cwd: &Path, spaces: &[&Path]) -> Result<PathBuf, String> {
-    let mut c = common::AcpClient::start(e, cwd, &[]);
+    acp_target_space(e, cwd, &[], spaces)
+}
+
+/// `dk acp` with these arguments: the error at `initialize`, or the folder of the space whose session `session/new`
+/// started.
+fn acp_target_space(
+    e: &Env,
+    cwd: &Path,
+    args: &[&str],
+    spaces: &[&Path],
+) -> Result<PathBuf, String> {
+    let mut c = common::AcpClient::start(e, cwd, args);
     let id = c.request(
         "initialize",
         serde_json::json!({"protocolVersion": 1, "clientCapabilities": {}}),
@@ -580,4 +591,260 @@ fn a_removed_bot_folder_is_never_made_again_either() {
     });
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(!b.exists(), "the bot folder was made again");
+}
+
+fn serve_log(e: &Env) -> String {
+    std::fs::read_to_string(e.root().join("state/serve.log")).unwrap_or_default()
+}
+
+#[test]
+fn a_session_of_a_project_the_inventory_no_longer_matches_is_found_until_a_restart() {
+    let mut e = Env::serving();
+    let p = multi(&e, "proj");
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    let config = std::fs::read_to_string(e.config_path()).unwrap();
+    e.write_config(&config.replace(&format!("\"{}\"", p.display()), ""));
+    assert!(!e.dk(&["project", "ls"]).stdout.contains("proj"));
+    let ls = e.dk(&["session", "ls"]);
+    assert!(
+        ls.stdout.contains("project:proj") && ls.stdout.contains(&id[..4]),
+        "{}",
+        ls.stdout
+    );
+    assert!(ask(&e, &id, "hello").contains("echo: hello"));
+    let out = e.dk(&["session", "new", "project:proj"]);
+    out.fails();
+    assert!(
+        out.stderr
+            .contains("no project named proj in the inventory"),
+        "{}",
+        out.stderr
+    );
+    e.dk(&["session", "stop", &id]).ok();
+    assert_eq!(e.state_of(&p, &id), "ended");
+    e.kill_serve();
+    e.start_serve();
+    let out = e.dk(&["session", "read", &id]);
+    out.fails();
+    assert!(
+        out.stderr.contains(&format!("no session {id}")),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn harness_ls_gives_the_default_in_a_readable_and_an_unreadable_project() {
+    let e = Env::serving();
+    let p = multi(&e, "proj");
+    std::fs::write(
+        p.join("docket.toml"),
+        format!(
+            "harness = \"mine\"\n[launchers]\nmine = [\"{}\"]\n",
+            e.launcher().display()
+        ),
+    )
+    .unwrap();
+    let default = |e: &Env| -> String {
+        let out = e.dk(&["harness", "ls", "project:proj"]);
+        out.ok();
+        out.stdout
+            .lines()
+            .find(|l| l.starts_with('*'))
+            .unwrap_or_else(|| panic!("{}", out.stdout))
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(default(&e), "mine");
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(p.join("docket.toml"), format!("frobnicate = 1\n{t}")).unwrap();
+    assert_eq!(default(&e), "fake");
+    // Without a space, from the project folder: the same.
+    let out = e.dk_in(&p, &["harness", "ls"]);
+    out.ok();
+    assert!(
+        out.stdout.lines().any(|l| l.starts_with("* fake")),
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn availability_is_checked_again_holding_the_lock() {
+    let e = Env::serving();
+    let p = multi(&e, "proj");
+    std::fs::create_dir_all(p.join(".docket")).unwrap();
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(p.join(".docket/lock"))
+        .unwrap();
+    use std::os::unix::io::AsRawFd;
+    assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let start = e.spawn_dk_out(&e.root(), &["session", "new", "project:proj"]);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::fs::remove_file(p.join("docket.toml")).unwrap();
+    drop(f);
+    let out = start.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("project proj is unavailable: no docket.toml"),
+        "{err}"
+    );
+    assert!(!p.join(".docket/sessions").exists(), "no record written");
+}
+
+#[test]
+fn dk_acp_with_a_project_target_and_a_bot_outside_the_inventory() {
+    let e = Env::serving();
+    let p = multi(&e, "proj");
+    let elsewhere = e.root().join("home");
+    assert_eq!(
+        acp_target_space(&e, &elsewhere, &["project:proj"], &[&p]).unwrap(),
+        p
+    );
+    assert_eq!(
+        acp_target_space(
+            &e,
+            &elsewhere,
+            &[&format!("project:{}", p.display())],
+            &[&p]
+        )
+        .unwrap(),
+        p
+    );
+    // A bot.toml folder the inventory does not match is still a space.
+    let b = e.root().join("loose-bot");
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(b.join("bot.toml"), "name = \"loose\"\n").unwrap();
+    assert_eq!(acp_space_of(&e, &b, &[&b]).unwrap(), b);
+}
+
+#[test]
+fn a_project_sessions_own_notify_carries_the_project_space() {
+    let e = Env::serving();
+    e.capture_events();
+    let p = multi(&e, "proj");
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    let cmd = format!("sh '{}' notify all done", common::dk_bin().display());
+    assert!(ask(&e, &id, &cmd).contains("exit 0"));
+    let ev = e.wait_event("notify", |v| v["event"] == "notify");
+    assert_eq!(ev["data"]["text"], "all done");
+    assert_eq!(ev["session"]["id"], id.as_str());
+    assert_eq!(
+        ev["space"],
+        serde_json::json!({"kind": "project", "name": "proj", "dir": p, "project": p, "created_by": null})
+    );
+}
+
+#[test]
+fn the_launcher_comes_from_the_project_and_the_harness_defaults_to_claude() {
+    let mut e = Env::new();
+    e.write_config("bots = []\nprojects = []\n");
+    e.start_serve_with(&[("PATH", "/usr/bin:/bin")]);
+    let p = multi(&e, "proj");
+    std::fs::write(
+        p.join("docket.toml"),
+        format!("[launchers]\nmine = [\"{}\"]\n", e.launcher().display()),
+    )
+    .unwrap();
+    let id = Env::id(
+        e.dk(&["session", "new", "project:proj", "--harness", "mine"])
+            .ok(),
+    );
+    let r = e.record(&p, &id);
+    assert_eq!(
+        r["launcher"]["acp"][0].as_str(),
+        Some(e.launcher().to_str().unwrap())
+    );
+    e.dk(&["session", "stop", &id]).ok();
+    // Nothing sets a harness: claude, with its built-in launcher (which cannot run here).
+    let _ = e.dk(&["session", "new", "project:proj"]);
+    let claude = std::fs::read_dir(p.join(".docket/sessions"))
+        .unwrap()
+        .filter_map(|f| f.ok())
+        .filter(|f| f.path().extension().is_some_and(|x| x == "toml"))
+        .map(|f| {
+            toml::from_str::<toml::Value>(&std::fs::read_to_string(f.path()).unwrap()).unwrap()
+        })
+        .any(|r| r["harness"].as_str() == Some("claude"));
+    assert!(claude);
+}
+
+#[test]
+fn a_removed_folder_refuses_open_and_is_noted_once() {
+    let e = Env::serving();
+    let p = multi(&e, "proj");
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    std::fs::remove_dir_all(&p).unwrap();
+    let out = e.dk(&["session", "open", &id]);
+    out.fails();
+    assert!(
+        out.stderr.contains(&format!(
+            "project proj is unavailable: {} does not exist",
+            p.display()
+        )),
+        "{}",
+        out.stderr
+    );
+    for t in ["one", "two"] {
+        e.dk(&["session", "send", &id, t]).ok();
+        assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
+    }
+    e.dk(&["session", "stop", &id]).ok();
+    let note = format!("{} no longer exists", p.display());
+    assert_eq!(serve_log(&e).matches(&note).count(), 1, "{}", serve_log(&e));
+    assert!(!p.exists());
+}
+
+#[test]
+fn handler_notes_and_the_export_when_docket_toml_is_missing_or_unreadable() {
+    let e = Env::serving();
+    e.capture_events();
+    let p = multi(&e, "proj");
+    // Missing: handlers skipped without a note, and the export's record is null.
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    std::fs::remove_file(p.join("docket.toml")).unwrap();
+    assert!(ask(&e, &id, "hello").contains("echo: hello"));
+    e.wait_event("the turn's end", |v| {
+        v["event"] == "session.done" && v["session"]["id"] == id.as_str()
+    });
+    assert!(
+        !serve_log(&e).contains("skipped the handlers"),
+        "{}",
+        serve_log(&e)
+    );
+    let ex: Value = serde_json::from_str(&e.dk(&["session", "export", &id]).ok().stdout).unwrap();
+    assert_eq!(ex["space"]["record"], Value::Null);
+    e.dk(&["session", "stop", &id]).ok();
+    // Unreadable: one line per event of the project's sessions.
+    std::fs::write(p.join("docket.toml"), "frobnicate = 1\n").unwrap();
+    let id2 = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    assert!(ask(&e, &id2, "hello").contains("echo: hello"));
+    e.dk(&["session", "stop", &id2]).ok();
+    e.wait_event("the end", |v| {
+        v["event"] == "session.ended" && v["session"]["id"] == id2.as_str()
+    });
+    let events: Vec<String> = e
+        .events()
+        .into_iter()
+        .filter(|v| v["session"]["id"] == id2.as_str())
+        .map(|v| v["event"].as_str().unwrap().to_string())
+        .collect();
+    let log = serve_log(&e);
+    let notes: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("skipped the handlers"))
+        .collect();
+    assert_eq!(notes.len(), events.len(), "{events:?}\n{log}");
+    for ev in &events {
+        assert!(
+            notes.iter().any(|l| l.contains(&format!("{ev}: skipped"))),
+            "{ev}: {log}"
+        );
+    }
 }
