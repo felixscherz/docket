@@ -519,3 +519,21 @@ fn answers_reach_a_session_whose_project_is_unavailable_and_deleting_a_workspace
     );
     assert!(p.is_dir() && p.join(".docket/sessions").is_dir());
 }
+
+#[test]
+fn a_held_session_is_still_found_when_its_project_folder_is_made_again() {
+    let e = Env::serving();
+    let p = multi(&e, "proj");
+    let toml = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    std::fs::remove_dir_all(&p).unwrap();
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(p.join("docket.toml"), toml).unwrap();
+    let ls = e.dk(&["session", "ls"]);
+    ls.ok();
+    assert!(ls.stdout.contains(&id[..4]), "{}", ls.stdout);
+    e.dk(&["session", "send", &id[..4], "hi"]).ok();
+    assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
+    e.dk(&["session", "stop", &id]).ok();
+    e.until("the launcher ends", || !e.launcher_alive(&id));
+}
