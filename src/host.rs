@@ -1921,4 +1921,22 @@ mod lock_tests {
         std::fs::write(dir.join(".docket/lock"), "").unwrap();
         assert!(lock_space(&space).await.is_ok());
     }
+
+    /// A project's lock never makes the project folder: a missing folder is unavailable; an existing one gets
+    /// `.docket/` and its lock file.
+    #[tokio::test]
+    async fn lock_project_never_makes_the_project_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("proj");
+        let space = crate::space::project_space(&dir);
+        let err = lock_space(&space).await.err().expect("refused");
+        assert!(
+            format!("{err:#}").contains("project proj is unavailable"),
+            "{err:#}"
+        );
+        assert!(!dir.exists(), "the project folder was made");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(lock_space(&space).await.is_ok());
+        assert!(dir.join(".docket/lock").is_file());
+    }
 }
