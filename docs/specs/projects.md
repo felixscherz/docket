@@ -1,6 +1,6 @@
 # Projects: repositories, checkouts and setup
 
-Status: Implemented (revision 6)
+Status: Implemented (revision 7)
 Date: 2026-12-21
 
 How a project describes the workspaces made from it: which repositories, where their checkouts go, which files they
@@ -270,8 +270,9 @@ Before step 4 of creation, `git worktree prune` runs in each clone. Then, for ea
   - else `origin/<branch>` gets a local branch tracking it, `branch_created = true`;
   - else it is refused.
 
-  `base` is the base as above and `base_commit` the merge base of the branch and the base; both are left empty when
-  the base or a merge base cannot be found, which does not fail creation.
+  `base` is the base as above and `base_commit` the merge base of the branch and the base. When the base cannot be
+  found, both are left empty; when it is found but the branch and the base have no merge base, `base` is recorded
+  and only `base_commit` is left empty. Neither fails creation.
 - `--new-branch` applies to every repository that gets a new branch, and is refused when none does. `--base` applies
   to every repository: for a new branch it is the start, for an existing one only what `base` records.
 - `branch` and `branch_created` are written to `workspace.toml` before the branch or checkout is made, and
@@ -309,7 +310,10 @@ directory:
 
 The PR's repository is `<host>/<path>` from the URL. It is from a fork when `isCrossRepository` is true, or the two
 project IDs differ. `<host>/<path>`, lowercased without a trailing `.git` or `/`, is compared with each repository's
-`origin` URL reduced the same way, whether written `user@host:path`, `ssh://user@host/path` or `https://host/path`.
+`origin` URL reduced the same way, whether written `user@host:path`, `ssh://user@host/path` or `https://host/path`:
+a cloned repository's own `origin`, else its `url` in `docket.toml`. When it matches several repositories, the one
+named with a plain `--repo <repo>` (no `=<branch>`) among them is the PR's repository, and that `--repo` does not
+count as naming it a second time; with none or more than one of them named so, `--pr` is refused as under Refusals.
 
 **Steps**, run in `dk serve` as in spaces.md:
 
@@ -334,8 +338,10 @@ project IDs differ. `<host>/<path>`, lowercased without a trailing `.git` or `/`
 
 **When it fails:**
 
-- **Steps 3 to 5**: remove what was made, as in "Removing checkouts", and the folder; emit `workspace.error` with the
-  cause; exit 1 with the cause. When removing fails too, print every path and branch left behind (as in spaces.md).
+- **Steps 3 to 5**: remove what was made, as in "Removing checkouts" (a rollback), and the folder once nothing in it is
+  left behind; emit `workspace.error` with the cause; exit 1 with the cause. When removing fails too, or leaves
+  something, print every path and branch left behind (as in spaces.md), including each
+  `kept branch <branch> of <repo>: it is checked out in <path>`.
 - **Step 6**: take the workspace's lock. When the record is the same workspace and still `setting_up`, set `setup_failed`, emit
   `workspace.setup_failed` with the cause, and exit 1 with the last 20 lines of setup's output (all of them when
   fewer) and `setup failed; fix it and run dk ws setup <slug>, or dk ws rm <slug>`. Otherwise end as in step 7. With `--no-wait`, only the state and the event report it.
@@ -357,11 +363,14 @@ for it. Without a `setup` command, the setup part is skipped as in step 6. With 
 with `added <repos> to <slug>; setup runs in dk serve, dk ws ls shows its state`, or `added <repos> to <slug>` when the
 project has no `setup`.
 Success sets `active` and emits `workspace.setup_done` when setup ran (and `workspace.created` when it was never
-`active`). A repository already in the workspace is refused with `<repo> is already in <slug>`, and a checkout path
-that is taken or not allowed beside the others, under the rules of `docket.toml`, with
-`checkout path <path> of <repo> is not allowed beside <other>` (`<other>` the repository whose checkout path it
-conflicts with). When steps 3 to 5 fail, it removes what it made for them and restores `workspace.toml`; when setup
-fails, the checkouts stay and the state becomes `setup_failed`, as in creation.
+`active`). Without a `setup` command it goes on as step 7 too: it sets `active` from `active` or `setup_failed`, and
+emits `workspace.created` when the workspace was never `active`. Refused before anything is made: a repository
+already in the workspace, with `<repo> is already in <slug>`; a checkout path not allowed beside the others under the
+rules of `docket.toml`, with `checkout path <path> of <repo> is not allowed beside <other>` (`<other>` the repository
+whose checkout path it conflicts with); and a checkout path that exists, file, folder or symlink, with
+`checkout path <path> of <repo> is taken: <absolute path> exists`. When steps 3 to 5 fail, it removes what it made
+for them (a rollback, as in "Removing checkouts") and restores `workspace.toml`, printing what is left behind as in
+creation; when setup fails, the checkouts stay and the state becomes `setup_failed`, as in creation.
 A known limitation: when `dk serve` stops during steps 3 to 5 of `dk ws add`, the repositories stay in
 `workspace.toml`, possibly without their checkouts, and a second `dk ws add` of them is refused; `dk ws rm` still
 removes everything.
@@ -375,7 +384,7 @@ Each exits 1 with the message on stderr after `dk: `. Those of step 1 make nothi
 | a slug that does not match spaces.md's pattern | `<slug> is not a valid slug` |
 | no slug and no `--pr` | `a slug is needed` |
 | a repository not in `docket.toml` | `no repository <repo> in <project>` |
-| a repository named twice, or by `--pr` and `--repo` | `<repo> named more than once` |
+| a repository named twice, or by `--pr` and `--repo` (except the plain `--repo` that chooses among several matches) | `<repo> named more than once` |
 | an empty side of `--repo <repo>=<branch>` | `--repo takes <repo> or <repo>=<branch>` |
 | several repositories and none named | `name the repositories with --repo` |
 | a project without repositories | `<project> names no repositories; add one with dk repo add` |
@@ -387,7 +396,7 @@ Each exits 1 with the message on stderr after `dk: `. Those of step 1 make nothi
 | `--pr` and its forge CLI is missing or fails | `cannot read <url>: <cause>` |
 | `--pr` from a fork | `PRs from forks are not supported` |
 | `--pr` whose repository is not in the project | `no repository of <project> is <host/path>` |
-| `--pr` whose repository matches several | `<host/path> is <a> and <b>; name one with --repo` |
+| `--pr` whose repository matches several, and not exactly one of them is named with a plain `--repo` | `<host/path> is <a> and <b>; name one with --repo` |
 
 Step 2 refuses, making nothing, `workspace <slug> exists in <folder>` (the default `pr-<number>` too; the caller then
 gives a slug). Step 4 fails creation as in "When it fails" with:
@@ -457,10 +466,26 @@ gives a slug). Step 4 fails creation as in "When it fails" with:
 
 ### Removing checkouts (NORMATIVE)
 
-Deleting a workspace (step 6 of spaces.md's "Deleting a workspace") and rolling back a creation remove checkouts in
-this order, so that the record, which a checkout at `"."` holds, is the last thing to go:
+Deleting a workspace (step 6 of spaces.md's "Deleting a workspace") and rolling back a creation or a `dk ws add`
+remove checkouts. Removal never follows a symlink, never treats a clone's main worktree as a checkout, and never
+removes anything outside the workspace folder.
 
-1. In each checkout that exists, end a rebase in progress (`git rebase --quit`), remove its bisect state
+First, what is at each recorded checkout path is found:
+
+- The record's `checkout` is checked by the rules of `docket.toml` for checkout paths, after the same normalisation.
+  One that breaks them (absolute, with a `..` component, or `.git` or `.docket`) is never a checkout and nothing is
+  removed through it: a deletion warns
+  `checkout "<path>" of <repo> in the record: <reason>; not removed as a checkout`, and a rollback leaves and
+  reports it.
+- A path that is, or lies under a folder that is, a symlink inside the workspace folder is a link, not a checkout.
+- A checkout is a linked worktree that the clone registers (`git worktree list`) at that path; the clone's own main
+  worktree never is. Anything else at the path is not a checkout.
+- When the clone's worktrees cannot be listed, nothing at the path is treated as a checkout:
+  `cannot list the worktrees of <repo>'s clone: <cause>`.
+
+Then, in this order, so that the record, which a checkout at `"."` holds, is the last thing to go:
+
+1. In each checkout, end a rebase in progress (`git rebase --quit`), remove its bisect state
    (`git bisect reset` would move `HEAD`, so its `BISECT_*` files are deleted), and detach `HEAD` at its commit
    (`git update-ref --no-deref HEAD <commit>`), which works in the middle of a merge too. Otherwise git keeps treating
    the branch as in use.
@@ -468,13 +493,25 @@ this order, so that the record, which a checkout at `"."` holds, is the last thi
    is skipped. A branch checked out in another worktree is skipped with
    `kept branch <branch> of <repo>: it is checked out in <path>`. A branch docket did not create is left as it was.
    Remote branches are not touched.
-3. Remove each checkout with `git worktree remove --force --force` (which also removes an entry a crashed
-   `git worktree add` left locked), even with uncommitted work, the one at `"."` last; then
-   `git worktree prune` in each clone.
+3. Remove each checkout, even with uncommitted work, the one at `"."` last: its files first, while the clone still
+   registers it (for the checkout at `"."` all but `.git` and `.docket/`), then the worktree with
+   `git worktree remove --force --force` (which also removes an entry a crashed `git worktree add` left locked); then
+   `git worktree prune` in each clone. A checkout whose files cannot all be removed is left behind, with its record,
+   so a rerun continues.
 
-A repository whose `clone` no longer exists is not an error: its checkout folder is removed directly, its branch
-deletion and `git worktree prune` are skipped, and `dk ws rm` reports it as a warning
-(`clone <clone> of <repo> is missing; removed its checkout`).
+What is not a checkout is handled by the kind of removal:
+
+- **A deletion** removes everything inside the workspace folder. A symlink at a checkout path is removed as a link,
+  with `<path> was a symlink, not a checkout of <repo>; removed the link`. Anything else at a checkout path that is not
+  a checkout goes with the workspace folder in spaces.md's step 7 (whose removal does not follow symlinks), with
+  `<path>: not a checkout of <repo>'s clone; removed with the workspace folder`, or with the `cannot list` warning
+  above; `git worktree prune` runs in each clone after the folder is gone. None of these warnings stops the deletion.
+- **A rollback** removes only what it made in that run. Anything else at a checkout path, a symlink, and a checkout
+  path whose clone's worktrees cannot be listed are left as they are and reported as left behind.
+
+A repository whose `clone` no longer exists is not an error: its branch deletion and `git worktree prune` are skipped,
+and its checkout is not removed on its own. A deletion leaves it to step 7's removal of the workspace folder and warns
+`clone <clone> of <repo> is missing; removed its checkout`; a rollback leaves and reports it.
 
 When one of these fails, `dk ws rm` again continues from the record, as in spaces.md.
 
@@ -492,6 +529,8 @@ As in spaces.md, with "Removing checkouts" as its step 6. In addition:
   10 seconds), then runs every step of spaces.md, stopping sessions too (a workspace reaches `setting_up` again from
   `setup_failed`, where sessions run).
 - In `setup_failed` it works as in `active`.
+- Deleting never gets stuck on what is at a checkout path: as "Removing checkouts" says, only registered worktrees go
+  through git, and everything else in the workspace folder goes with it in step 7, with a warning.
 - **A folder without a readable `workspace.toml`** is removed only when it is directly inside one of the project's
   workspace folders and holds nothing but, at most, a `.docket/` and a `.git` file whose `gitdir:` names a worktree
   entry `<clone>/.git/worktrees/<name>` whose own `gitdir` file points back to this folder. This needs no
@@ -645,6 +684,18 @@ fake `git` on `PATH` that waits, during which the test kills `dk serve`. The min
   ending a setup; `dk ws rm` by slug of a leftover folder; `dk ws rm` waiting past 10 seconds for a creation; a
   streamed request that does not parse ending with a `result`; `dk ws show`; the messages of `dk ws add` and
   `--no-wait`
+- revision 7: `dk ws add` refusing a checkout path that exists and keeping what is there; `dk ws add` without setup
+  making a `setup_failed` workspace `active` with `workspace.created` once; `dk serve stop` leaving `setting_up` for
+  the next start's sweep; a session start against a workspace being deleted, and the workspace lock never made
+  again (a unit test of the lock); a rollback reporting kept branches and leaving a folder it did not make;
+  `dk ws rm` of a checkout path holding a folder the clone does not register, a symlink to the clone (its files and
+  `HEAD` untouched), a symlinked parent, a clone made again, a clone whose worktrees cannot be listed, a missing clone
+  with a symlinked parent, and a record's `checkout` with `..` (outside files and another workspace's checkout
+  untouched), each finishing; a `"."` checkout that cannot be emptied, reported and finished by a rerun; the same
+  slug created again while an old creation waits to finish its setup; a PR matching several repositories, chosen
+  with `--repo`; an existing branch without a merge base recording its `base`; `dk init` with an existing
+  `docket.toml` still adding its ignore lines. `DOCKET_TEST_SETUP_END_GATE`, for tests only, holds a finished setup
+  before creation takes the workspace's lock again, while the file it names exists.
 
 ### Guidance for building
 
@@ -693,6 +744,7 @@ fake `git` on `PATH` that waits, during which the test kills `dk serve`. The min
 - Overriding a committed `docket.toml`'s launchers per machine ([open-questions.md](../open-questions.md), 6).
 - Bringing existing workspaces up to date with a changed project.
 - Setup output in the GUI as it runs.
+- Processes a setup leaves running after its `sh` exits, outside its process group's end: a follow-up.
 
 ## Open questions
 
@@ -703,6 +755,15 @@ fake `git` on `PATH` that waits, during which the test kills `dk serve`. The min
 
 ## Changes
 
+- 2026-12-21, revision 7, approved by me after verification found data-loss paths in removal: removal never follows
+  a symlink, never treats a clone's main worktree as a checkout and never removes anything outside the workspace
+  folder; only registered worktrees go through git, and a record's `checkout` is checked by `docket.toml`'s rules;
+  a deletion removes everything else in the workspace folder with a warning, so it never gets stuck, and a rollback
+  removes only what it made and reports the rest; a missing clone's checkout goes with the folder; `dk ws add`
+  refuses a checkout path that exists and goes on as step 7 without setup; rollbacks print kept branches; the
+  messages of these; a PR matching several repositories takes the one named with a plain `--repo`; an existing branch
+  without a merge base records its `base`; `DOCKET_TEST_SETUP_END_GATE` for tests; a setup's leftover processes moved
+  to "Not in this spec".
 - 2026-12-21: implemented.
 - 2026-12-21, revision 6, approved by me before building: `dk ws rm` waits for the workspace's lock without a time
   limit; a slug is refused when any workspace folder of the project has it; an empty folder at `path` is a
