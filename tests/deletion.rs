@@ -365,7 +365,7 @@ fn sessions_and_dk_ws_show_in_an_unreadable_project() {
 }
 
 #[test]
-fn a_checkout_folder_that_is_not_a_registered_worktree_is_left_and_reported() {
+fn a_checkout_folder_that_is_not_a_registered_worktree_goes_with_the_workspace_and_a_warning() {
     let e = Env::serving();
     let p = e.project("proj", &["api"]);
     let clone = p.join("repositories/api");
@@ -382,22 +382,161 @@ fn a_checkout_folder_that_is_not_a_registered_worktree_is_left_and_reported() {
         ],
     );
     std::fs::create_dir_all(w.join("api")).unwrap();
-    std::fs::write(w.join("api/notes.txt"), "precious").unwrap();
+    std::fs::write(w.join("api/notes.txt"), "mine").unwrap();
     let out = e.dk_in(&p, &["ws", "rm", "w"]);
-    out.fails();
+    out.ok();
     assert!(
-        out.stderr.contains(&format!(
-            "{}: not a checkout of api's clone; left as it is",
+        out.stdout.contains(&format!(
+            "{}: not a checkout of api's clone; removed with the workspace folder",
             w.join("api").display()
         )),
         "{}",
-        out.stderr
+        out.stdout
+    );
+    assert!(
+        !w.exists(),
+        "deleting removes everything in the workspace folder"
+    );
+}
+
+#[test]
+fn a_symlink_at_a_checkout_path_is_removed_as_a_link_and_the_clone_is_untouched() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let clone = p.join("repositories/api");
+    std::fs::write(clone.join("uncommitted.txt"), "keep me").unwrap();
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let w = p.join("workspaces/w");
+    git(
+        &clone,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            w.join("api").to_str().unwrap(),
+        ],
+    );
+    std::os::unix::fs::symlink(&clone, w.join("api")).unwrap();
+    let head = git(&clone, &["symbolic-ref", "HEAD"]);
+    let out = e.dk_in(&p, &["ws", "rm", "w"]);
+    out.ok();
+    assert!(
+        out.stdout.contains(&format!(
+            "{} was a symlink, not a checkout of api; removed the link",
+            w.join("api").display()
+        )),
+        "{}",
+        out.stdout
+    );
+    assert!(!w.exists());
+    assert!(clone.join("README.md").exists(), "tracked files kept");
+    assert_eq!(
+        std::fs::read_to_string(clone.join("uncommitted.txt")).unwrap(),
+        "keep me"
     );
     assert_eq!(
-        std::fs::read_to_string(w.join("api/notes.txt")).unwrap(),
+        git(&clone, &["symbolic-ref", "HEAD"]),
+        head,
+        "HEAD not detached"
+    );
+    assert_eq!(
+        git(&clone, &["status", "--porcelain"]),
+        "?? uncommitted.txt"
+    );
+
+    // A symlink on the way to a nested checkout path: not followed either.
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(
+        p.join("docket.toml"),
+        t.replacen("[repos.api]\n", "[repos.api]\ncheckout = \"src/api\"\n", 1),
+    )
+    .unwrap();
+    e.dk_in(&p, &["ws", "new", "v"]).ok();
+    let v = p.join("workspaces/v");
+    git(
+        &clone,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            v.join("src/api").to_str().unwrap(),
+        ],
+    );
+    std::fs::remove_dir(v.join("src")).unwrap();
+    let outside = e.root().join("outside");
+    std::fs::create_dir_all(outside.join("api")).unwrap();
+    std::fs::write(outside.join("api/precious.txt"), "p").unwrap();
+    std::os::unix::fs::symlink(&outside, v.join("src")).unwrap();
+    e.dk_in(&p, &["ws", "rm", "v"]).ok();
+    assert!(!v.exists());
+    assert!(outside.join("api/precious.txt").exists());
+}
+
+#[test]
+fn deleting_never_gets_stuck_on_a_new_clone_or_a_clone_git_cannot_read() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api", "web"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    e.dk_in(&p, &["ws", "new", "x", "--repo", "web"]).ok();
+    // A clone made again: it knows nothing of w's checkout.
+    let clone = p.join("repositories/api");
+    std::fs::remove_dir_all(&clone).unwrap();
+    e.dk_in(&p, &["repo", "clone", "api"]).ok();
+    let out = e.dk_in(&p, &["ws", "rm", "w"]);
+    out.ok();
+    assert!(
+        out.stdout.contains("not a checkout of api's clone"),
+        "{}",
+        out.stdout
+    );
+    assert!(!p.join("workspaces/w").exists());
+    assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 1);
+    // A clone whose worktrees git cannot list.
+    let web = p.join("repositories/web");
+    std::fs::write(web.join(".git/HEAD"), "garbage\n").unwrap();
+    let out = e.dk_in(&p, &["ws", "rm", "x"]);
+    out.ok();
+    assert!(
+        out.stdout
+            .contains("cannot list the worktrees of web's clone"),
+        "{}",
+        out.stdout
+    );
+    assert!(!p.join("workspaces/x").exists());
+}
+
+#[test]
+fn a_rollback_leaves_what_it_did_not_make() {
+    let mut e = Env::serving();
+    let p = e.project("proj", &["api", "web"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    let w = p.join("workspaces/w");
+    e.kill_serve();
+    let fake = e.fake_git_dir();
+    let path = e.path_with(&fake);
+    e.start_serve_with(&[("PATH", &path)]);
+    std::fs::write(e.root().join("hang-fetch"), "").unwrap();
+    std::fs::write(e.root().join("fail-fetch"), "").unwrap();
+    let add = e.spawn_dk_out(&p, &["ws", "add", "w", "web"]);
+    e.until("the fetch", || e.root().join("fetch-hanging").exists());
+    // After dk ws add checked the path, something else puts a folder there.
+    std::fs::create_dir_all(w.join("web")).unwrap();
+    std::fs::write(w.join("web/notes.txt"), "precious").unwrap();
+    std::fs::remove_file(e.root().join("hang-fetch")).unwrap();
+    let out = add.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!(
+            "{}: not a checkout of web's clone; left as it is",
+            w.join("web").display()
+        )),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.join("web/notes.txt")).unwrap(),
         "precious"
     );
-    assert_eq!(record(&w)["state"].as_str(), Some("deleting"));
 }
 
 #[test]

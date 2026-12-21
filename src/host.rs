@@ -1355,7 +1355,7 @@ impl Host {
                     bail!("session {} is working; wait or stop it", handle_of(id));
                 }
             }
-            let _l = lock(&space.lock_path(), "the space").await?;
+            let _l = lock_space(space).await?;
             self.end_process(&sess).await;
             let mut i = sess.inner.lock().await;
             i.record.state = "handed_over".into();
@@ -1749,4 +1749,36 @@ pub fn session_summary(space: &Space, r: &SessionRecord, activity: &str, handle:
     v["space"] = json!(space.label());
     v["main"] = json!(space.main_session().as_deref() == Some(r.id.as_str()));
     v
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    /// A workspace whose lock file is gone (it is being deleted) is never given one again by a session start or a
+    /// handover: lock_space refuses instead.
+    #[tokio::test]
+    async fn lock_space_never_makes_a_workspace_lock_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("proj");
+        let dir = tmp.path().join("w");
+        std::fs::create_dir_all(dir.join(".docket")).unwrap();
+        std::fs::write(
+            dir.join(".docket/workspace.toml"),
+            format!(
+                "slug = \"w\"\ntitle = \"w\"\ncreated_by = \"me\"\nstate = \"active\"\nid = \"abc\"\n\
+                 created = \"2026-12-21T00:00:00Z\"\nport_offset = 100\nproject = \"{}\"\n",
+                project.display()
+            ),
+        )
+        .unwrap();
+        let space = crate::space::workspace_at(&dir, &project);
+        assert!(!dir.join(".docket/lock").exists());
+        let err = lock_space(&space).await.err().expect("refused");
+        assert!(format!("{err:#}").contains("no workspace w"), "{err:#}");
+        assert!(!dir.join(".docket/lock").exists(), "no lock file made");
+        // With its lock file, the same workspace is locked.
+        std::fs::write(dir.join(".docket/lock"), "").unwrap();
+        assert!(lock_space(&space).await.is_ok());
+    }
 }
