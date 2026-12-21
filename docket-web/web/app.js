@@ -53,6 +53,20 @@ function stream(req, onMessage, onClose) {
   return ws;
 }
 
+// A streamed request that ends with one `result` line (`ws_new`, `ws_add`, `ws_setup`): its `out` lines go to
+// `onOut`, and the promise gives the result as `{ok, data}` or `{ok: false, error}`.
+function streamResult(req, onOut) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    const ws = stream(req, (m) => {
+      if (m.type === 'out') onOut && onOut(m.text);
+      else if (m.type === 'result') { finish(m.ok ? { ok: true, data: m.data } : { ok: false, error: m.error }); ws.close(); }
+      else if (m.type === 'fatal') finish({ ok: false, error: m.message });
+    }, () => finish({ ok: false, error: 'the connection to dk-web closed before a result' }));
+  });
+}
+
 // ---------- helpers ----------
 
 const RANK = { waiting: 2, working: 1, idle: 0 };
@@ -554,16 +568,18 @@ function NewWorkspace({ project, up, done }) {
     op({ op: 'project_show', project }).then((r) => {
       if (!r.ok) { setErr(r.error); return; }
       setInfo(r.data);
-      if (r.data.repos.length === 1) setRepos([r.data.repos[0].name]);
+      const cloned = r.data.repos.filter((x) => x.cloned);
+      if (cloned.length === 1) setRepos([cloned[0].name]);
     });
   }, [project]);
   const toggle = (n) => setRepos((rs) => (rs.includes(n) ? rs.filter((x) => x !== n) : [...rs, n]));
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
-    const req = { op: 'ws_new', project, slug: slug.trim(), repos };
+    const req = { op: 'ws_new', project, slug: slug.trim(), repos: repos.map((repo) => ({ repo })) };
     if (title.trim()) req.title = title.trim();
-    const r = await op(req);
+    // Creation runs in dk serve and goes on if this form closes; it answers once the workspace is set up.
+    const r = await streamResult(req);
     setBusy(false);
     if (r.ok) done(); else setErr(r.error);
   };
@@ -573,10 +589,10 @@ function NewWorkspace({ project, up, done }) {
       <input placeholder="Title (optional)" value=${title} onInput=${(e) => setTitle(e.target.value)} />
       ${info && info.repos.length === 0 && html`<div class="meta">No repositories yet: dk repo add</div>`}
       ${info && info.repos.map((r) => html`
-        <label class="check" key=${r.name}><input type="checkbox" checked=${repos.includes(r.name)} onChange=${() => toggle(r.name)} />
-          ${r.name}</label>`)}
+        <label class="check" key=${r.name}><input type="checkbox" disabled=${!r.cloned} checked=${repos.includes(r.name)} onChange=${() => toggle(r.name)} />
+          ${r.name}${r.cloned ? '' : ' (not cloned)'}</label>`)}
       <button class="primary" disabled=${!up || busy || !slug.trim() || repos.length === 0}>
-        ${busy ? 'Creating… (fetching repositories)' : 'Create workspace'}</button>
+        ${busy ? 'Creating and setting up…' : 'Create workspace'}</button>
       ${err && html`<div class="state">${err}</div>`}
     </form>`;
 }

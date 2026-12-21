@@ -36,6 +36,8 @@ pub async fn serve() -> Result<()> {
         }
         std::fs::remove_file(&sock)?;
     }
+    // Before accepting requests: end the setups an earlier dk serve left, and fail their workspaces.
+    workspaces::sweep_setups().await;
     let listener = UnixListener::bind(&sock)?;
     paths::log(&format!(
         "dk serve {} listening on {}",
@@ -68,6 +70,7 @@ pub async fn serve() -> Result<()> {
     }
     host.shutdown().await;
     crate::terminal::kill_all();
+    crate::setup::end_all().await;
     let _ = std::fs::remove_file(&sock);
     paths::log("dk serve stopped");
     Ok(())
@@ -87,11 +90,22 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
     let Some(first) = lines.next_line().await? else {
         return Ok(());
     };
-    let parsed = serde_json::from_str::<Value>(&first)
-        .map_err(|e| anyhow!("not JSON: {e}"))
-        .and_then(Request::parse);
-    let (ctx, req) = match parsed {
+    let value = serde_json::from_str::<Value>(&first).map_err(|e| anyhow!("not JSON: {e}"));
+    let op = value
+        .as_ref()
+        .ok()
+        .and_then(|v| v["op"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let (ctx, req) = match value.and_then(Request::parse) {
         Ok(x) => x,
+        // A streamed request that does not parse still ends with one result line.
+        Err(e) if crate::protocol::RESULT_STREAMING.contains(&op.as_str()) => {
+            return write_line(
+                &mut w,
+                &json!({"type": "result", "ok": false, "error": format!("{e:#}")}),
+            )
+            .await
+        }
         Err(e) => {
             return write_line(&mut w, &json!({"ok": false, "error": format!("{e:#}")})).await
         }
@@ -108,6 +122,9 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
             return attach(host, &ctx, &id, replay, check, lines, w).await;
         }
         Request::Watch => return watch(host, lines, w).await,
+        r @ (Request::WsNew { .. } | Request::WsAdd { .. } | Request::WsSetup { .. }) => {
+            return streamed(host, r, ctx, w).await
+        }
         Request::TermAttach { id } => return term_attach(&id, lines, w).await,
         Request::Stop => {
             write_line(&mut w, &json!({"ok": true, "data": "stopping"})).await?;
@@ -158,29 +175,9 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             let (text, failed) = crate::project::repo_clone(&p, &repos).await?;
             Ok(Reply::Exit(json!(text), if failed { 1 } else { 0 }))
         }
-        Request::WsNew {
-            slug,
-            repos,
-            project,
-            title,
-            r#ref,
-        } => {
+        Request::WsShow { slug, project } => {
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            let caller = ctx.caller.clone();
-            // Creation runs in dk serve: it completes even when the caller goes away.
-            let task = tokio::spawn(async move {
-                workspaces::ws_new(&p, &slug, &repos, title, r#ref, &caller).await
-            });
-            data(task.await??)
-        }
-        Request::WsAdd {
-            slug,
-            repos,
-            project,
-        } => {
-            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            let task = tokio::spawn(async move { workspaces::ws_add(&p, &slug, &repos).await });
-            data(task.await??)
+            data(workspaces::ws_show(&space::find_workspace(&p, &slug)?)?)
         }
         Request::WsLs { project } => {
             let cfg = user()?;
@@ -199,11 +196,14 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         }
         Request::WsRm {
             slug,
+            path: _,
             project,
             force,
         } => {
+            let slug = slug.ok_or_else(|| anyhow!("name a workspace by slug or path"))?;
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
             let space = space::find_workspace(&p, &slug)?;
+            let expected = space.workspace_toml().ok().map(|w| w.id);
             let own = ctx
                 .session
                 .as_ref()
@@ -214,7 +214,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             let msg_label = slug.clone();
             let sp = space.clone();
             let task = tokio::spawn(async move {
-                let r = workspaces::ws_rm(h, sp, force, caller.clone()).await;
+                let r = workspaces::ws_rm(h, sp, expected, force, caller.clone()).await;
                 match &r {
                     Ok(m) => paths::log(m),
                     Err(e) => {
@@ -409,7 +409,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         } => {
             let cfg = user()?;
             let sp = space::parse_space(&cfg, &space, project.as_deref(), &ctx.cwd)?;
-            if sp.kind == Kind::Workspace && sp.state() != "active" {
+            if sp.kind == Kind::Workspace && !host::starts_in(&sp.state()) {
                 bail!("workspace {} is {}", sp.name, sp.state());
             }
             let t =
@@ -440,9 +440,106 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             acp_space(target.as_deref(), project.as_deref(), ctx)?;
             data("ok")
         }
-        Request::Stop | Request::Attach { .. } | Request::Watch | Request::TermAttach { .. } => {
+        Request::Stop
+        | Request::Attach { .. }
+        | Request::Watch
+        | Request::TermAttach { .. }
+        | Request::WsNew { .. }
+        | Request::WsAdd { .. }
+        | Request::WsSetup { .. } => {
             unreachable!("connection handles the streaming requests and stop")
         }
+    }
+}
+
+/// `ws_new`, `ws_add` and `ws_setup`: `out` lines as they come, then one `result` line. The work runs in its own
+/// task, so it completes when the caller goes away.
+async fn streamed(
+    host: Arc<Host>,
+    req: Request,
+    ctx: Ctx,
+    mut w: tokio::net::unix::OwnedWriteHalf,
+) -> Result<()> {
+    let _ = host;
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let mut task = tokio::spawn(async move { run_streamed(req, &ctx, tx).await });
+    let mut listening = true;
+    let res = loop {
+        tokio::select! {
+            Some(t) = rx.recv() => {
+                if listening && write_line(&mut w, &json!({"type": "out", "text": t})).await.is_err() {
+                    listening = false;
+                }
+            }
+            r = &mut task => break r,
+        }
+    };
+    while let Ok(t) = rx.try_recv() {
+        if listening
+            && write_line(&mut w, &json!({"type": "out", "text": t}))
+                .await
+                .is_err()
+        {
+            listening = false;
+        }
+    }
+    let line = match res {
+        Ok(Ok(v)) => json!({"type": "result", "ok": true, "data": v}),
+        Ok(Err(e)) => json!({"type": "result", "ok": false, "error": format!("{e:#}")}),
+        Err(e) => json!({"type": "result", "ok": false, "error": format!("{e}")}),
+    };
+    if listening {
+        let _ = write_line(&mut w, &line).await;
+    }
+    Ok(())
+}
+
+async fn run_streamed(req: Request, ctx: &Ctx, out: crate::setup::Out) -> Result<Value> {
+    match req {
+        Request::WsNew {
+            slug,
+            repos,
+            branch,
+            pr,
+            new_branch,
+            base,
+            project,
+            title,
+            r#ref,
+            no_wait,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            let args = workspaces::NewArgs {
+                slug,
+                repos,
+                branch,
+                pr,
+                new_branch,
+                base,
+                title,
+                ref_: r#ref,
+                no_wait,
+            };
+            workspaces::ws_new(&p, args, &ctx.caller, out).await
+        }
+        Request::WsAdd {
+            slug,
+            repos,
+            project,
+            no_wait,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            workspaces::ws_add(&p, &slug, &repos, no_wait, &ctx.caller, out).await
+        }
+        Request::WsSetup {
+            slug,
+            project,
+            no_wait,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            workspaces::ws_setup(&p, &slug, no_wait, &ctx.caller, out).await
+        }
+        _ => bail!("not a streamed request"),
     }
 }
 

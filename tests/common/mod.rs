@@ -262,6 +262,17 @@ if [ \"$1\" = fetch ] && [ -e \"{root}/hang-fetch\" ]; then touch \"{root}/fetch
         self.dk_in(&self.root(), args)
     }
 
+    /// A `dk` command running in the background, its output kept for `wait_with_output`.
+    pub fn spawn_dk_out(&self, cwd: &Path, args: &[&str]) -> Child {
+        self.base_cmd(cwd)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
     /// A `dk` command whose stdin and stdout are ours to drive (for `dk acp`).
     pub fn spawn_dk(&self, cwd: &Path, args: &[&str]) -> Child {
         self.base_cmd(cwd)
