@@ -542,21 +542,37 @@ pub fn find_session(cfg: &UserConfig, id: &str) -> Result<(Space, SessionRecord)
     }
 }
 
-/// The space whose folder contains `dir`: the nearest folder upward with `.docket/workspace.toml` or `bot.toml`.
+/// The space whose folder contains `dir` (docs/specs/project-sessions.md, "Naming a project space"): a folder with
+/// `.docket/workspace.toml` on the way up gives that workspace, wherever it is; otherwise the nearest folder with
+/// `bot.toml` or `docket.toml` gives that bot or project (the bot when a folder has both). A `docket.toml` folder the
+/// inventory does not match is no space.
 pub fn space_at(cfg: &UserConfig, dir: &Path) -> Result<Space> {
+    let mut nearest: Option<&Path> = None;
     let mut d = Some(dir);
     while let Some(x) = d {
         if x.join(".docket/workspace.toml").is_file() {
             let w = read_workspace(x)?;
             return Ok(workspace_at(x, &w.project));
         }
-        if x.join("bot.toml").is_file() {
-            let bot = config::load_bot(x)?;
-            return Ok(bot_space(cfg, x, &bot));
+        if nearest.is_none() && (x.join("bot.toml").is_file() || x.join("docket.toml").is_file()) {
+            nearest = Some(x);
         }
         d = x.parent();
     }
-    bail!("{} is not inside a workspace or bot", dir.display())
+    let Some(x) = nearest else {
+        bail!(
+            "{} is not inside a workspace, bot or project",
+            dir.display()
+        )
+    };
+    if x.join("bot.toml").is_file() {
+        let bot = config::load_bot(x)?;
+        return Ok(bot_space(cfg, x, &bot));
+    }
+    if !inventory::matches_any(&cfg.projects, x) {
+        bail!("{} is not in the inventory; run dk init there", x.display());
+    }
+    Ok(project_space(x))
 }
 
 /// An exclusive `flock` on a lock file, held until dropped.
