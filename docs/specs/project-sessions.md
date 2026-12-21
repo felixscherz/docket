@@ -1,6 +1,6 @@
 # Project sessions: chatting with an agent in a project
 
-Status: Accepted (revision 2; revision 1 is implemented)
+Status: Implemented (revision 2)
 Date: 2026-12-21
 
 A project becomes a third kind of space, beside workspaces and bots, so a session can run in the project folder.
@@ -185,6 +185,9 @@ None.
 
 ## Changes
 
+- 2026-12-21: revision 2 implemented. `dk session new` from a workspace folder without its record names a space
+  explicitly, so the test refuses its own slug there (the project is found as projects.md says, and has no such
+  workspace); `dk acp` without a target is the command that finds its space from that folder.
 - 2026-12-21, revision 2, approved by the user on 2026-12-21, after an independent review: a folder with `.docket/`
   but no `workspace.toml` in a project's workspace folders fails closed when the space is found from the current
   directory; the two adaptations below become normative (no session record or log written into any space folder
