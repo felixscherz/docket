@@ -562,3 +562,22 @@ fn a_session_start_keeps_an_info_exclude_that_is_not_utf8() {
     e.dk(&["session", "new", "project:app"]).ok();
     assert_eq!(std::fs::read(&exclude).unwrap(), after);
 }
+
+/// The rule for a missing folder holds for every kind of space: a bot's folder removed by hand is not made again
+/// when its session's launcher exits.
+#[test]
+fn a_removed_bot_folder_is_never_made_again_either() {
+    let e = Env::serving();
+    let b = e.bot("po");
+    let id = Env::id(e.dk(&["session", "new", "bot:po"]).ok());
+    std::fs::remove_dir_all(&b).unwrap();
+    let _ = e.dk(&["session", "send", &id, "crash"]);
+    e.until("the session interrupted", || {
+        e.dk(&["session", "ls", "--all"])
+            .stdout
+            .lines()
+            .any(|l| l.contains(&id[..4]) && l.contains("interrupted"))
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!b.exists(), "the bot folder was made again");
+}

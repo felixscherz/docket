@@ -172,6 +172,12 @@ None.
 
 ## Changes
 
+- 2026-12-21, adaptations after an independent review, awaiting the user's approval: the rule that docket writes
+  no session record or log into a folder that no longer exists, so it never makes it again, applies to every kind
+  of space, not only projects; and `dk harness ls` without a space and `project_show`'s harness list now succeed in
+  an unreadable project, listing the user's and the built-in harnesses, since both use the project space's
+  `harness_ls`. `dk serve` also finds a session it holds when its project folder is made again, as the rule
+  "until it restarts" says.
 - 2026-12-21: implemented. Adaptations of the guidance: the test of an agent running `dk ws new` calls the `dk`
   under test by its path, since a `dk` on the agent's `PATH` may be another build; in a folder that no longer
   exists, `dk session read` has no text to show, since no log is written there.
