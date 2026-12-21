@@ -636,6 +636,9 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-21: [project-sessions.md](project-sessions.md), revision 2: `dk serve` writes no session record or log
+  into a space folder that no longer exists, for every kind of space, so it never makes the folder again; the first
+  skipped write is noted in `serve.log`. Where the two differ, project-sessions.md holds.
 - 2026-12-21: [project-sessions.md](project-sessions.md) makes a project a third kind of space: Terms, the
   `<space>` of commands and requests (`project:<name|path>`), Locks (a session start takes the project's lock),
   the launcher variables (`DOCKET_KIND` `project`), Events, Session exports and how `dk acp` finds its space from
