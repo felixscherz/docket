@@ -88,6 +88,8 @@ run = "cp -R \"$DOCKET_DIR/.docket/sessions\" \"$HOME/session-archive/$DOCKET_NA
 
 Configuration is read again on every use, so edits apply without a restart.
 `DOCKET_STATE_DIR`, `DOCKET_CONFIG_DIR` and `DOCKET_TIMEOUT_SCALE` are read when `dk serve` starts.
+`DOCKET_TEST_SETUP_END_GATE` is for tests only: while the file it names exists, a finished setup waits before
+creation takes the workspace's lock again.
 
 ## Develop
 
