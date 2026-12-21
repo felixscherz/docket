@@ -229,6 +229,31 @@ pub fn projects(cfg: &UserConfig) -> Vec<ProjectEntry> {
 
 /// The project a workspace command works on: `--project` (a name or a path), else the nearest folder
 /// upward from `cwd` with `docket.toml`. It must be in the inventory.
+/// The project around `cwd` (docs/specs/projects.md, "Finding the project"): the nearest folder on the way up with
+/// `.docket/workspace.toml` gives its `project`, even past a nearer `docket.toml` (a checkout's); otherwise the
+/// nearest folder with `docket.toml`. A `workspace.toml` that cannot be read fails, naming the file.
+pub fn find_project_from(cwd: &Path) -> Result<Option<PathBuf>> {
+    let mut nearest_toml = None;
+    let mut d = Some(cwd);
+    while let Some(x) = d {
+        if x.join(".docket/workspace.toml").exists() {
+            let w = crate::space::read_workspace(x)?;
+            if w.project.as_os_str().is_empty() {
+                bail!(
+                    "invalid {}: it names no project",
+                    x.join(".docket/workspace.toml").display()
+                );
+            }
+            return Ok(Some(w.project));
+        }
+        if nearest_toml.is_none() && x.join("docket.toml").is_file() {
+            nearest_toml = Some(x.to_path_buf());
+        }
+        d = x.parent();
+    }
+    Ok(nearest_toml)
+}
+
 pub fn resolve_project(cfg: &UserConfig, arg: Option<&str>, cwd: &Path) -> Result<PathBuf> {
     let dir = match arg {
         Some(a) if a.contains('/') || a.starts_with('.') || a.starts_with('~') => {
@@ -249,18 +274,8 @@ pub fn resolve_project(cfg: &UserConfig, arg: Option<&str>, cwd: &Path) -> Resul
                 }
             }
         }
-        None => {
-            let mut d = Some(cwd);
-            let mut found = None;
-            while let Some(x) = d {
-                if x.join("docket.toml").is_file() {
-                    found = Some(x.to_path_buf());
-                    break;
-                }
-                d = x.parent();
-            }
-            found.ok_or_else(|| anyhow!("no project; run it in a project or pass --project"))?
-        }
+        None => find_project_from(cwd)?
+            .ok_or_else(|| anyhow!("no project; run it in a project or pass --project"))?,
     };
     let dir = absolute(Path::new("/"), &dir);
     if !dir.join("docket.toml").is_file() {

@@ -185,6 +185,20 @@ async fn make_folder(
         }
         Err(e) => return Err(e.into()),
     }
+    // A checkout at ".": git makes a worktree only in an empty folder, and .docket/ comes next.
+    for p in plans.iter().filter(|p| p.checkout == ".") {
+        let d = dir.display().to_string();
+        if let Err(e) = git(
+            &p.clone,
+            &["worktree", "add", "-q", "--no-checkout", "--detach", &d],
+        )
+        .await
+        {
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = git(&p.clone, &["worktree", "prune"]).await;
+            return Err(e.context(format!("creating the checkout of {}", p.repo)));
+        }
+    }
     let space = space::workspace_at(&dir, project);
     let ws = WorkspaceToml {
         slug: slug.into(),
@@ -300,6 +314,24 @@ async fn commit_of(clone: &Path, r: &str) -> Option<String> {
     .ok()
 }
 
+/// Make the checkout of `branch` at `path`: a new worktree, or for a checkout at "." the one step 2 made, filled
+/// around `.docket/`, which the clone's `info/exclude` keeps out of `git status`.
+async fn add_worktree(clone: &Path, path: &Path, checkout: &str, branch: &str) -> Result<()> {
+    if checkout == "." {
+        let exclude = crate::project::info_exclude(clone).await?;
+        crate::project::add_line(&exclude, "/.docket/")?;
+        git(path, &["checkout", "-q", branch]).await?;
+        git(path, &["reset", "-q", "--hard"]).await?;
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let path_s = path.display().to_string();
+    git(clone, &["worktree", "add", "-q", &path_s, branch]).await?;
+    Ok(())
+}
+
 /// How a repository's branch is chosen in step 4.
 pub struct BranchPlan<'a> {
     /// An existing branch, or `None` for a new one.
@@ -327,7 +359,6 @@ async fn make_checkout(
         .ok()
         .and_then(|pc| pc.repos.get(repo).and_then(|r| r.base.clone()));
     let path = space::checkout_path(dir, &plan.checkout);
-    let path_s = path.display().to_string();
     let record = |ws: &mut WorkspaceToml, branch: &str, created: bool, base: &str| {
         let r = ws.repos.entry(repo.clone()).or_default();
         r.branch = branch.to_string();
@@ -403,10 +434,7 @@ async fn make_checkout(
         } else {
             bail!("no branch {branch} in {repo}");
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        git(clone, &["worktree", "add", "-q", &path_s, branch])
+        add_worktree(clone, &path, &plan.checkout, branch)
             .await
             .with_context(|| format!("creating the checkout of {repo}"))?;
         base_commit = match (base_found, &start) {
@@ -442,13 +470,10 @@ async fn make_checkout(
         };
         record(ws, branch, true, &base);
         space::write_workspace(dir, ws)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         git(clone, &["branch", "--no-track", branch, &commit])
             .await
             .with_context(|| format!("creating branch {branch} in {repo}"))?;
-        git(clone, &["worktree", "add", "-q", &path_s, branch])
+        add_worktree(clone, &path, &plan.checkout, branch)
             .await
             .with_context(|| format!("creating the checkout of {repo}"))?;
         base_commit = commit;
@@ -852,6 +877,22 @@ pub async fn ws_add(
             include: pc.repos[r].include.clone(),
         });
     }
+    // A checkout path must be allowed beside those the workspace has, as docket.toml's rules say.
+    let mut taken: Vec<(String, String)> = before
+        .repos
+        .iter()
+        .map(|(r, st)| (r.clone(), st.checkout.clone()))
+        .collect();
+    for p in &plans {
+        if let Some((other, _)) = taken.iter().find(|(_, c)| checkouts_clash(c, &p.checkout)) {
+            bail!(
+                "checkout path {} of {} is not allowed beside {other}",
+                p.checkout,
+                p.repo
+            );
+        }
+        taken.push((p.repo.clone(), p.checkout.clone()));
+    }
     let mut ws = before.clone();
     for p in &plans {
         ws.repos.insert(
@@ -1133,6 +1174,12 @@ pub async fn remove_checkouts(dir: &Path, ws: &WorkspaceToml) -> (Vec<String>, V
 }
 
 /// The worktree (the clone itself included) that has the branch checked out, if any.
+/// Whether two checkout paths cannot be in one workspace: the same, either ".", or one inside the other.
+fn checkouts_clash(a: &str, b: &str) -> bool {
+    let under = |x: &str, y: &str| y.starts_with(&format!("{x}/"));
+    a == b || a == "." || b == "." || under(a, b) || under(b, a)
+}
+
 /// The `origin` URL as configured, before `insteadOf` rewrites it.
 async fn raw_origin(clone: &Path) -> Option<String> {
     git(clone, &["config", "--get", "remote.origin.url"])
