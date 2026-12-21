@@ -261,7 +261,7 @@ pub fn resolve_launcher(space: &Space, harness: &str) -> Result<Launcher> {
                 }
             }
         }
-        Kind::Workspace => {
+        Kind::Workspace | Kind::Project => {
             if let Some(p) = &space.project {
                 match config::load_project(p) {
                     Ok(pc) => {
@@ -298,7 +298,7 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
     }
     let own = match space.kind {
         Kind::Bot => config::load_bot(&space.dir)?.harness,
-        Kind::Workspace => match &space.project {
+        Kind::Workspace | Kind::Project => match &space.project {
             // An unreadable project's harness is ignored.
             Some(p) => config::load_project(p).ok().and_then(|pc| pc.harness),
             None => None,
@@ -315,6 +315,9 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
 /// Take a space's lock to start a session. A workspace's lock file is never made again, and its record is read
 /// again after the lock is taken: a missing record or another `id` means it was deleted meanwhile.
 async fn lock_space(space: &Space) -> Result<crate::space::Lock> {
+    if space.kind == Kind::Project {
+        return lock_project(space).await;
+    }
     if space.kind != Kind::Workspace {
         return lock(&space.lock_path(), "the space").await;
     }
@@ -341,20 +344,85 @@ async fn lock_space(space: &Space) -> Result<crate::space::Lock> {
     }
 }
 
+/// Take a project's lock, making `.docket/` when it is missing but never the project folder itself
+/// (docs/specs/project-sessions.md, "Starting and running").
+async fn lock_project(space: &Space) -> Result<crate::space::Lock> {
+    let gone = || {
+        anyhow!(
+            "project {} is unavailable: {} does not exist",
+            space.name,
+            space.dir.display()
+        )
+    };
+    if !space.dir.is_dir() {
+        return Err(gone());
+    }
+    match std::fs::create_dir(space.docket_dir()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(gone()),
+        Err(e) => return Err(e.into()),
+    }
+    // The lock file is made without its folders, so a folder removed meanwhile is not made again.
+    if let Err(e) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(space.lock_path())
+    {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Err(gone());
+        }
+        return Err(e.into());
+    }
+    match crate::space::lock_with(&space.lock_path(), false, crate::space::Wait::Ten).await {
+        Ok(l) => Ok(l),
+        Err(crate::space::LockError::Missing) => Err(gone()),
+        Err(crate::space::LockError::Held) => {
+            bail!("another command is changing the project; try again")
+        }
+        Err(crate::space::LockError::Other(e)) => Err(e),
+    }
+}
+
 /// The workspace states in which sessions and terminals start (docs/specs/projects.md, "States").
 pub fn starts_in(state: &str) -> bool {
     matches!(state, "active" | "setup_failed")
 }
 
 /// Refuse to start a session (a new one, a resume or a fork) in a workspace whose state does not allow it.
+/// In a project, refuse unless the project is available (docs/specs/project-sessions.md).
 pub fn check_sessions_start(space: &Space) -> Result<()> {
-    if space.kind == Kind::Workspace {
-        let st = space.state();
-        if !starts_in(&st) {
-            bail!("workspace {} is {st}", space.name);
+    match space.kind {
+        Kind::Workspace => {
+            let st = space.state();
+            if !starts_in(&st) {
+                bail!("workspace {} is {st}", space.name);
+            }
         }
+        Kind::Project => space::check_project_available(&config::load_user()?, &space.dir)?,
+        Kind::Bot => {}
     }
     Ok(())
+}
+
+/// In a project folder that is the root of a git working tree, keep `.docket/` out of `git status`.
+async fn exclude_docket(space: &Space) {
+    if space.kind != Kind::Project || !space.dir.join(".git").exists() {
+        return;
+    }
+    let res = async {
+        let exclude = crate::project::info_exclude(&space.dir).await?;
+        crate::project::add_line(&exclude, "/.docket/")?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = res {
+        paths::log(&format!(
+            "warning: could not exclude /.docket/ in {}: {e:#}",
+            space.dir.display()
+        ));
+    }
 }
 
 /// The per-session launcher variables.
@@ -730,8 +798,13 @@ impl Host {
         caller: &str,
         forked_from: Option<String>,
     ) -> Result<SessionRecord> {
+        if space.kind == Kind::Project {
+            // Checked before the lock too, so a start in an unavailable project makes nothing.
+            check_sessions_start(space)?;
+        }
         let _l = lock_space(space).await?;
         check_sessions_start(space)?;
+        exclude_docket(space).await;
         let r = SessionRecord {
             id: crate::names::new_id(),
             harness: harness.to_string(),

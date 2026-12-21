@@ -390,7 +390,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             let cfg = user()?;
             let sp = match space {
                 Some(sp) => space::parse_space(&cfg, &sp, project.as_deref(), &ctx.cwd)?,
-                None => project_as_space(&inventory::resolve_project(
+                None => space::project_space(&inventory::resolve_project(
                     &cfg,
                     project.as_deref(),
                     &ctx.cwd,
@@ -600,7 +600,9 @@ async fn run_streamed(req: Request, ctx: &Ctx, out: crate::setup::Out) -> Result
 fn acp_space(target: Option<&str>, project: Option<&str>, ctx: &Ctx) -> Result<Space> {
     let cfg = user()?;
     match target {
-        Some(t) if t.starts_with("bot:") => space::parse_space(&cfg, t, None, &ctx.cwd),
+        Some(t) if t.starts_with("bot:") || t.starts_with("project:") => {
+            space::parse_space(&cfg, t, None, &ctx.cwd)
+        }
         Some(t) => match space::find_session(&cfg, t) {
             Ok((sp, _)) => Ok(sp),
             Err(_) => space::parse_space(&cfg, t, project, &ctx.cwd),
@@ -618,7 +620,7 @@ async fn acp_new(
 ) -> Result<Reply> {
     let cfg = user()?;
     if let Some(t) = &target {
-        if !t.starts_with("bot:") {
+        if !t.starts_with("bot:") && !t.starts_with("project:") {
             if let Ok((_, r)) = space::find_session(&cfg, t) {
                 return data(json!({"id": r.id, "attach": true}));
             }
@@ -731,8 +733,10 @@ fn project_ls() -> Result<Value> {
             .map(|n| json!({"name": n, "cloned": pc.is_cloned(&p.path, n)}))
             .collect();
         let spaces = space::project_workspaces(&p.path);
+        // The project's own sessions count with its workspaces' (docs/specs/project-sessions.md).
         let sessions: usize = spaces
             .iter()
+            .chain(std::iter::once(&space::project_space(&p.path)))
             .map(|s| s.records().iter().filter(|r| r.state != "ended").count())
             .sum();
         out.push(
@@ -887,16 +891,6 @@ fn with_model(host: &Arc<Host>, sp: &Space, r: &space::SessionRecord, v: &mut Va
     v["launcher"] = json!(r.launcher.acp);
 }
 
-/// A project as a space, to resolve its harness and launchers the way its workspaces do.
-fn project_as_space(project: &Path) -> Space {
-    Space {
-        kind: Kind::Workspace,
-        name: String::new(),
-        dir: project.to_path_buf(),
-        project: Some(project.to_path_buf()),
-    }
-}
-
 /// `harness_ls`: the harnesses a new session in a space can use, where each launcher comes from, and the default.
 fn harness_ls(sp: &Space) -> Result<Value> {
     let cfg = user()?;
@@ -915,6 +909,15 @@ fn harness_ls(sp: &Space) -> Result<Value> {
             ),
             None => (Default::default(), "project", PathBuf::new()),
         },
+        // An unreadable docket.toml gives no launchers: the user's and the built-in ones are listed
+        // (docs/specs/project-sessions.md).
+        Kind::Project => (
+            config::load_project(&sp.dir)
+                .map(|pc| pc.launchers)
+                .unwrap_or_default(),
+            "project",
+            sp.dir.join("docket.toml"),
+        ),
     };
     let mut names: Vec<String> = own.keys().cloned().collect();
     names.extend(cfg.launchers.keys().cloned());
@@ -1002,7 +1005,7 @@ async fn project_show(project: &Path) -> Result<Value> {
     v["workspaces_dir"] = json!(pc.workspaces_dir(project));
     v["setup"] = json!(pc.setup);
     v["forge"] = json!(pc.forge);
-    v["harnesses"] = harness_ls(&project_as_space(project))?;
+    v["harnesses"] = harness_ls(&space::project_space(project))?;
     Ok(v)
 }
 
