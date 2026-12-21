@@ -1,6 +1,6 @@
 # Project sessions: chatting with an agent in a project
 
-Status: Implemented (revision 1)
+Status: Accepted (revision 2; revision 1 is implemented)
 Date: 2026-12-21
 
 A project becomes a third kind of space, beside workspaces and bots, so a session can run in the project folder.
@@ -60,6 +60,9 @@ script and `repositories/`.
   not match is no space: the command fails with `<path> is not in the inventory; run dk init there`.
   A folder with both `bot.toml` and `docket.toml` gives the bot. A `bot.toml` folder is a space as before, whether
   or not the inventory matches it.
+- A folder on the way with `.docket/` but no `workspace.toml`, directly inside one of a project's workspace folders,
+  is no space: the command fails with `<path> is not a workspace`, starts nothing, and never goes on to the project
+  or a bot above it. (A `workspace.toml` that cannot be read fails the command, naming the file, as in projects.md.)
 
 ### Starting and running (NORMATIVE)
 
@@ -92,7 +95,8 @@ script and `repositories/`.
   acp` attaching, exports, logs. A project has no main session. `dk session open` hands over a project session
   while its folder exists.
 - `harness_ls` for a project space lists the user's and the built-in harnesses when `docket.toml` cannot be read,
-  and its default is the harness a new session would get.
+  and its default is the harness a new session would get. So do `dk harness ls` without a space in a project and
+  `project_show`'s harness list, which use the project space.
 - `dk project ls` counts a project's own sessions that are not `ended` in its `sessions`, with its workspaces'.
 - `dk serve` finds project sessions through the inventory, as it finds bots' sessions. Session IDs and handles are
   looked up across them too.
@@ -105,10 +109,14 @@ script and `repositories/`.
   one.
 - `dk serve` finds a session it already holds by its ID or handle, whatever its state, until it restarts, even when
   its project is unavailable. `dk session ls` without a space lists such sessions under their project's label;
-  `dk session ls project:<…>` naming an unavailable project fails as a new session there would.
-- When the project folder no longer exists, docket writes no session record or log into it, so it never makes the
-  folder again; the session's state is kept in `dk serve` and the first skipped write is noted in `serve.log`.
-- After `dk serve` restarts, sessions of a project the inventory does not match are not found, as for a bot.
+  `dk session ls project:<…>` naming an unavailable project fails as a new session there would. This holds when the
+  project's folder is made again too: a session `dk serve` holds is found whether or not the disk shows it.
+- When a space's folder no longer exists, for every kind of space, docket writes no session record or log into it,
+  so it never makes the folder again; the session's state is kept in `dk serve`, and the first skipped write for
+  that folder is noted in `serve.log`. So while a project's folder is gone, `dk session read` shows nothing new for
+  its sessions.
+- After `dk serve` restarts, sessions of a project the inventory does not match are not found, as for a bot, though
+  their records stay on disk.
 - Nothing docket does deletes a project or its sessions; deleting a workspace does not touch them.
 
 ### Events, handlers and exports (NORMATIVE)
@@ -152,6 +160,8 @@ Every NORMATIVE requirement gets a test, with the real `dk` and the fake agent a
 - a running project session after its folder's `docket.toml` is removed: listed, sent to, stopped; a new one,
   a resume and a fork refused; after its folder is removed: still stopped, and the folder not made again; after
   `dk serve` restarts, not found
+- a folder with `.docket/` and no `workspace.toml` in a workspace folder: `dk acp` without a target and
+  `dk session new` from it refuse and start nothing
 - `/.docket/` added to `info/exclude` in a single-repository project; `harness_ls` in an unreadable project;
   `dk project ls` counting project sessions
 - the test of an agent running `dk ws new` uses a fake agent prompt, `sh <command>`, that runs the command in the
@@ -164,7 +174,10 @@ Every NORMATIVE requirement gets a test, with the real `dk` and the fake agent a
 
 - A main session per project.
 - Isolating a project session from the main clone.
-- Finding project sessions after their project leaves the inventory and `dk serve` restarts.
+- Finding project sessions after their project leaves the inventory and `dk serve` restarts; their records stay on
+  disk.
+- Showing what a session says while its space's folder is gone: no log is written, so `dk session read` shows
+  nothing new.
 
 ## Open questions
 
@@ -172,6 +185,12 @@ None.
 
 ## Changes
 
+- 2026-12-21, revision 2, approved by the user on 2026-12-21, after an independent review: a folder with `.docket/`
+  but no `workspace.toml` in a project's workspace folders fails closed when the space is found from the current
+  directory; the two adaptations below become normative (no session record or log written into any space folder
+  that is gone, and harness lists that work in an unreadable project); held sessions are found when a project
+  folder is made again; the two accepted limitations go under "Not in this spec". spaces.md points here for the
+  first of them.
 - 2026-12-21, adaptations after an independent review, awaiting the user's approval: the rule that docket writes
   no session record or log into a folder that no longer exists, so it never makes it again, applies to every kind
   of space, not only projects; and `dk harness ls` without a space and `project_show`'s harness list now succeed in
