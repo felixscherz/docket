@@ -374,3 +374,44 @@ fn workspace_folders_are_remembered_and_shared_folders_hold_only_their_own() {
     assert!(!shared.join("one").exists());
     assert!(shared.join("two").exists());
 }
+
+#[test]
+fn init_with_an_existing_docket_toml_still_adds_the_ignore_lines() {
+    let e = Env::serving();
+    // A clone that already has docket.toml, without /.docket/ in info/exclude.
+    let bare = e.remote("app");
+    let clone = e.root().join("app");
+    git(
+        &e.root(),
+        &[
+            "clone",
+            "-q",
+            &format!("file://{bare}"),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let mine = "# mine\nharness = \"fake\"\n[repos.app]\npath = \".\"\ncheckout = \".\"\n";
+    std::fs::write(clone.join("docket.toml"), mine).unwrap();
+    e.dk_in(&clone, &["init"]).ok();
+    assert_eq!(
+        std::fs::read_to_string(clone.join("docket.toml")).unwrap(),
+        mine
+    );
+    let exclude = std::fs::read_to_string(clone.join(".git/info/exclude")).unwrap();
+    assert!(exclude.lines().any(|l| l == "/.docket/"), "{exclude}");
+    // A git repository that is not named as a clone (--no-repo): .gitignore gets its lines.
+    let folder = e.root().join("folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "-q"]);
+    std::fs::write(folder.join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(folder.join("docket.toml"), "# kept\n").unwrap();
+    e.dk_in(&folder, &["init", "--no-repo"]).ok();
+    assert_eq!(
+        std::fs::read_to_string(folder.join("docket.toml")).unwrap(),
+        "# kept\n"
+    );
+    let gi = std::fs::read_to_string(folder.join(".gitignore")).unwrap();
+    for l in ["target/", "/workspaces/", "/repositories/", "/.docket/"] {
+        assert!(gi.lines().any(|x| x == l), "{l} missing:\n{gi}");
+    }
+}
