@@ -12,7 +12,9 @@ it is inspiration, not something to keep or migrate.
 - [docs/vision.md](docs/vision.md): what docket is for, where it is going, and what it will not do.
   Read it before designing a feature and whenever a task raises a question of scope.
 - [docs/specs/](docs/specs/): the designs to build: [spaces.md](docs/specs/spaces.md) for the core,
-  [projects.md](docs/specs/projects.md) for projects, checkouts and setup, [gui.md](docs/specs/gui.md) for the GUI.
+  [projects.md](docs/specs/projects.md) for projects, checkouts and setup,
+  [project-sessions.md](docs/specs/project-sessions.md) for sessions in a project folder,
+  [gui.md](docs/specs/gui.md) for the GUI.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
