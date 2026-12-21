@@ -1,6 +1,6 @@
 # Project sessions: chatting with an agent in a project
 
-Status: Accepted
+Status: Accepted (revision 1)
 Date: 2026-12-21
 
 A project becomes a third kind of space, beside workspaces and bots, so a session can run in the project folder.
@@ -49,23 +49,34 @@ script and `repositories/`.
 
 - Wherever a command or request takes a space (`<space>` in `dk session new` and `dk session ls`, `<target>` in
   `dk acp`, the `space` of a request), `project:<name|path>` names a project: its name or its path, resolved as in
-  spaces.md's "Names and IDs" (an ambiguous name fails listing both paths).
+  spaces.md's "Names and IDs" (an ambiguous name fails listing both paths). Its label, in `dk session ls` and
+  wherever docket names a space, is `project:<name>`. With `project:<…>`, `--project` is ignored, as with `bot:`.
+- A name that matches no project in the inventory fails as for workspace commands: `no project named <name> in the
+  inventory`. A path, or a name that matches only unavailable projects, names a project that may be unavailable
+  (see Starting and running).
 - `dk acp` without a target, and every other command that finds its space from the current directory, look upward:
   a folder with `.docket/workspace.toml` on the way gives that workspace, wherever it is; otherwise the nearest
   folder with `bot.toml` or `docket.toml` gives that bot or project. A `docket.toml` folder that the inventory does
   not match is no space: the command fails with `<path> is not in the inventory; run dk init there`.
+  A folder with both `bot.toml` and `docket.toml` gives the bot. A `bot.toml` folder is a space as before, whether
+  or not the inventory matches it.
 
 ### Starting and running (NORMATIVE)
 
 - A project session starts only when the project is available: matched by the inventory, its folder present, with
-  `docket.toml`. Otherwise it fails: `project <name> is unavailable: <reason>`.
+  `docket.toml`. Otherwise it fails: `project <name> is unavailable: <reason>`, where the reason is
+  `not in the inventory`, `<path> does not exist` or `no docket.toml`. Resuming an `interrupted` session and forking
+  one count as starting a session, as in projects.md's "States".
 - It needs no readable `docket.toml`, except for its launcher: when `docket.toml` cannot be read and the harness's
   launcher does not come from the user configuration or the built-in ones, it fails naming the setting, as in
   projects.md's "When the project is unreadable". Its harness is `--harness`, else the project's `harness` when
   `docket.toml` can be read, else the user configuration's, else `claude`.
 - Launchers resolve as for a workspace: the project's `docket.toml`, the user configuration, the built-in ones.
-- Starting it takes the project's `.docket/lock` as spaces.md's "Locks" says for any space, creating `.docket/`
-  when it is missing. Its records and logs are in `<project>/.docket/sessions/`, as in any space.
+- Starting it checks that the project is available, then takes the project's `.docket/lock` as spaces.md's "Locks"
+  says for any space, creating `.docket/` when it is missing but never the project folder, and checks again holding
+  the lock. Its records and logs are in `<project>/.docket/sessions/`, as in any space.
+- When the project folder is the root of a git working tree, starting a session adds `/.docket/` to its
+  `info/exclude` unless it is there, so the session's files stay out of `git status`.
 - The launcher runs in the project folder with spaces.md's variables set as follows:
 
   | Variable | Value |
@@ -78,7 +89,11 @@ script and `repositories/`.
 
   The others (`DOCKET_HARNESS`, `DOCKET_SESSION`, `DOCKET_STARTED_BY`) are as for any session.
 - Everything spaces.md says of sessions holds for project sessions: several at once, forks, `dk session open`, `dk
-  acp` attaching, exports, logs. A project has no main session.
+  acp` attaching, exports, logs. A project has no main session. `dk session open` hands over a project session
+  while its folder exists.
+- `harness_ls` for a project space lists the user's and the built-in harnesses when `docket.toml` cannot be read,
+  and its default is the harness a new session would get.
+- `dk project ls` counts a project's own sessions that are not `ended` in its `sessions`, with its workspaces'.
 - `dk serve` finds project sessions through the inventory, as it finds bots' sessions. Session IDs and handles are
   looked up across them too.
 
@@ -86,7 +101,13 @@ script and `repositories/`.
 
 - A project session that is running when its project becomes unavailable (its folder is removed, its `docket.toml`
   is removed, or the inventory no longer matches it) keeps running. `dk session ls` lists it, and `dk session send`,
-  `read`, `wait`, `answer` and `stop` work on it; a new session there fails as above.
+  `read`, `wait`, `answer` and `stop` work on it; a new session there fails as above, and so does resuming or forking
+  one.
+- `dk serve` finds a session it already holds by its ID or handle, whatever its state, until it restarts, even when
+  its project is unavailable. `dk session ls` without a space lists such sessions under their project's label;
+  `dk session ls project:<…>` naming an unavailable project fails as a new session there would.
+- When the project folder no longer exists, docket writes no session record or log into it, so it never makes the
+  folder again; the session's state is kept in `dk serve` and the first skipped write is noted in `serve.log`.
 - After `dk serve` restarts, sessions of a project the inventory does not match are not found, as for a bot.
 - Nothing docket does deletes a project or its sessions; deleting a workspace does not touch them.
 
@@ -95,17 +116,18 @@ script and `repositories/`.
 - An event of a project session has `space` `{"kind": "project", "name": <name>, "dir": <folder>, "project":
   <folder>, "created_by": null}`.
 - `[[on]]` handlers in the project's `docket.toml` run for events of its project sessions, as for its workspaces'.
-  When `docket.toml` cannot be read, its handlers are skipped and that is written to `serve.log`; the user
-  configuration's still run.
-- An export of a project session has `space.kind` `project` and `space.record` `docket.toml` as JSON, or `null`
-  when it cannot be read, and no `repos`.
+  When `docket.toml` exists but cannot be read, its handlers are skipped and that is written to `serve.log`, one
+  line per event; when it is missing, they are skipped without a note. The user configuration's still run.
+- An export of a project session has `space.kind` `project` and `space.record` `docket.toml` as JSON (the file's
+  own tables and values), or `null` when it is missing or the project is unreadable as projects.md defines it, and
+  no `repos`.
 
 ### The GUI (NORMATIVE)
 
 These change [gui.md](gui.md):
 
 - The `watch` snapshot gives each available project `sessions`, a list of `SESSION`; an unavailable project has
-  none, as it has no workspaces.
+  `sessions: []`, as it has no workspaces, so its sessions are shown neither in the sidebar nor in "Needs you".
 - The sidebar lists a project's sessions under it, above its workspaces. The project's row shows the busiest of its
   own sessions (waiting over working over idle), as a bot's does.
 - The project tab has "New session": a prompt and a harness from `harness_ls` for the project space, as for a
@@ -127,8 +149,13 @@ Every NORMATIVE requirement gets a test, with the real `dk` and the fake agent a
   `docket.toml` folder outside the inventory
 - `dk acp` without a target in a project folder; a fork and `dk session open` in a project
 - an agent in a project session running `dk ws new`, creating a workspace in that project with `created_by` `me`
-- a running project session after its folder's `docket.toml` is removed: listed, sent to, stopped; a new one
-  refused
+- a running project session after its folder's `docket.toml` is removed: listed, sent to, stopped; a new one,
+  a resume and a fork refused; after its folder is removed: still stopped, and the folder not made again; after
+  `dk serve` restarts, not found
+- `/.docket/` added to `info/exclude` in a single-repository project; `harness_ls` in an unreadable project;
+  `dk project ls` counting project sessions
+- the test of an agent running `dk ws new` uses a fake agent prompt, `sh <command>`, that runs the command in the
+  session's folder with its environment
 - events with the project `space`; a handler in `docket.toml` run, skipped when the file is unreadable; an export
 - the snapshot's project `sessions`; Playwright: the sidebar row with its activity, "New session" from the project
   tab, a project session in "Needs you"
@@ -145,4 +172,11 @@ None.
 
 ## Changes
 
+- 2026-12-21, revision 1, approved by the user on 2026-12-21, from the builder's review: unavailable projects are
+  reported with their reason, and a resume or fork counts as a start; the lock never makes the project folder again;
+  sessions an unavailable project leaves running are found until `dk serve` restarts, and no file is written into a
+  removed folder; a folder with `bot.toml` and `docket.toml` gives the bot, and bots outside the inventory stay
+  spaces; `/.docket/` goes into `info/exclude`; the label `project:<name>`; exports, handler notes, `harness_ls` and
+  `dk project ls` made precise; the snapshot keeps `sessions: []` for an unavailable project; the fake agent's
+  `sh` prompt for the test. spaces.md and gui.md point here.
 - 2026-12-21: first draft; accepted the same day.

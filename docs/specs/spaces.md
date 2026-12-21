@@ -636,6 +636,10 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-21: [project-sessions.md](project-sessions.md) makes a project a third kind of space: Terms, the
+  `<space>` of commands and requests (`project:<name|path>`), Locks (a session start takes the project's lock),
+  the launcher variables (`DOCKET_KIND` `project`), Events, Session exports and how `dk acp` finds its space from
+  the current directory. Where the two differ, project-sessions.md holds.
 - 2026-12-21: [projects.md](projects.md) replaces parts of this spec: Terms, Names and IDs, the project half of On
   disk, Projects and workspaces, Creating a workspace, Overlays, Port offsets, where sessions start in The host,
   Events, step 6 of Deleting a workspace and Session exports. Where the two differ, projects.md holds.
