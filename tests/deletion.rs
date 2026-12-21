@@ -1,0 +1,365 @@
+//! docs/specs/projects.md: Removing checkouts, Deleting a workspace, and When the project is unreadable.
+
+mod common;
+use common::{git, Env};
+use std::path::Path;
+use std::time::Duration;
+
+fn record(dir: &Path) -> toml::Value {
+    toml::from_str(&std::fs::read_to_string(dir.join(".docket/workspace.toml")).unwrap()).unwrap()
+}
+
+fn write_ignored(p: &Path, text: &str) {
+    std::fs::write(p, text).unwrap();
+}
+
+fn break_project(p: &Path) -> String {
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(p.join("docket.toml"), format!("{t}\nfrobnicate = 1\n")).unwrap();
+    t
+}
+
+#[test]
+fn dk_ws_rm_by_slug_and_by_path_and_refusing_other_folders() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "a"]).ok();
+    e.dk_in(&p, &["ws", "new", "b"]).ok();
+    e.dk_in(&p, &["ws", "rm", "a"]).ok();
+    assert!(!p.join("workspaces/a").exists());
+    // A relative path, from the project.
+    e.dk_in(&p, &["ws", "rm", "workspaces/b"]).ok();
+    assert!(!p.join("workspaces/b").exists());
+    // "." in the project folder, and a plain folder.
+    let out = e.dk_in(&p, &["ws", "rm", "."]);
+    out.fails();
+    assert_eq!(
+        out.stderr.trim(),
+        format!("dk: {} is not a workspace", p.display())
+    );
+    let plain = p.join("workspaces/plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("notes.txt"), "mine").unwrap();
+    let out = e.dk_in(&p, &["ws", "rm", plain.to_str().unwrap()]);
+    out.fails();
+    assert!(out
+        .stderr
+        .contains(&format!("{} is not a workspace", plain.display())));
+    assert!(plain.join("notes.txt").exists());
+    let out = e.dk_in(&p, &["ws", "rm", "plain"]);
+    assert!(out.stderr.contains("is not a workspace"), "{}", out.stderr);
+    // A slug nobody has, and no folder.
+    let out = e.dk_in(&p, &["ws", "rm", "nope"]);
+    assert!(
+        out.stderr
+            .contains(&format!("no workspace nope in {}", p.display())),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn leftover_folders_from_step_two_are_removed_even_in_an_unreadable_project() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "first"]).ok();
+    let clone = p.join("repositories/api");
+    // Only .docket/.
+    let lo = p.join("workspaces/lo");
+    std::fs::create_dir_all(lo.join(".docket")).unwrap();
+    // A .git file naming a worktree entry that points back (the "." checkout's start).
+    let lo2 = p.join("workspaces/lo2");
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--no-checkout",
+            "--detach",
+            lo2.to_str().unwrap(),
+        ],
+    );
+    std::fs::create_dir_all(lo2.join(".docket")).unwrap();
+    let saved = break_project(&p);
+    e.dk_in(&p, &["ws", "rm", "lo"]).ok();
+    assert!(!lo.exists());
+    let out = e.dk_in(&p, &["ws", "rm", lo2.to_str().unwrap()]);
+    out.ok();
+    assert!(!lo2.exists());
+    assert!(!git(&clone, &["worktree", "list"]).contains("lo2"));
+    // dk ws ls there lists the workspace and the reason.
+    let ls = e.dk_in(&p, &["ws", "ls", "--project", p.to_str().unwrap()]);
+    ls.ok();
+    assert!(
+        ls.stdout.contains("unreadable") && ls.stdout.contains("frobnicate"),
+        "{}",
+        ls.stdout
+    );
+    assert!(ls.stdout.contains("first"), "{}", ls.stdout);
+    std::fs::write(p.join("docket.toml"), saved).unwrap();
+    // A .git file whose entry does not point back is refused.
+    let lo3 = p.join("workspaces/lo3");
+    std::fs::create_dir_all(&lo3).unwrap();
+    std::fs::write(
+        lo3.join(".git"),
+        format!("gitdir: {}/.git/worktrees/first\n", clone.display()),
+    )
+    .unwrap();
+    let out = e.dk_in(&p, &["ws", "rm", "lo3"]);
+    assert!(out.stderr.contains("is not a workspace"), "{}", out.stderr);
+    assert!(lo3.exists());
+}
+
+#[test]
+fn an_unreadable_project_stops_deletion_at_its_hooks_unless_forced() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "a"]).ok();
+    e.dk_in(&p, &["ws", "new", "b"]).ok();
+    break_project(&p);
+    let out = e.dk_in(&p, &["ws", "rm", "a"]);
+    out.fails();
+    assert!(
+        out.stderr
+            .contains("the project's before_delete hooks cannot be read"),
+        "{}",
+        out.stderr
+    );
+    let a = p.join("workspaces/a");
+    assert_eq!(record(&a)["state"].as_str(), Some("deleting"));
+    e.dk_in(&p, &["ws", "rm", "a", "--force"]).ok();
+    assert!(!a.exists());
+    e.dk_in(
+        &p,
+        &[
+            "ws",
+            "rm",
+            p.join("workspaces/b").to_str().unwrap(),
+            "--force",
+        ],
+    )
+    .ok();
+    assert!(!p.join("workspaces/b").exists());
+    assert!(git(&p.join("repositories/api"), &["branch", "--list", "a", "b"]).is_empty());
+}
+
+#[test]
+fn checkouts_mid_merge_rebase_bisect_and_locked_are_removed_with_their_branches() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let clone = p.join("repositories/api");
+    for s in ["merge", "rebase", "bisect", "locked"] {
+        e.dk_in(&p, &["ws", "new", s]).ok();
+    }
+    let c = |s: &str| p.join(format!("workspaces/{s}/api"));
+    // Two conflicting commits.
+    let conflict = |dir: &Path, other: &str| {
+        git(dir, &["checkout", "-q", "-b", other]);
+        write_ignored(&dir.join("README.md"), "theirs\n");
+        git(dir, &["commit", "-q", "-am", "theirs"]);
+        git(dir, &["checkout", "-q", "-"]);
+        write_ignored(&dir.join("README.md"), "ours\n");
+        git(dir, &["commit", "-q", "-am", "ours"]);
+    };
+    conflict(&c("merge"), "m-other");
+    let _ = std::process::Command::new("git")
+        .args(["merge", "m-other"])
+        .current_dir(c("merge"))
+        .output();
+    assert!(!git(&c("merge"), &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_empty());
+    conflict(&c("rebase"), "r-other");
+    let _ = std::process::Command::new("git")
+        .args(["rebase", "r-other"])
+        .current_dir(c("rebase"))
+        .output();
+    git(&c("bisect"), &["bisect", "start"]);
+    git(&c("bisect"), &["bisect", "bad"]);
+    git(&clone, &["worktree", "lock", c("locked").to_str().unwrap()]);
+    for s in ["merge", "rebase", "bisect", "locked"] {
+        let out = e.dk_in(&p, &["ws", "rm", s]);
+        out.ok();
+        assert!(!p.join(format!("workspaces/{s}")).exists(), "{s}");
+        assert!(
+            git(&clone, &["branch", "--list", s]).is_empty(),
+            "branch {s} deleted"
+        );
+    }
+    assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn branches_missing_checked_out_elsewhere_and_a_missing_clone() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api", "web"]);
+    let clone = p.join("repositories/api");
+    e.dk_in(&p, &["ws", "new", "gone", "--repo", "api"]).ok();
+    e.dk_in(&p, &["ws", "new", "busy", "--repo", "api"]).ok();
+    e.dk_in(&p, &["ws", "new", "lost", "--repo", "api", "--repo", "web"])
+        .ok();
+    // A branch that is not there any more is skipped.
+    git(
+        &p.join("workspaces/gone/api"),
+        &["checkout", "-q", "--detach"],
+    );
+    git(&clone, &["branch", "-D", "gone"]);
+    e.dk_in(&p, &["ws", "rm", "gone"]).ok();
+    assert!(!p.join("workspaces/gone").exists());
+    // A branch checked out in another worktree (the clone) is kept, with its message.
+    git(
+        &p.join("workspaces/busy/api"),
+        &["checkout", "-q", "--detach"],
+    );
+    git(&clone, &["checkout", "-q", "busy"]);
+    let out = e.dk_in(&p, &["ws", "rm", "busy"]);
+    out.ok();
+    assert!(
+        out.stdout.contains(&format!(
+            "kept branch busy of api: it is checked out in {}",
+            clone.display()
+        )),
+        "{}",
+        out.stdout
+    );
+    assert!(!git(&clone, &["branch", "--list", "busy"]).is_empty());
+    git(&clone, &["checkout", "-q", "main"]);
+    // A clone that is gone: its checkout removed directly, with a warning.
+    let web = p.join("repositories/web");
+    let moved = e.root().join("web-moved");
+    std::fs::rename(&web, &moved).unwrap();
+    let out = e.dk_in(&p, &["ws", "rm", "lost"]);
+    out.ok();
+    assert!(
+        out.stdout.contains(&format!(
+            "clone {} of web is missing; removed its checkout",
+            web.display()
+        )),
+        "{}",
+        out.stdout
+    );
+    assert!(!p.join("workspaces/lost").exists());
+    assert!(git(&clone, &["branch", "--list", "lost"]).is_empty());
+}
+
+#[test]
+fn a_rerun_finishes_a_dot_checkout_whose_branch_is_already_deleted() {
+    let e = Env::serving();
+    let bare = e.remote("app");
+    let clone = e.root().join("app");
+    git(
+        &e.root(),
+        &[
+            "clone",
+            "-q",
+            &format!("file://{bare}"),
+            clone.to_str().unwrap(),
+        ],
+    );
+    e.dk_in(&clone, &["init"]).ok();
+    e.dk_in(&clone, &["ws", "new", "w"]).ok();
+    let w = e.root().join("app-workspaces/w");
+    // As if dk serve stopped after step 2 of Removing checkouts: deleting, HEAD detached, the branch deleted.
+    let mut r = record(&w);
+    r["state"] = toml::Value::String("deleting".into());
+    std::fs::write(
+        w.join(".docket/workspace.toml"),
+        toml::to_string(&r).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(w.join(".docket/removing"), "").unwrap();
+    let head = git(&w, &["rev-parse", "HEAD"]);
+    git(&w, &["update-ref", "--no-deref", "HEAD", &head]);
+    git(&clone, &["branch", "-D", "w"]);
+    e.dk_in(&clone, &["ws", "rm", "w"]).ok();
+    assert!(!w.exists());
+    assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 1);
+}
+
+fn hanging_serve(e: &mut Env) {
+    e.kill_serve();
+    let fake = e.fake_git_dir();
+    let path = e.path_with(&fake);
+    e.start_serve_with(&[("PATH", &path)]);
+}
+
+#[test]
+fn dk_ws_rm_waits_past_ten_seconds_for_a_creation() {
+    let mut e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    hanging_serve(&mut e);
+    std::fs::write(e.root().join("hang-fetch"), "").unwrap();
+    let create = e.spawn_dk_out(&p, &["ws", "new", "w"]);
+    e.until("the fetch", || e.root().join("fetch-hanging").exists());
+    let rm = e.spawn_dk_out(&p, &["ws", "rm", "w"]);
+    // DOCKET_TIMEOUT_SCALE makes 10 seconds 0.5; it waits well past that.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(p.join("workspaces/w").exists());
+    std::fs::remove_file(e.root().join("hang-fetch")).unwrap();
+    assert!(create.wait_with_output().unwrap().status.success());
+    let out = rm.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!p.join("workspaces/w").exists());
+}
+
+#[test]
+fn dk_ws_rm_waiting_on_a_creation_that_rolls_back_finds_no_workspace() {
+    let mut e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    hanging_serve(&mut e);
+    std::fs::write(e.root().join("hang-fetch"), "").unwrap();
+    std::fs::write(e.root().join("fail-fetch"), "").unwrap();
+    let create = e.spawn_dk_out(&p, &["ws", "new", "w"]);
+    e.until("the fetch", || e.root().join("fetch-hanging").exists());
+    let rm = e.spawn_dk_out(&p, &["ws", "rm", "w"]);
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::remove_file(e.root().join("hang-fetch")).unwrap();
+    let c = create.wait_with_output().unwrap();
+    assert!(!c.status.success());
+    assert!(String::from_utf8_lossy(&c.stderr).contains("fetch failed"));
+    let out = rm.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains(&format!("no workspace w in {}", p.display())),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!p.join("workspaces/w").exists());
+}
+
+#[test]
+fn sessions_and_dk_ws_show_in_an_unreadable_project() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(
+        p.join("docket.toml"),
+        format!(
+            "harness = \"projects\"\n{t}\n[launchers]\nprojects = {{ acp = [\"/nowhere\"] }}\n"
+        ),
+    )
+    .unwrap();
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    break_project(&p);
+    // The user's harness and launcher, not the project's.
+    let id = Env::id(&e.dk_in(&p, &["session", "new", "w"]));
+    assert_eq!(
+        e.record(&p.join("workspaces/w"), &id)["harness"].as_str(),
+        Some("fake")
+    );
+    // A harness nobody but the project has: the reason the project is unreadable.
+    let out = e.dk_in(&p, &["session", "new", "w", "--harness", "projects"]);
+    out.fails();
+    assert!(out.stderr.contains("frobnicate"), "{}", out.stderr);
+    let show = e.dk_in(&p, &["ws", "show", "w"]);
+    show.ok();
+    assert!(
+        show.stdout.contains("state = \"active\""),
+        "{}",
+        show.stdout
+    );
+}

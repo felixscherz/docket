@@ -251,6 +251,8 @@ pub fn handle_of(id: &str) -> String {
 
 /// The launcher for a harness in a space: the bot's, the project's, the user's, then the built-in one.
 pub fn resolve_launcher(space: &Space, harness: &str) -> Result<Launcher> {
+    // An unreadable project's launchers are ignored; its reason is the error when nothing else has one.
+    let mut unreadable = None;
     match space.kind {
         Kind::Bot => {
             if let Ok(b) = config::load_bot(&space.dir) {
@@ -261,14 +263,25 @@ pub fn resolve_launcher(space: &Space, harness: &str) -> Result<Launcher> {
         }
         Kind::Workspace => {
             if let Some(p) = &space.project {
-                if let Some(l) = config::load_project(p)?.launchers.get(harness) {
-                    return Ok(l.clone().into());
+                match config::load_project(p) {
+                    Ok(pc) => {
+                        if let Some(l) = pc.launchers.get(harness) {
+                            return Ok(l.clone().into());
+                        }
+                    }
+                    Err(e) => unreadable = Some(e),
                 }
             }
         }
     }
     if let Some(l) = config::load_user()?.launchers.get(harness) {
         return Ok(l.clone().into());
+    }
+    if let Some(l) = config::builtin_launcher(harness) {
+        return Ok(l);
+    }
+    if let Some(e) = unreadable {
+        return Err(e);
     }
     config::builtin_launcher(harness).ok_or_else(|| {
         anyhow!(
@@ -286,7 +299,8 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
     let own = match space.kind {
         Kind::Bot => config::load_bot(&space.dir)?.harness,
         Kind::Workspace => match &space.project {
-            Some(p) => config::load_project(p)?.harness,
+            // An unreadable project's harness is ignored.
+            Some(p) => config::load_project(p).ok().and_then(|pc| pc.harness),
             None => None,
         },
     };

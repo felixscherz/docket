@@ -1255,8 +1255,12 @@ pub async fn ws_rm(
             }
         }
         // 4. Hooks.
+        let (hooks, unreadable) = events::hooks_or_unreadable(&space);
+        if let Some(why) = unreadable {
+            failed.push(why);
+        }
         if failed.is_empty() || force {
-            for h in events::hooks_for(&space) {
+            for h in hooks {
                 if let Err(e) = events::run_hook(&space, &h).await {
                     failed.push(format!("{e:#}"));
                     if !force {
@@ -1324,6 +1328,65 @@ pub async fn ws_rm(
         msg.push_str(&format!("\nskipped: {w}"));
     }
     Ok(msg)
+}
+
+/// Remove a folder without a readable `workspace.toml` (a creation stopped in step 2): only when it is directly in
+/// one of the project's workspace folders and holds at most `.docket/` and a `.git` file naming a worktree entry
+/// that points back to it. Removes that worktree from its clone, and deletes no branch.
+pub async fn rm_leftover(project: &Path, dir: &Path) -> Result<String> {
+    let not = || anyhow!("{} is not a workspace", dir.display());
+    let parent = dir.parent().ok_or_else(not)?;
+    if !space::workspace_folders(project)
+        .iter()
+        .any(|f| space::same_path(f, parent))
+    {
+        return Err(not());
+    }
+    let _plock = lock(&project.join(".docket/lock"), "the project").await?;
+    let mut clone = None;
+    for entry in std::fs::read_dir(dir).map_err(|_| not())? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let ft = entry.file_type()?;
+        if name == ".docket" && ft.is_dir() {
+            continue;
+        }
+        if name == ".git" && ft.is_file() {
+            let text = std::fs::read_to_string(entry.path())?;
+            let gitdir = text
+                .trim()
+                .strip_prefix("gitdir:")
+                .map(|g| PathBuf::from(g.trim()))
+                .ok_or_else(not)?;
+            let gitdir = paths::absolute(dir, &gitdir);
+            // <clone>/.git/worktrees/<name>, whose gitdir file points back here.
+            let worktrees = gitdir.parent().ok_or_else(not)?;
+            let dotgit = worktrees.parent().ok_or_else(not)?;
+            if worktrees.file_name().is_none_or(|n| n != "worktrees")
+                || dotgit.file_name().is_none_or(|n| n != ".git")
+            {
+                return Err(not());
+            }
+            let back = std::fs::read_to_string(gitdir.join("gitdir")).map_err(|_| not())?;
+            if !space::same_path(Path::new(back.trim()), &dir.join(".git")) {
+                return Err(not());
+            }
+            clone = Some(dotgit.parent().ok_or_else(not)?.to_path_buf());
+            continue;
+        }
+        return Err(not());
+    }
+    if let Some(c) = &clone {
+        let d = dir.display().to_string();
+        let _ = git(c, &["worktree", "remove", "--force", "--force", &d]).await;
+    }
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).with_context(|| format!("removing {}", dir.display()))?;
+    }
+    if let Some(c) = &clone {
+        let _ = git(c, &["worktree", "prune"]).await;
+    }
+    Ok(format!("removed leftover folder {}", dir.display()))
 }
 
 /// The workspaces' repositories as the `watch` snapshot gives them: `{"<repo>": {"checkout", "branch"}}`.

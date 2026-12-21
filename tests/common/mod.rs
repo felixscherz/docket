@@ -218,7 +218,9 @@ impl Env {
         let script = format!(
             "#!/bin/sh
 if [ \"$1\" = fetch ] && [ -e \"{root}/hang-fetch\" ]; then touch \"{root}/fetch-hanging\"; \
-             while [ -e \"{root}/hang-fetch\" ]; do sleep 0.1; done; fi\nexec \"{real}\" \"$@\"\n",
+             while [ -e \"{root}/hang-fetch\" ]; do sleep 0.1; done; fi\n\
+             if [ \"$1\" = fetch ] && [ -e \"{root}/fail-fetch\" ]; then echo 'fetch failed' >&2; exit 1; fi\n\
+             exec \"{real}\" \"$@\"\n",
             root = self.root().display(),
             real = real.trim()
         );
