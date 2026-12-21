@@ -867,24 +867,26 @@ async fn session_ls(
     };
     let ids = host::session_ids(&cfg);
     let mut out = Vec::new();
-    // Sessions dk serve holds in a project that became unavailable, under their project's label
-    // (docs/specs/project-sessions.md).
-    let mut held: Vec<(Space, Vec<space::SessionRecord>)> = Vec::new();
-    if space.is_none() {
-        for (sp, r) in host.held_elsewhere(&spaces).await {
-            match held.iter_mut().find(|(s, _)| s.dir == sp.dir) {
-                Some((_, rs)) => rs.push(r),
-                None => held.push((sp, vec![r])),
-            }
-        }
-    }
-    let listed = spaces
+    // Sessions dk serve holds that the disk does not show, under their space's label: with a listed space, or on
+    // their own when no space was named (docs/specs/project-sessions.md).
+    let found: std::collections::HashSet<String> =
+        space::all_session_ids(&cfg).into_iter().collect();
+    let mut listed: Vec<(Space, Vec<space::SessionRecord>)> = spaces
         .into_iter()
         .map(|sp| {
             let rs = sp.records();
             (sp, rs)
         })
-        .chain(held);
+        .collect();
+    for (sp, r) in host.held_missing(&found).await {
+        if let Some((_, rs)) = listed.iter_mut().find(|(s, _)| s.dir == sp.dir) {
+            if !rs.iter().any(|x| x.id == r.id) {
+                rs.push(r);
+            }
+        } else if space.is_none() {
+            listed.push((sp, vec![r]));
+        }
+    }
     for (sp, records) in listed {
         let list: Vec<Value> = records
             .iter()
@@ -1100,9 +1102,17 @@ async fn watch(
 }
 
 /// The sessions of a space that have not ended, as `dk session ls` gives them, with their open request.
+/// Sessions `dk serve` holds whose space's folder is `sp`'s but whose record the disk does not show are added.
 async fn space_sessions(host: &Arc<Host>, sp: &space::Space, ids: &[String]) -> Vec<Value> {
     let mut out = Vec::new();
-    for r in sp.records().iter().filter(|r| r.state != "ended") {
+    let mut records = sp.records();
+    let found: std::collections::HashSet<String> = records.iter().map(|r| r.id.clone()).collect();
+    for (held, r) in host.held_missing(&found).await {
+        if held.dir == sp.dir && held.kind == sp.kind {
+            records.push(r);
+        }
+    }
+    for r in records.iter().filter(|r| r.state != "ended") {
         let mut v = host::session_summary(
             sp,
             r,

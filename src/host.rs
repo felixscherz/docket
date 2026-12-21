@@ -564,17 +564,17 @@ impl Host {
         Ok(s)
     }
 
-    /// The sessions `dk serve` holds in a project that is no longer among the available spaces
-    /// (docs/specs/project-sessions.md, "When the project becomes unavailable").
-    pub async fn held_elsewhere(&self, available: &[Space]) -> Vec<(Space, SessionRecord)> {
+    /// The sessions `dk serve` holds that are not among `found` (the ones read from disk): until it restarts, it
+    /// finds every session it holds, whatever became of its space (docs/specs/project-sessions.md, "When the
+    /// project becomes unavailable").
+    pub async fn held_missing(
+        &self,
+        found: &std::collections::HashSet<String>,
+    ) -> Vec<(Space, SessionRecord)> {
         let list: Vec<Arc<Sess>> = self.sessions.lock().unwrap().values().cloned().collect();
         let mut out = Vec::new();
         for s in list {
-            if s.space.kind == Kind::Project
-                && !available
-                    .iter()
-                    .any(|a| a.kind == Kind::Project && a.dir == s.space.dir)
-            {
+            if !found.contains(&s.id) {
                 out.push((s.space.clone(), s.record().await));
             }
         }
@@ -582,17 +582,18 @@ impl Host {
         out
     }
 
-    /// A session by ID or handle: in every available space, and among those `dk serve` holds in a project that
-    /// became unavailable.
+    /// A session by ID or handle: in every available space, and among the sessions `dk serve` holds that the disk
+    /// does not show.
     pub async fn find_session(
         &self,
         cfg: &config::UserConfig,
         id: &str,
     ) -> Result<(Space, SessionRecord)> {
+        let found: std::collections::HashSet<String> =
+            space::all_session_ids(cfg).into_iter().collect();
         let mut hits = space::session_hits(cfg, id);
-        let available = space::all_spaces(cfg);
         hits.extend(
-            self.held_elsewhere(&available)
+            self.held_missing(&found)
                 .await
                 .into_iter()
                 .filter(|(_, r)| r.id.starts_with(id)),
