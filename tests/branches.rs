@@ -632,7 +632,7 @@ fn a_stale_worktree_entry_is_pruned_and_unrelated_history_has_no_base_commit() {
     );
     std::fs::remove_dir_all(&gone).unwrap();
     e.dk_in(&p, &["ws", "new", "s", "--repo", "api=stale"]).ok();
-    // An orphan branch: no merge base, so neither base nor base_commit.
+    // An orphan branch: no merge base, so base is recorded and base_commit left empty.
     let src = src(&e, "api");
     git(&src, &["checkout", "-q", "--orphan", "orphan"]);
     git(&src, &["rm", "-q", "-rf", "."]);
@@ -645,5 +645,5 @@ fn a_stale_worktree_entry_is_pruned_and_unrelated_history_has_no_base_commit() {
         .ok();
     let r = record(&p.join("workspaces/o"));
     assert_eq!(s(repo(&r, "api"), "base_commit"), "");
-    assert_eq!(s(repo(&r, "api"), "base"), "");
+    assert_eq!(s(repo(&r, "api"), "base"), "main");
 }

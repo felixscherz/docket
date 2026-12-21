@@ -447,10 +447,6 @@ async fn make_checkout(
                 .unwrap_or_default(),
             _ => String::new(),
         };
-        if base_commit.is_empty() {
-            // Without a merge base, neither is recorded.
-            ws.repos.entry(repo.clone()).or_default().base = String::new();
-        }
     } else {
         let branch = how.new_name;
         let base = find_base(clone, repo, how.base, pc_base.as_deref(), origin).await?;
