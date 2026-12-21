@@ -193,7 +193,17 @@ pub fn model_of(v: &Value) -> Option<Value> {
     None
 }
 
+/// The space folder of a session's log, `<space>/.docket/sessions/<id>.jsonl`, when it is gone: nothing is written.
+fn space_gone(log: &Path) -> bool {
+    log.ancestors()
+        .nth(3)
+        .is_some_and(|d| !d.as_os_str().is_empty() && space::gone(d))
+}
+
 fn log_entry(path: &Path, dir: &str, message: &Value) {
+    if space_gone(path) {
+        return;
+    }
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -208,6 +218,9 @@ fn log_entry(path: &Path, dir: &str, message: &Value) {
 }
 
 fn log_note(path: &Path, note: &str) {
+    if space_gone(path) {
+        return;
+    }
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -244,9 +257,25 @@ fn cap(caps: &Value, path: &[&str]) -> bool {
 
 pub fn handle_of(id: &str) -> String {
     let all = config::load_user()
-        .map(|c| space::all_session_ids(&c))
+        .map(|c| session_ids(&c))
         .unwrap_or_default();
     crate::names::handle(id, &all)
+}
+
+/// The IDs of every session this `dk serve` holds, whatever its space has become.
+fn held_ids() -> &'static StdMutex<std::collections::HashSet<String>> {
+    static HELD: std::sync::OnceLock<StdMutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Every session ID handles are counted among: those of every available space, and those `dk serve` holds.
+pub fn session_ids(cfg: &config::UserConfig) -> Vec<String> {
+    let mut ids = space::all_session_ids(cfg);
+    ids.extend(held_ids().lock().unwrap().iter().cloned());
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 /// The launcher for a harness in a space: the bot's, the project's, the user's, then the built-in one.
@@ -531,7 +560,44 @@ impl Host {
             stderr_tail: Arc::default(),
         });
         map.insert(id.to_string(), s.clone());
+        held_ids().lock().unwrap().insert(id.to_string());
         Ok(s)
+    }
+
+    /// The sessions `dk serve` holds in a project that is no longer among the available spaces
+    /// (docs/specs/project-sessions.md, "When the project becomes unavailable").
+    pub async fn held_elsewhere(&self, available: &[Space]) -> Vec<(Space, SessionRecord)> {
+        let list: Vec<Arc<Sess>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let mut out = Vec::new();
+        for s in list {
+            if s.space.kind == Kind::Project
+                && !available
+                    .iter()
+                    .any(|a| a.kind == Kind::Project && a.dir == s.space.dir)
+            {
+                out.push((s.space.clone(), s.record().await));
+            }
+        }
+        out.sort_by(|a, b| a.1.created.cmp(&b.1.created).then(a.1.id.cmp(&b.1.id)));
+        out
+    }
+
+    /// A session by ID or handle: in every available space, and among those `dk serve` holds in a project that
+    /// became unavailable.
+    pub async fn find_session(
+        &self,
+        cfg: &config::UserConfig,
+        id: &str,
+    ) -> Result<(Space, SessionRecord)> {
+        let mut hits = space::session_hits(cfg, id);
+        let available = space::all_spaces(cfg);
+        hits.extend(
+            self.held_elsewhere(&available)
+                .await
+                .into_iter()
+                .filter(|(_, r)| r.id.starts_with(id)),
+        );
+        space::pick_session(hits, id)
     }
 
     /// The open request of a session as `{rid, method, params}`, or null, without making a runtime for it.
