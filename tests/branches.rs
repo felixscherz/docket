@@ -580,3 +580,70 @@ fn a_gitlab_mr_is_read_with_glab() {
         format!("dk: cannot read {gh_url}: app's forge is glab")
     );
 }
+
+#[test]
+fn a_clone_without_origin_uses_local_branches() {
+    let e = Env::serving();
+    let local = e.root().join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    git(&local, &["init", "-q", "-b", "trunk"]);
+    std::fs::write(local.join("a.txt"), "a").unwrap();
+    git(&local, &["add", "."]);
+    git(&local, &["commit", "-q", "-m", "a"]);
+    git(&local, &["branch", "dev"]);
+    let p = e.root().join("proj");
+    std::fs::create_dir_all(&p).unwrap();
+    e.dk_in(&p, &["init", "--no-repo"]).ok();
+    e.dk_in(&p, &["repo", "add", local.to_str().unwrap()]).ok();
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let r = record(&p.join("workspaces/w"));
+    assert_eq!(
+        s(repo(&r, "local"), "base"),
+        "trunk",
+        "the branch the clone has checked out"
+    );
+    e.dk_in(&p, &["ws", "new", "d", "--base", "dev"]).ok();
+    let r = record(&p.join("workspaces/d"));
+    assert_eq!(s(repo(&r, "local"), "base"), "dev");
+    git(&local, &["checkout", "-q", "--detach"]);
+    let out = e.dk_in(&p, &["ws", "new", "x"]);
+    out.fails();
+    assert!(
+        out.stderr
+            .contains("local's clone has no branch checked out; name one with --base"),
+        "{}",
+        out.stderr
+    );
+    assert!(!p.join("workspaces/x").exists());
+}
+
+#[test]
+fn a_stale_worktree_entry_is_pruned_and_unrelated_history_has_no_base_commit() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let clone = p.join("repositories/api");
+    push_commit(&e, "api", "stale", "s.txt");
+    git(&clone, &["fetch", "-q", "origin"]);
+    git(&clone, &["branch", "stale", "origin/stale"]);
+    let gone = e.root().join("gone");
+    git(
+        &clone,
+        &["worktree", "add", "-q", gone.to_str().unwrap(), "stale"],
+    );
+    std::fs::remove_dir_all(&gone).unwrap();
+    e.dk_in(&p, &["ws", "new", "s", "--repo", "api=stale"]).ok();
+    // An orphan branch: no merge base, so neither base nor base_commit.
+    let src = src(&e, "api");
+    git(&src, &["checkout", "-q", "--orphan", "orphan"]);
+    git(&src, &["rm", "-q", "-rf", "."]);
+    std::fs::write(src.join("o.txt"), "o").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-q", "-m", "o"]);
+    git(&src, &["push", "-q", &bare(&e, "api"), "orphan"]);
+    git(&src, &["checkout", "-q", "main"]);
+    e.dk_in(&p, &["ws", "new", "o", "--repo", "api=orphan"])
+        .ok();
+    let r = record(&p.join("workspaces/o"));
+    assert_eq!(s(repo(&r, "api"), "base_commit"), "");
+    assert_eq!(s(repo(&r, "api"), "base"), "");
+}

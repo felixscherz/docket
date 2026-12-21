@@ -40,6 +40,110 @@ struct Plan {
     repo: String,
     clone: PathBuf,
     checkout: String,
+    include: Vec<String>,
+}
+
+/// Step 5 for one repository: copy the ignored, untracked files its patterns select from the clone into the checkout.
+async fn copy_included(
+    project: &Path,
+    pc: &config::ProjectConfig,
+    dir: &Path,
+    plan: &Plan,
+) -> Result<()> {
+    let clone = &plan.clone;
+    let mut patterns = std::fs::read_to_string(clone.join(".worktreeinclude")).unwrap_or_default();
+    if !patterns.is_empty() && !patterns.ends_with('\n') {
+        patterns.push('\n');
+    }
+    for p in &plan.include {
+        patterns.push_str(p);
+        patterns.push('\n');
+    }
+    if patterns.trim().is_empty() {
+        return Ok(());
+    }
+    let file = dir.join(format!(".docket/include-{}", plan.repo));
+    std::fs::write(&file, &patterns)?;
+    let from = format!("--exclude-from={}", file.display());
+    let listed = async {
+        let standard = git_z(
+            clone,
+            &[
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+            ],
+        )
+        .await?;
+        let selected = git_z(clone, &["ls-files", "-z", "--others", "--ignored", &from]).await?;
+        anyhow::Ok((standard, selected))
+    }
+    .await;
+    let _ = std::fs::remove_file(&file);
+    let (standard, selected) =
+        listed.with_context(|| format!("listing the included files of {}", plan.repo))?;
+    let standard: std::collections::HashSet<String> = standard.into_iter().collect();
+    // Never copied: the project's .docket/ and workspace folders inside the clone.
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut skip = vec![
+        canon(&project.join(".docket")),
+        canon(&pc.workspaces_dir(project)),
+    ];
+    skip.extend(space::workspace_folders(project));
+    let clone_c = canon(clone);
+    let target = space::checkout_path(dir, &plan.checkout);
+    for entry in selected {
+        if entry.ends_with('/') || !standard.contains(&entry) {
+            continue;
+        }
+        let src = clone_c.join(&entry);
+        if skip.iter().any(|s| src.starts_with(s)) {
+            continue;
+        }
+        let dst = target.join(&entry);
+        if dst.symlink_metadata().is_ok() {
+            bail!(
+                "cannot copy {entry} into the checkout of {}: it exists there",
+                plan.repo
+            );
+        }
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let meta = src.symlink_metadata()?;
+        if meta.file_type().is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&src)?, &dst)
+                .with_context(|| format!("copying {entry} of {}", plan.repo))?;
+        } else {
+            // std::fs::copy keeps the mode, and clones the file where the file system can.
+            std::fs::copy(&src, &dst)
+                .with_context(|| format!("copying {entry} of {}", plan.repo))?;
+        }
+    }
+    Ok(())
+}
+
+/// `git` with `-z` output, split into entries.
+async fn git_z(dir: &Path, args: &[&str]) -> Result<Vec<String>> {
+    let out = tokio::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .await?;
+    if !out.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// Step 2: create the workspace folder and its record, holding the project's lock; the workspace's lock is held
@@ -311,6 +415,10 @@ async fn make_checkout(
                 .unwrap_or_default(),
             _ => String::new(),
         };
+        if base_commit.is_empty() {
+            // Without a merge base, neither is recorded.
+            ws.repos.entry(repo.clone()).or_default().base = String::new();
+        }
     } else {
         let branch = how.new_name;
         let base = find_base(clone, repo, how.base, pc_base.as_deref(), origin).await?;
@@ -607,6 +715,7 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
             repo: r.clone(),
             clone: pc.repo_path(project, r),
             checkout: pc.checkout(r),
+            include: pc.repos[r].include.clone(),
         });
     }
     let slug = match (&args.slug, pr_number) {
@@ -648,6 +757,10 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
                 pr: args.pr.is_some() && p.repo == wanted[0].0,
             };
             make_checkout(&dir, &mut ws, p, &how, &out).await?;
+        }
+        // Step 5.
+        for p in &plans {
+            copy_included(project, &pc, &dir, p).await?;
         }
         Ok(())
     }
@@ -736,6 +849,7 @@ pub async fn ws_add(
             repo: r.clone(),
             clone: pc.repo_path(project, r),
             checkout: pc.checkout(r),
+            include: pc.repos[r].include.clone(),
         });
     }
     let mut ws = before.clone();
@@ -769,6 +883,9 @@ pub async fn ws_add(
                 pr: false,
             };
             make_checkout(&space.dir, &mut ws, p, &how, &out).await?;
+        }
+        for p in &plans {
+            copy_included(project, &pc, &space.dir, p).await?;
         }
         Ok(())
     }
