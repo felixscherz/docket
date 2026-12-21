@@ -1223,7 +1223,10 @@ async fn snapshot(host: &Arc<Host>) -> Value {
             .map(|f| f.to_string_lossy().to_string())
             .unwrap_or_default();
         let mut list = Vec::new();
+        // The project's own sessions; an unavailable project has none (docs/specs/project-sessions.md).
+        let mut own = Vec::new();
         if p.available {
+            own = space_sessions(host, &space::project_space(&p.path), &ids).await;
             for s in space::project_workspaces(&p.path) {
                 let sessions = space_sessions(host, &s, &ids).await;
                 list.push(match s.workspace_toml() {
@@ -1237,7 +1240,8 @@ async fn snapshot(host: &Arc<Host>) -> Value {
             }
         }
         projects.push(
-            json!({"path": p.path, "name": name, "available": p.available, "workspaces": list}),
+            json!({"path": p.path, "name": name, "available": p.available, "sessions": own,
+                "workspaces": list}),
         );
     }
     json!({"bots": bots, "projects": projects})

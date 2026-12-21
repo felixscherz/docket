@@ -221,7 +221,7 @@ built yet; the rest is built.
 | --- | --- | --- |
 | `watch` | `dk watch` | the sidebar and the "Needs you" view |
 | `attach` | `dk acp` | the chat |
-| `session_new` | `dk session new` | "New session" on a workspace or bot, with a harness or a fork of the bot's main session |
+| `session_new` | `dk session new` | "New session" on a workspace or bot, with a harness or a fork of the bot's main session; "New session" in the project tab ([project-sessions.md](project-sessions.md)) |
 | `session_answer` | `dk session answer` | request cards in the chat |
 | `session_stop` | `dk session stop` | "Done" in the chat's footer and on a session's row in the sidebar (see "Done") |
 | `session_ls`, `session_read`, `session_wait`, `session_send` | `dk session ls/read/wait/send` | not as such: the sidebar and the chat show and send the same |
