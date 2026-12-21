@@ -3,11 +3,12 @@
 
 use crate::config::{self, ProjectConfig};
 use crate::events;
+use crate::forge;
 use crate::git::{git, git_ok};
 use crate::host::Host;
 use crate::paths;
 use crate::protocol::RepoArg;
-use crate::setup::{self, Out};
+use crate::setup::{self, say, Out};
 use crate::space::{self, lock, LockError, RepoState, Space, Wait, WorkspaceToml};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -153,80 +154,198 @@ async fn find_base(
     }
 }
 
+/// Does `name` pass `git check-ref-format --branch`?
+pub async fn valid_branch(name: &str) -> bool {
+    !name.is_empty()
+        && tokio::process::Command::new("git")
+            .args(["check-ref-format", "--branch", name])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .is_ok_and(|s| s.success())
+}
+
+/// The worktree of `clone` (the clone itself included) that has `branch` checked out.
+async fn worktree_with(clone: &Path, branch: &str) -> Option<String> {
+    let list = git(clone, &["worktree", "list", "--porcelain"])
+        .await
+        .ok()?;
+    let want = format!("branch refs/heads/{branch}");
+    let mut path = None;
+    for l in list.lines() {
+        if let Some(p) = l.strip_prefix("worktree ") {
+            path = Some(p.to_string());
+        } else if l == want {
+            return path;
+        }
+    }
+    None
+}
+
+async fn ref_exists(clone: &Path, r: &str) -> bool {
+    git_ok(clone, &["show-ref", "--verify", "-q", r]).await
+}
+
+async fn commit_of(clone: &Path, r: &str) -> Option<String> {
+    git(
+        clone,
+        &["rev-parse", "--verify", "-q", &format!("{r}^{{commit}}")],
+    )
+    .await
+    .ok()
+}
+
+/// How a repository's branch is chosen in step 4.
+pub struct BranchPlan<'a> {
+    /// An existing branch, or `None` for a new one.
+    pub existing: Option<&'a str>,
+    /// The new branch's name (`--new-branch`, else the slug).
+    pub new_name: &'a str,
+    /// `--base`.
+    pub base: Option<&'a str>,
+    /// For `--pr`: a diverged local branch is refused.
+    pub pr: bool,
+}
+
 /// Step 4 for one repository: base, branch, record, checkout.
-async fn make_checkout(dir: &Path, ws: &mut WorkspaceToml, plan: &Plan) -> Result<()> {
+async fn make_checkout(
+    dir: &Path,
+    ws: &mut WorkspaceToml,
+    plan: &Plan,
+    how: &BranchPlan<'_>,
+    out: &Out,
+) -> Result<()> {
     let repo = &plan.repo;
     let clone = &plan.clone;
     let origin = has_origin(clone).await;
     let pc_base = config::load_project(&ws.project)
         .ok()
         .and_then(|pc| pc.repos.get(repo).and_then(|r| r.base.clone()));
-    let base = find_base(clone, repo, None, pc_base.as_deref(), origin).await?;
-    let branch = ws.slug.clone();
-    let local = git_ok(
-        clone,
-        &[
-            "show-ref",
-            "--verify",
-            "-q",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .await;
-    let remote = origin
-        && git_ok(
-            clone,
-            &[
-                "show-ref",
-                "--verify",
-                "-q",
-                &format!("refs/remotes/origin/{branch}"),
-            ],
-        )
-        .await;
-    if local || remote {
-        bail!("branch {branch} exists in {repo}; use --repo {repo}={branch} or another slug");
-    }
-    let Some(base) = base else {
-        bail!("no base branch of {repo}: the remote has no default branch; name one with --base");
-    };
-    let start = if origin {
-        format!("origin/{base}")
-    } else {
-        base.clone()
-    };
-    let Ok(commit) = git(
-        clone,
-        &[
-            "rev-parse",
-            "--verify",
-            "-q",
-            &format!("{start}^{{commit}}"),
-        ],
-    )
-    .await
-    else {
-        bail!("no base branch {base} in {repo}");
-    };
-    {
-        let r = ws.repos.entry(repo.clone()).or_default();
-        r.branch = branch.clone();
-        r.branch_created = true;
-        r.base = base.clone();
-    }
-    space::write_workspace(dir, ws)?;
     let path = space::checkout_path(dir, &plan.checkout);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    git(clone, &["branch", "--no-track", &branch, &commit])
-        .await
-        .with_context(|| format!("creating branch {branch} in {repo}"))?;
     let path_s = path.display().to_string();
-    git(clone, &["worktree", "add", "-q", &path_s, &branch])
-        .await
-        .with_context(|| format!("creating the checkout of {repo}"))?;
-    ws.repos.entry(repo.clone()).or_default().base_commit = commit;
+    let record = |ws: &mut WorkspaceToml, branch: &str, created: bool, base: &str| {
+        let r = ws.repos.entry(repo.clone()).or_default();
+        r.branch = branch.to_string();
+        r.branch_created = created;
+        r.base = base.to_string();
+    };
+    let base_commit;
+    if let Some(branch) = how.existing {
+        if !valid_branch(branch).await {
+            bail!("no branch {branch} in {repo}");
+        }
+        if let Some(wt) = worktree_with(clone, branch).await {
+            bail!("branch {branch} is checked out in {wt}");
+        }
+        let local_ref = format!("refs/heads/{branch}");
+        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let local = ref_exists(clone, &local_ref).await;
+        let remote = origin && ref_exists(clone, &remote_ref).await;
+        // The base only records; not finding it does not fail creation.
+        let base = find_base(clone, repo, how.base, pc_base.as_deref(), origin)
+            .await
+            .ok()
+            .flatten();
+        let start = base.as_ref().map(|b| {
+            if origin {
+                format!("origin/{b}")
+            } else {
+                b.clone()
+            }
+        });
+        let base_found = match &start {
+            Some(s) => commit_of(clone, s).await.is_some(),
+            None => false,
+        };
+        let base = if base_found {
+            base.unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if local {
+            if remote {
+                let l = commit_of(clone, &local_ref).await.unwrap_or_default();
+                let r = commit_of(clone, &remote_ref).await.unwrap_or_default();
+                if l != r {
+                    if git_ok(clone, &["merge-base", "--is-ancestor", &l, &r]).await {
+                        git(clone, &["update-ref", &local_ref, &r, &l])
+                            .await
+                            .with_context(|| format!("fast-forwarding {branch} in {repo}"))?;
+                    } else if !git_ok(clone, &["merge-base", "--is-ancestor", &r, &l]).await {
+                        if how.pr {
+                            bail!("branch {branch} in {repo} has diverged from origin/{branch}");
+                        }
+                        say(
+                            out,
+                            format!(
+                                "warning: {branch} in {repo} has diverged from origin/{branch}; using the local branch"
+                            ),
+                        );
+                    }
+                }
+            }
+            record(ws, branch, false, &base);
+            space::write_workspace(dir, ws)?;
+        } else if remote {
+            record(ws, branch, true, &base);
+            space::write_workspace(dir, ws)?;
+            git(
+                clone,
+                &["branch", "--track", branch, &format!("origin/{branch}")],
+            )
+            .await
+            .with_context(|| format!("creating branch {branch} in {repo}"))?;
+        } else {
+            bail!("no branch {branch} in {repo}");
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        git(clone, &["worktree", "add", "-q", &path_s, branch])
+            .await
+            .with_context(|| format!("creating the checkout of {repo}"))?;
+        base_commit = match (base_found, &start) {
+            (true, Some(s)) => git(clone, &["merge-base", branch, s])
+                .await
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+    } else {
+        let branch = how.new_name;
+        let base = find_base(clone, repo, how.base, pc_base.as_deref(), origin).await?;
+        let exists = ref_exists(clone, &format!("refs/heads/{branch}")).await
+            || (origin && ref_exists(clone, &format!("refs/remotes/origin/{branch}")).await);
+        if exists {
+            bail!("branch {branch} exists in {repo}; use --repo {repo}={branch} or another slug");
+        }
+        let Some(base) = base else {
+            bail!(
+                "no base branch of {repo}: the remote has no default branch; name one with --base"
+            );
+        };
+        let start = if origin {
+            format!("origin/{base}")
+        } else {
+            base.clone()
+        };
+        let Some(commit) = commit_of(clone, &start).await else {
+            bail!("no base branch {base} in {repo}");
+        };
+        record(ws, branch, true, &base);
+        space::write_workspace(dir, ws)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        git(clone, &["branch", "--no-track", branch, &commit])
+            .await
+            .with_context(|| format!("creating branch {branch} in {repo}"))?;
+        git(clone, &["worktree", "add", "-q", &path_s, branch])
+            .await
+            .with_context(|| format!("creating the checkout of {repo}"))?;
+        base_commit = commit;
+    }
+    ws.repos.entry(repo.clone()).or_default().base_commit = base_commit;
     space::write_workspace(dir, ws)?;
     Ok(())
 }
@@ -376,19 +495,17 @@ async fn setup_then_activate(
 /// `dk ws new`.
 pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Result<Value> {
     // Step 1: refuse, making nothing.
-    let Some(slug) = args.slug.clone() else {
-        bail!("a slug is needed");
-    };
-    if crate::names::check_name("workspace slug", &slug).is_err() {
-        bail!("{slug} is not a valid slug");
+    for r in &args.repos {
+        if r.repo.is_empty() || r.branch.as_deref() == Some("") {
+            bail!("--repo takes <repo> or <repo>=<branch>");
+        }
     }
-    if args.pr.is_some()
-        || args.branch.is_some()
-        || args.new_branch.is_some()
-        || args.base.is_some()
-        || args.repos.iter().any(|r| r.branch.is_some())
-    {
-        bail!("existing branches, PRs, --new-branch and --base are not built yet");
+    if let Some(slug) = &args.slug {
+        if crate::names::check_name("workspace slug", slug).is_err() {
+            bail!("{slug} is not a valid slug");
+        }
+    } else if args.pr.is_none() {
+        bail!("a slug is needed");
     }
     let pc = config::load_project(project)?;
     if pc.repos.is_empty() {
@@ -397,22 +514,92 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
             project.display()
         );
     }
-    let mut names: Vec<String> = args.repos.iter().map(|r| r.repo.clone()).collect();
-    if names.is_empty() {
+    if args.branch.is_some() && (pc.repos.len() > 1 || !args.repos.is_empty() || args.pr.is_some())
+    {
+        bail!("--branch is for a project with one repository; use --repo <repo>=<branch>");
+    }
+    // (repository, existing branch)
+    let mut wanted: Vec<(String, Option<String>)> = Vec::new();
+    let mut pr_number = None;
+    let mut repo_args = args.repos.clone();
+    if let Some(url) = &args.pr {
+        let u = forge::pr_url(url).ok_or_else(|| anyhow!("cannot read {url}: not a PR URL"))?;
+        let key = u.repo();
+        let mut matches = Vec::new();
+        for name in pc.repos.keys() {
+            // A clone's own origin, else the url docket.toml gives.
+            let origin = match raw_origin(&pc.repo_path(project, name)).await {
+                Some(o) => Some(o),
+                None => pc.repos[name].url.clone(),
+            };
+            if origin.and_then(|o| forge::reduce_remote(&o)).as_deref() == Some(key.as_str()) {
+                matches.push(name.clone());
+            }
+        }
+        let repo = match matches.len() {
+            0 => bail!("no repository of {} is {key}", project.display()),
+            1 => matches.remove(0),
+            _ => {
+                // Several repositories share the remote: the one named with a bare --repo is the PR's.
+                let named: Vec<usize> = repo_args
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.branch.is_none() && matches.contains(&r.repo))
+                    .map(|(i, _)| i)
+                    .collect();
+                if named.len() != 1 {
+                    bail!("{key} is {}; name one with --repo", matches.join(" and "));
+                }
+                repo_args.remove(named[0]).repo
+            }
+        };
+        let set = pc.repos[&repo].forge.clone().or(pc.forge.clone());
+        if let Some(f) = set.filter(|f| f != u.forge) {
+            bail!("cannot read {url}: {repo}'s forge is {f}");
+        }
+        let pr = forge::read_pr(project, url, &u)
+            .await
+            .map_err(|e| anyhow!("cannot read {url}: {e:#}"))?;
+        if pr.fork {
+            bail!("PRs from forks are not supported");
+        }
+        pr_number = Some(pr.number);
+        wanted.push((repo, Some(pr.head)));
+    }
+    for r in &repo_args {
+        wanted.push((r.repo.clone(), r.branch.clone()));
+    }
+    if let Some(b) = &args.branch {
+        let only = pc.repos.keys().next().cloned().unwrap_or_default();
+        wanted.push((only, Some(b.clone())));
+    }
+    for (i, (r, _)) in wanted.iter().enumerate() {
+        if wanted[..i].iter().any(|(o, _)| o == r) {
+            bail!("{r} named more than once");
+        }
+    }
+    for (r, _) in &wanted {
+        if !pc.repos.contains_key(r) {
+            bail!("no repository {r} in {}", project.display());
+        }
+    }
+    if wanted.is_empty() {
         if pc.repos.len() == 1 {
-            names = pc.repos.keys().cloned().collect();
+            wanted.push((pc.repos.keys().next().cloned().unwrap_or_default(), None));
         } else {
             bail!("name the repositories with --repo");
         }
     }
+    if let Some(n) = &args.new_branch {
+        if wanted.iter().all(|(_, b)| b.is_some()) {
+            bail!("--new-branch needs a repository with a new branch");
+        }
+        if !valid_branch(n).await {
+            bail!("{n} is not a valid branch name");
+        }
+    }
     let mut plans = Vec::new();
-    for (i, r) in names.iter().enumerate() {
-        if names[..i].contains(r) {
-            bail!("{r} named more than once");
-        }
-        if !pc.repos.contains_key(r) {
-            bail!("no repository {r} in {}", project.display());
-        }
+    for (r, _) in &wanted {
         if !pc.is_cloned(project, r) {
             bail!("{r} is not cloned; run dk repo clone {r}");
         }
@@ -422,6 +609,12 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
             checkout: pc.checkout(r),
         });
     }
+    let slug = match (&args.slug, pr_number) {
+        (Some(s), _) => s.clone(),
+        (None, Some(n)) => format!("pr-{n}"),
+        (None, None) => bail!("a slug is needed"),
+    };
+    let new_name = args.new_branch.clone().unwrap_or_else(|| slug.clone());
     // Step 2.
     let (space, mut ws, ws_lock) = make_folder(
         project,
@@ -447,8 +640,14 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
         for p in &plans {
             let _ = git(&p.clone, &["worktree", "prune"]).await;
         }
-        for p in &plans {
-            make_checkout(&dir, &mut ws, p).await?;
+        for (p, (_, existing)) in plans.iter().zip(&wanted) {
+            let how = BranchPlan {
+                existing: existing.as_deref(),
+                new_name: &new_name,
+                base: args.base.as_deref(),
+                pr: args.pr.is_some() && p.repo == wanted[0].0,
+            };
+            make_checkout(&dir, &mut ws, p, &how, &out).await?;
         }
         Ok(())
     }
@@ -500,9 +699,12 @@ pub async fn ws_add(
     caller: &str,
     out: Out,
 ) -> Result<Value> {
-    if repos.iter().any(|r| r.branch.is_some()) {
-        bail!("existing branches are not built yet");
+    for r in repos {
+        if r.repo.is_empty() || r.branch.as_deref() == Some("") {
+            bail!("--repo takes <repo> or <repo>=<branch>");
+        }
     }
+    let branches: Vec<Option<String>> = repos.iter().map(|r| r.branch.clone()).collect();
     let repos: Vec<String> = repos.iter().map(|r| r.repo.clone()).collect();
     let pc = config::load_project(project)?;
     let space = space::find_workspace(project, slug)?;
@@ -558,7 +760,15 @@ pub async fn ws_add(
         }
         for p in &plans {
             let _ = git(&p.clone, &["worktree", "prune"]).await;
-            make_checkout(&space.dir, &mut ws, p).await?;
+        }
+        for (p, existing) in plans.iter().zip(&branches) {
+            let how = BranchPlan {
+                existing: existing.as_deref(),
+                new_name: slug,
+                base: None,
+                pr: false,
+            };
+            make_checkout(&space.dir, &mut ws, p, &how, &out).await?;
         }
         Ok(())
     }
@@ -806,6 +1016,13 @@ pub async fn remove_checkouts(dir: &Path, ws: &WorkspaceToml) -> (Vec<String>, V
 }
 
 /// The worktree (the clone itself included) that has the branch checked out, if any.
+/// The `origin` URL as configured, before `insteadOf` rewrites it.
+async fn raw_origin(clone: &Path) -> Option<String> {
+    git(clone, &["config", "--get", "remote.origin.url"])
+        .await
+        .ok()
+}
+
 pub async fn checked_out_in(clone: &Path, branch: &str) -> Option<PathBuf> {
     let out = git(clone, &["worktree", "list", "--porcelain"])
         .await
