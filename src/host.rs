@@ -404,7 +404,18 @@ async fn lock_project(space: &Space) -> Result<crate::space::Lock> {
         }
         return Err(e.into());
     }
-    match crate::space::lock_with(&space.lock_path(), false, crate::space::Wait::Ten).await {
+    let first = crate::space::lock_with(&space.lock_path(), false, crate::space::Wait::Never).await;
+    let res = match first {
+        Err(crate::space::LockError::Held) => {
+            // For tests only: say that this start passed its first check and waits for the lock.
+            if let Some(f) = std::env::var_os("DOCKET_TEST_LOCK_WAITING") {
+                let _ = std::fs::write(f, "");
+            }
+            crate::space::lock_with(&space.lock_path(), false, crate::space::Wait::Ten).await
+        }
+        other => other,
+    };
+    match res {
         Ok(l) => Ok(l),
         Err(crate::space::LockError::Missing) => Err(gone()),
         Err(crate::space::LockError::Held) => {

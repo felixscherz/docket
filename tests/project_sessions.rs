@@ -673,7 +673,10 @@ fn harness_ls_gives_the_default_in_a_readable_and_an_unreadable_project() {
 
 #[test]
 fn availability_is_checked_again_holding_the_lock() {
-    let e = Env::serving();
+    let mut e = Env::serving();
+    let waiting = e.root().join("lock-waiting");
+    e.kill_serve();
+    e.start_serve_with(&[("DOCKET_TEST_LOCK_WAITING", waiting.to_str().unwrap())]);
     let p = multi(&e, "proj");
     std::fs::create_dir_all(p.join(".docket")).unwrap();
     let f = std::fs::OpenOptions::new()
@@ -685,7 +688,9 @@ fn availability_is_checked_again_holding_the_lock() {
     use std::os::unix::io::AsRawFd;
     assert_eq!(unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) }, 0);
     let start = e.spawn_dk_out(&e.root(), &["session", "new", "project:proj"]);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The start has passed the check before the lock (docket.toml was there) and now waits for the lock; only
+    // then is docket.toml removed, so the refusal can only come from the check made holding the lock.
+    e.until("the start waiting for the lock", || waiting.exists());
     std::fs::remove_file(p.join("docket.toml")).unwrap();
     drop(f);
     let out = start.wait_with_output().unwrap();
@@ -871,4 +876,31 @@ fn a_workspace_folder_without_its_record_is_no_space() {
         "a session started in the project"
     );
     assert!(!left.join(".docket/sessions").exists());
+}
+
+/// An `info/exclude` that cannot be read is left as it is, and that is noted; the session still starts.
+#[test]
+fn an_unreadable_info_exclude_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::serving();
+    let c = single(&e, "app");
+    let exclude = c.join(".git/info/exclude");
+    std::fs::write(&exclude, "# mine\n*.log\n").unwrap();
+    std::fs::set_permissions(&exclude, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&exclude).is_ok() {
+        // Running as root: nothing is unreadable.
+        return;
+    }
+    let id = Env::id(e.dk(&["session", "new", "project:app"]).ok());
+    assert_eq!(e.state_of(&c, &id), "active");
+    std::fs::set_permissions(&exclude, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&exclude).unwrap(),
+        "# mine\n*.log\n"
+    );
+    let log = std::fs::read_to_string(e.root().join("state/serve.log")).unwrap();
+    assert!(
+        log.contains(&format!("did not add /.docket/ to {}", exclude.display())),
+        "{log}"
+    );
 }
