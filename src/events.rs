@@ -39,9 +39,10 @@ fn event_matches(pattern: &str, event: &str) -> bool {
     }
 }
 
-/// The handlers that see an event: the user's; the project's for its workspaces; a bot's for events in
-/// it, of sessions it started, and of workspaces it created.
+/// The handlers that see an event: the user's; the project's for its workspaces and its own sessions; a bot's for
+/// events in it, of sessions it started, and of workspaces it created.
 fn handlers_for(
+    event: &str,
     space: Option<&Space>,
     created_by: Option<&str>,
     session: Option<&SessionRecord>,
@@ -74,6 +75,16 @@ fn handlers_for(
                 }
             }
             Kind::Bot => add_bot(&s.name),
+            // docs/specs/project-sessions.md: an unreadable docket.toml's handlers are skipped with a note in
+            // serve.log; a missing one has none.
+            Kind::Project => match config::load_project(&s.dir) {
+                Ok(pc) => out.extend(pc.on),
+                Err(e) if s.dir.join("docket.toml").is_file() => paths::log(&format!(
+                    "{event}: skipped the handlers of {}: {e:#}",
+                    s.dir.join("docket.toml").display()
+                )),
+                Err(_) => {}
+            },
         }
     }
     if let Some(r) = session {
@@ -120,7 +131,7 @@ pub fn emit_as(
         .map(|s| s.dir.clone())
         .filter(|d| d.is_dir())
         .unwrap_or_else(paths::home);
-    for h in handlers_for(space, created_by.as_deref(), session) {
+    for h in handlers_for(event, space, created_by.as_deref(), session) {
         if !event_matches(&h.event, event) {
             continue;
         }
@@ -209,6 +220,8 @@ pub fn hooks_or_unreadable(space: &Space) -> (Vec<Hook>, Option<String>) {
                 out.extend(b.before_delete);
             }
         }
+        // A project is never deleted by docket; only the user's hooks apply.
+        Kind::Project => {}
     }
     (out, unreadable)
 }

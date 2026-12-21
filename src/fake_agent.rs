@@ -10,6 +10,7 @@
 //! - `question`: ask a one-field question; `question2`: a two-field question; then report the answer
 //! - `crash`: exit at once; `fail`: answer the prompt with an error
 //! - `env`: report the `DOCKET_*` variables it sees
+//! - `sh <command>`: run the command through `sh -c` in its folder, then report its exit code and output
 //! - `recall`: report every earlier prompt of the session
 //! - anything else: a tool call, then `echo: <text>`
 //!
@@ -260,6 +261,21 @@ impl Agent {
                 .collect();
             vars.sort();
             self.say(session, &vars.join("\n"));
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
+        if let Some(cmd) = text.strip_prefix("sh ") {
+            let out = std::process::Command::new("sh").arg("-c").arg(cmd).output();
+            let said = match out {
+                Ok(o) => format!(
+                    "exit {}\n{}{}",
+                    o.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+                Err(e) => format!("sh failed: {e}"),
+            };
+            self.say(session, &said);
             respond(id, json!({"stopReason": "end_turn"}));
             return;
         }

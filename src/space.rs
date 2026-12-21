@@ -1,4 +1,4 @@
-//! Spaces (workspaces and bots), their records, session records, and locks.
+//! Spaces (workspaces, bots and projects), their records, session records, and locks.
 
 use crate::config::{self, Launcher, UserConfig};
 use crate::inventory::{self, BotStatus};
@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub enum Kind {
     Workspace,
     Bot,
+    /// A project folder (docs/specs/project-sessions.md).
+    Project,
 }
 
 impl Kind {
@@ -19,6 +21,7 @@ impl Kind {
         match self {
             Kind::Workspace => "workspace",
             Kind::Bot => "bot",
+            Kind::Project => "project",
         }
     }
 }
@@ -28,7 +31,7 @@ pub struct Space {
     pub kind: Kind,
     pub name: String,
     pub dir: PathBuf,
-    /// The workspace's project, or the bot's project when it is found.
+    /// The workspace's project, the bot's project when it is found, or a project's own folder.
     pub project: Option<PathBuf>,
 }
 
@@ -125,6 +128,7 @@ impl Space {
     pub fn label(&self) -> String {
         match self.kind {
             Kind::Bot => format!("bot:{}", self.name),
+            Kind::Project => format!("project:{}", self.name),
             Kind::Workspace => match &self.project {
                 Some(p) => format!(
                     "{}/{}",
@@ -142,10 +146,10 @@ impl Space {
         read_workspace(&self.dir)
     }
 
-    /// The workspace's state, or `active` for a bot.
+    /// The workspace's state, or `active` for a bot or a project.
     pub fn state(&self) -> String {
         match self.kind {
-            Kind::Bot => "active".into(),
+            Kind::Bot | Kind::Project => "active".into(),
             Kind::Workspace => self
                 .workspace_toml()
                 .map(|w| w.state)
@@ -156,7 +160,7 @@ impl Space {
     pub fn created_by(&self) -> Option<String> {
         match self.kind {
             Kind::Workspace => self.workspace_toml().ok().map(|w| w.created_by),
-            Kind::Bot => None,
+            Kind::Bot | Kind::Project => None,
         }
     }
 
@@ -198,6 +202,15 @@ impl Space {
                 .and_then(|s| toml::from_str::<toml::Value>(&s).ok())
                 .and_then(|v| serde_json::to_value(v).ok())
                 .unwrap_or(Value::Null),
+            // `docket.toml` as it is written, or null when it is missing or the project is unreadable.
+            Kind::Project => match config::load_project(&self.dir) {
+                Ok(_) => std::fs::read_to_string(self.dir.join("docket.toml"))
+                    .ok()
+                    .and_then(|s| toml::from_str::<toml::Value>(&s).ok())
+                    .and_then(|v| serde_json::to_value(v).ok())
+                    .unwrap_or(Value::Null),
+                Err(_) => Value::Null,
+            },
         };
         let mut v = json!({
             "kind": self.kind.as_str(),
@@ -392,7 +405,7 @@ pub fn find_workspace(project: &Path, slug: &str) -> Result<Space> {
         .ok_or_else(|| anyhow!("no workspace {slug} in {}", project.display()))
 }
 
-/// Every available space: every available bot, every workspace of every available project.
+/// Every available space: every available bot, every available project and every workspace of it.
 pub fn all_spaces(cfg: &UserConfig) -> Vec<Space> {
     let mut out = Vec::new();
     for b in inventory::bots(cfg) {
@@ -402,13 +415,83 @@ pub fn all_spaces(cfg: &UserConfig) -> Vec<Space> {
     }
     for p in inventory::projects(cfg) {
         if p.available {
+            out.push(project_space(&p.path));
             out.extend(project_workspaces(&p.path));
         }
     }
     out
 }
 
-/// A `<space>` argument: `bot:<name>` or a workspace slug (with `--project` or the current project).
+/// A project folder as a space (docs/specs/project-sessions.md).
+pub fn project_space(dir: &Path) -> Space {
+    Space {
+        kind: Kind::Project,
+        name: dir
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        dir: dir.to_path_buf(),
+        project: Some(dir.to_path_buf()),
+    }
+}
+
+/// Why a project is unavailable, or `None` when it is available: matched by the inventory, its folder present,
+/// with `docket.toml`.
+pub fn project_unavailable(cfg: &UserConfig, dir: &Path) -> Option<String> {
+    if !inventory::matches_any(&cfg.projects, dir) {
+        Some("not in the inventory".into())
+    } else if !dir.is_dir() {
+        Some(format!("{} does not exist", dir.display()))
+    } else if !dir.join("docket.toml").is_file() {
+        Some("no docket.toml".into())
+    } else {
+        None
+    }
+}
+
+/// Fail unless the project is available: `project <name> is unavailable: <reason>`.
+pub fn check_project_available(cfg: &UserConfig, dir: &Path) -> Result<()> {
+    match project_unavailable(cfg, dir) {
+        None => Ok(()),
+        Some(why) => bail!(
+            "project {} is unavailable: {why}",
+            dir.file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_else(|| dir.display().to_string())
+        ),
+    }
+}
+
+/// `project:<name|path>`: the project as a space; it must be available.
+pub fn find_project_space(cfg: &UserConfig, arg: &str, cwd: &Path) -> Result<Space> {
+    let dir = if arg.contains('/') || arg.starts_with('.') || arg.starts_with('~') {
+        crate::paths::absolute(cwd, &crate::paths::expand_tilde(arg))
+    } else {
+        let named: Vec<inventory::ProjectEntry> = inventory::projects(cfg)
+            .into_iter()
+            .filter(|p| p.path.file_name().map(|f| f == arg).unwrap_or(false))
+            .collect();
+        let available: Vec<&inventory::ProjectEntry> =
+            named.iter().filter(|p| p.available).collect();
+        match (available.len(), named.first()) {
+            (1, _) => available[0].path.clone(),
+            (0, Some(p)) => p.path.clone(),
+            (0, None) => bail!("no project named {arg} in the inventory"),
+            _ => {
+                let list: Vec<String> = available
+                    .iter()
+                    .map(|p| p.path.display().to_string())
+                    .collect();
+                bail!("project name {arg} is ambiguous: {}", list.join(", "));
+            }
+        }
+    };
+    check_project_available(cfg, &dir)?;
+    Ok(project_space(&dir))
+}
+
+/// A `<space>` argument: `bot:<name>`, `project:<name|path>`, or a workspace slug (with `--project` or the current
+/// project).
 pub fn parse_space(
     cfg: &UserConfig,
     arg: &str,
@@ -417,6 +500,9 @@ pub fn parse_space(
 ) -> Result<Space> {
     if let Some(name) = arg.strip_prefix("bot:") {
         return find_bot_space(cfg, name);
+    }
+    if let Some(p) = arg.strip_prefix("project:") {
+        return find_project_space(cfg, p, cwd);
     }
     let p = inventory::resolve_project(cfg, project, cwd)?;
     find_workspace(&p, arg)

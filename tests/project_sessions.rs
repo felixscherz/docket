@@ -1,0 +1,348 @@
+//! docs/specs/project-sessions.md: sessions in a project folder.
+
+mod common;
+use common::{git, Env};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// A project folder with several repositories' layout (no repositories yet), in the inventory.
+fn multi(e: &Env, name: &str) -> PathBuf {
+    let p = e.root().join(name);
+    std::fs::create_dir_all(&p).unwrap();
+    e.dk_in(&p, &["init"]).ok();
+    p
+}
+
+/// A single-repository project: a clone of a fresh remote, `dk init` in it.
+fn single(e: &Env, name: &str) -> PathBuf {
+    let url = e.remote(name);
+    let c = e.root().join(name);
+    git(&e.root(), &["clone", "-q", &url, c.to_str().unwrap()]);
+    e.dk_in(&c, &["init"]).ok();
+    c
+}
+
+fn launcher_env(e: &Env, id: &str) -> Vec<String> {
+    std::fs::read_to_string(e.root().join(format!("launcher-env-{id}")))
+        .unwrap()
+        .lines()
+        .filter(|l| {
+            !l.starts_with("DOCKET_STATE_DIR=")
+                && !l.starts_with("DOCKET_CONFIG_DIR=")
+                && !l.starts_with("DOCKET_TIMEOUT_SCALE=")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+fn launcher_cwd(e: &Env, id: &str) -> String {
+    std::fs::read_to_string(e.root().join(format!("launcher-cwd-{id}")))
+        .unwrap()
+        .trim()
+        .to_string()
+}
+
+fn read(e: &Env, id: &str) -> String {
+    let out = e.dk(&["session", "read", id]);
+    out.ok();
+    out.stdout
+}
+
+/// Send a prompt and return the agent's text once the turn ends.
+fn ask(e: &Env, id: &str, text: &str) -> String {
+    e.dk(&["session", "send", id, text]).ok();
+    assert_eq!(e.dk(&["session", "wait", id, "--timeout", "30"]).code, 0);
+    read(e, id)
+}
+
+fn expected_env(p: &Path, id: &str) -> Vec<String> {
+    let name = p.file_name().unwrap().to_string_lossy();
+    vec![
+        format!("DOCKET_DIR={}", p.display()),
+        "DOCKET_HARNESS=fake".into(),
+        "DOCKET_KIND=project".into(),
+        format!("DOCKET_NAME={name}"),
+        format!("DOCKET_PROJECT_DIR={}", p.display()),
+        format!("DOCKET_SESSION={id}"),
+        "DOCKET_STARTED_BY=me".into(),
+    ]
+}
+
+#[test]
+fn a_session_runs_in_a_multi_repository_project_folder_by_name_and_path() {
+    let e = Env::serving();
+    let p = multi(&e, "acme");
+    for arg in [
+        "project:acme".to_string(),
+        format!("project:{}", p.display()),
+    ] {
+        let id = Env::id(e.dk(&["session", "new", &arg]).ok());
+        assert_eq!(launcher_cwd(&e, &id), p.display().to_string());
+        assert_eq!(launcher_env(&e, &id), expected_env(&p, &id));
+        assert_eq!(e.state_of(&p, &id), "active");
+        e.dk(&["session", "stop", &id]).ok();
+    }
+    // A relative path from the current directory, and --project ignored with project:.
+    let id = Env::id(
+        e.dk_in(&p, &["session", "new", "project:.", "--project", "nope"])
+            .ok(),
+    );
+    assert_eq!(launcher_cwd(&e, &id), p.display().to_string());
+    // Listed under its label.
+    let ls = e.dk(&["session", "ls", "project:acme"]);
+    ls.ok();
+    assert!(ls.stdout.contains(&id[..4]), "{}", ls.stdout);
+    let all = e.dk(&["session", "ls"]);
+    assert!(all.stdout.contains("project:acme"), "{}", all.stdout);
+    // dk project ls counts the project's own sessions that are not ended.
+    let pl = e.dk(&["project", "ls"]);
+    pl.ok();
+    assert!(pl.stdout.contains("sessions 1 "), "{}", pl.stdout);
+}
+
+#[test]
+fn a_session_in_a_single_repository_project_works_in_the_clone() {
+    let e = Env::serving();
+    let c = single(&e, "app");
+    // The exclude line is gone, as in a project whose docket.toml was written by hand.
+    let exclude = c.join(".git/info/exclude");
+    let kept: String = std::fs::read_to_string(&exclude)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.trim() != "/.docket/")
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&exclude, kept).unwrap();
+    let id = Env::id(e.dk(&["session", "new", "project:app"]).ok());
+    assert_eq!(launcher_cwd(&e, &id), c.display().to_string());
+    assert_eq!(launcher_env(&e, &id), expected_env(&c, &id));
+    assert!(std::fs::read_to_string(&exclude)
+        .unwrap()
+        .lines()
+        .any(|l| l == "/.docket/"));
+    // docket.toml is the user's own change; .docket/ is not in git status.
+    let st = git(&c, &["status", "--porcelain"]);
+    assert!(!st.contains(".docket"), "{st}");
+    // The agent sees the clone's files.
+    let out = ask(&e, &id, "sh ls");
+    assert!(out.contains("README.md"), "{out}");
+}
+
+#[test]
+fn naming_a_project_that_is_ambiguous_unknown_or_unavailable_fails() {
+    let e = Env::serving();
+    let a = e.root().join("a/proj");
+    let b = e.root().join("b/proj");
+    for d in [&a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+        e.dk_in(d, &["init"]).ok();
+    }
+    let out = e.dk(&["session", "new", "project:proj"]);
+    out.fails();
+    assert!(
+        out.stderr.contains("ambiguous")
+            && out.stderr.contains(&a.display().to_string())
+            && out.stderr.contains(&b.display().to_string()),
+        "{}",
+        out.stderr
+    );
+    let out = e.dk(&["session", "new", "project:nope"]);
+    out.fails();
+    assert!(
+        out.stderr
+            .contains("no project named nope in the inventory"),
+        "{}",
+        out.stderr
+    );
+    // Not in the inventory.
+    let stray = e.root().join("stray");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("docket.toml"), "").unwrap();
+    let out = e.dk(&["session", "new", &format!("project:{}", stray.display())]);
+    out.fails();
+    assert!(
+        out.stderr
+            .contains("project stray is unavailable: not in the inventory"),
+        "{}",
+        out.stderr
+    );
+    // No docket.toml, by name.
+    let nt = multi(&e, "notoml");
+    std::fs::remove_file(nt.join("docket.toml")).unwrap();
+    let out = e.dk(&["session", "new", "project:notoml"]);
+    out.fails();
+    assert!(
+        out.stderr
+            .contains("project notoml is unavailable: no docket.toml"),
+        "{}",
+        out.stderr
+    );
+    // Its folder gone, by name and by path.
+    let gone = multi(&e, "gone");
+    std::fs::remove_dir_all(&gone).unwrap();
+    for arg in [
+        "project:gone".to_string(),
+        format!("project:{}", gone.display()),
+    ] {
+        let out = e.dk(&["session", "new", &arg]);
+        out.fails();
+        assert!(
+            out.stderr.contains(&format!(
+                "project gone is unavailable: {} does not exist",
+                gone.display()
+            )),
+            "{}",
+            out.stderr
+        );
+    }
+    assert!(!gone.exists(), "a failed start never makes the folder");
+}
+
+#[test]
+fn an_unreadable_docket_toml_blocks_only_a_launcher_that_would_come_from_it() {
+    let mut e = Env::new();
+    // No npx on dk serve's PATH: the built-in launcher is chosen and then fails to run.
+    e.write_config(&format!(
+        "bots = []\nprojects = []\nharness = \"fake\"\n[launchers]\nfake = [\"{}\"]\n",
+        e.launcher().display()
+    ));
+    e.start_serve_with(&[("PATH", "/usr/bin:/bin")]);
+    let p = multi(&e, "proj");
+    std::fs::write(
+        p.join("docket.toml"),
+        "harness = \"projects\"\nfrobnicate = 1\n[launchers]\nprojects = [\"/nowhere\"]\n",
+    )
+    .unwrap();
+    // The harness falls back to the user's, whose launcher starts.
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    assert_eq!(e.record(&p, &id)["harness"].as_str(), Some("fake"));
+    // A launcher only the project has: fails naming the setting.
+    let out = e.dk(&["session", "new", "project:proj", "--harness", "projects"]);
+    out.fails();
+    assert!(out.stderr.contains("frobnicate"), "{}", out.stderr);
+    // A built-in launcher is resolved (and recorded) even so.
+    let _ = e.dk(&["session", "new", "project:proj", "--harness", "claude"]);
+    let recs: Vec<toml::Value> = std::fs::read_dir(p.join(".docket/sessions"))
+        .unwrap()
+        .filter_map(|f| f.ok())
+        .filter(|f| f.path().extension().is_some_and(|x| x == "toml"))
+        .map(|f| toml::from_str(&std::fs::read_to_string(f.path()).unwrap()).unwrap())
+        .collect();
+    assert!(
+        recs.iter().any(|r| r["harness"].as_str() == Some("claude")
+            && r["launcher"]["acp"][0].as_str() == Some("npx")),
+        "{recs:?}"
+    );
+    // harness_ls still lists the user's and the built-in harnesses.
+    let hl = e.dk(&["harness", "ls", "project:proj"]);
+    hl.ok();
+    assert!(
+        hl.stdout.contains("fake") && hl.stdout.contains("claude"),
+        "{}",
+        hl.stdout
+    );
+}
+
+#[test]
+fn forks_and_dk_session_open_in_a_project() {
+    let e = Env::serving();
+    let p = multi(&e, "proj");
+    let src = Env::id(
+        e.dk(&["session", "new", "project:proj", "--prompt", "one"])
+            .ok(),
+    );
+    assert_eq!(e.dk(&["session", "wait", &src, "--timeout", "30"]).code, 0);
+    let fork = Env::id(
+        e.dk(&[
+            "session",
+            "new",
+            "project:proj",
+            "--fork",
+            &src,
+            "--prompt",
+            "recall",
+        ])
+        .ok(),
+    );
+    e.until("the fork's recall", || {
+        read(&e, &fork).contains("recall: one")
+    });
+    assert_eq!(e.record(&p, &fork)["forked_from"].as_str(), Some(&src[..]));
+    let out = e.dk(&["session", "open", &src]);
+    assert_eq!(out.code, 5, "the TUI's exit status: {}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(e.root().join("tui-cwd"))
+            .unwrap()
+            .trim(),
+        p.display().to_string()
+    );
+    let env = std::fs::read_to_string(e.root().join("tui-env")).unwrap();
+    assert!(env.lines().any(|l| l == "DOCKET_KIND=project"), "{env}");
+    assert_eq!(e.state_of(&p, &src), "handed_over");
+}
+
+#[test]
+fn an_agent_in_a_project_session_creates_workspaces_there() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    // The dk under test, not one on PATH.
+    let cmd = format!("sh '{}' ws new feat --repo api", common::dk_bin().display());
+    let out = ask(&e, &id, &cmd);
+    assert!(out.contains("exit 0"), "{out}");
+    let w: toml::Value = toml::from_str(
+        &std::fs::read_to_string(p.join("workspaces/feat/.docket/workspace.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(w["created_by"].as_str(), Some("me"));
+    assert_eq!(w["state"].as_str(), Some("active"));
+}
+
+#[test]
+fn events_handlers_and_exports_of_a_project_session() {
+    let e = Env::serving();
+    e.capture_events();
+    let p = multi(&e, "proj");
+    let marker = e.root().join("project-handler");
+    std::fs::write(
+        p.join("docket.toml"),
+        format!(
+            "harness = \"fake\"\n[[on]]\nevent = \"session.started\"\nrun = \"touch '{}'\"\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    let ev = e.wait_event("session.started", |v| {
+        v["event"] == "session.started" && v["session"]["id"] == id.as_str()
+    });
+    assert_eq!(
+        ev["space"],
+        serde_json::json!({"kind": "project", "name": "proj", "dir": p, "project": p, "created_by": null})
+    );
+    e.until("the project's handler", || marker.exists());
+    // The export: docket.toml as JSON, no repos.
+    let ex: Value = serde_json::from_str(&e.dk(&["session", "export", &id]).ok().stdout).unwrap();
+    assert_eq!(ex["space"]["kind"], "project");
+    assert_eq!(ex["space"]["dir"], serde_json::json!(p));
+    assert_eq!(ex["space"]["record"]["harness"], "fake");
+    assert_eq!(ex["space"]["record"]["on"][0]["event"], "session.started");
+    assert!(ex.get("repos").is_none(), "{ex}");
+    // Unreadable: handlers skipped with a note, the user's still run; the export's record is null.
+    std::fs::remove_file(&marker).unwrap();
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(p.join("docket.toml"), format!("frobnicate = 1\n{t}")).unwrap();
+    let id2 = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
+    e.wait_event("the user's handler", |v| {
+        v["event"] == "session.started" && v["session"]["id"] == id2.as_str()
+    });
+    e.until("the note in serve.log", || {
+        std::fs::read_to_string(e.root().join("state/serve.log"))
+            .unwrap_or_default()
+            .contains("session.started: skipped the handlers of")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!marker.exists(), "the unreadable project's handler ran");
+    let ex: Value = serde_json::from_str(&e.dk(&["session", "export", &id2]).ok().stdout).unwrap();
+    assert_eq!(ex["space"]["record"], Value::Null);
+}

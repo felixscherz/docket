@@ -76,7 +76,8 @@ enum Cmd {
     Watch,
     /// An ACP agent on stdio that attaches to sessions hosted by dk serve.
     Acp {
-        /// A session ID or handle, bot:<name>, or a workspace slug.
+        /// A session ID or handle, bot:<name>, project:<name|path>, or a workspace slug; without one, the space
+        /// around the current directory.
         target: Option<String>,
         #[arg(long)]
         project: Option<String>,
@@ -130,7 +131,7 @@ enum RepoCmd {
 
 #[derive(Subcommand)]
 enum HarnessCmd {
-    /// List the harnesses of a space (a workspace slug or bot:<name>), or of the project.
+    /// List the harnesses of a space (a workspace slug, bot:<name> or project:<name|path>), or of the project.
     Ls {
         space: Option<String>,
         #[arg(long)]
@@ -157,7 +158,7 @@ enum PrCmd {
 
 #[derive(Subcommand)]
 enum TermCmd {
-    /// Start a login shell in a space (a workspace slug or bot:<name>); attach to it from the GUI.
+    /// Start a login shell in a space (a workspace slug, bot:<name> or project:<name|path>); attach to it from the GUI.
     New {
         space: String,
         #[arg(long)]
@@ -277,7 +278,7 @@ enum BotCmd {
 
 #[derive(Subcommand)]
 enum SessionCmd {
-    /// Start a session in a space (bot:<name> or a workspace slug).
+    /// Start a session in a space: bot:<name>, project:<name|path> (in the project folder), or a workspace slug.
     New {
         space: String,
         #[arg(long)]
@@ -289,7 +290,7 @@ enum SessionCmd {
         #[arg(long)]
         prompt: Option<String>,
     },
-    /// List sessions.
+    /// List sessions, of one space (bot:<name>, project:<name|path> or a workspace slug) or of every one.
     Ls {
         space: Option<String>,
         #[arg(long)]
