@@ -115,6 +115,7 @@ function indexSessions(snap) {
     for (const s of b.sessions || []) map[s.id] = { ...s, bot: b.name, title: s.main ? b.name : `${b.name} · ${s.handle}` };
   }
   for (const p of snap.projects || []) {
+    for (const s of p.sessions || []) map[s.id] = { ...s, project: p.path, title: `${p.name} · ${s.handle}` };
     for (const w of p.workspaces || []) {
       for (const s of w.sessions || []) map[s.id] = { ...s, project: p.path, slug: w.slug, title: `${w.slug} · ${s.handle}` };
     }
@@ -241,7 +242,7 @@ function App() {
               ${isTerm(k)
                 ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
                 : isProject(k)
-                ? html`<${ProjectView} path=${k.slice(8)} up=${up} visible=${k === active} />`
+                ? html`<${ProjectView} path=${k.slice(8)} up=${up} visible=${k === active} open=${open} />`
                 : html`<${Chat} id=${k} info=${sessions[k]} up=${up} close=${() => close(k)} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
             </div>`)}
         </div>
@@ -271,12 +272,14 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
         <div key=${p.path}>
           <div class=${`row l1 ${active === `project:${p.path}` ? 'active' : ''}`} title=${p.path} data-testid=${`project-${p.name}`}
               onClick=${() => open(`project:${p.path}`)}>
+            ${p.available && html`<${Activity} activity=${busiest(p.sessions || [])} />`}
             <span class="name">${p.name}</span>
             ${!p.available && html`<span class="meta">unavailable</span>`}
             ${p.available && html`<button class="mini" disabled=${!up} title="New workspace" data-testid="new-workspace-button"
                 onClick=${(e) => { e.stopPropagation(); setForm(form === `ws:${p.path}` ? null : `ws:${p.path}`); }}>+</button>`}
           </div>
           ${form === `ws:${p.path}` && html`<${NewWorkspace} project=${p.path} up=${up} done=${() => setForm(null)} />`}
+          ${(p.sessions || []).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
           ${p.workspaces.map((w) => html`
             <div key=${w.slug}>
               <div class="row l2" title=${w.title || w.slug} data-testid=${`ws-${w.slug}`}>
@@ -609,9 +612,10 @@ function NewWorkspace({ project, up, done }) {
 
 // ---------- project details ----------
 
-function ProjectView({ path, up, visible }) {
+function ProjectView({ path, up, visible, open }) {
   const [info, setInfo] = useState(null);
   const [err, setErr] = useState('');
+  const [newSession, setNewSession] = useState(false);
   const load = async () => {
     const r = await op({ op: 'project_show', project: path });
     if (r.ok) { setInfo(r.data); setErr(''); } else setErr(r.error);
@@ -624,7 +628,11 @@ function ProjectView({ path, up, visible }) {
   const hs = info.harnesses || { default: '—', harnesses: [] };
   return html`
     <div class="details" data-testid="project-view">
-      <h2>${info.name} <button class="mini" onClick=${load} title="Read the configuration again">Reload</button></h2>
+      <h2>${info.name} <button class="mini" onClick=${load} title="Read the configuration again">Reload</button>
+        <button class="mini" disabled=${!up} onClick=${() => setNewSession(!newSession)} data-testid="new-project-session"
+            title="A session in the project folder">New session</button></h2>
+      ${newSession && html`<${NewSession} space=${`project:${info.path}`} up=${up}
+          done=${(id) => { setNewSession(false); open(id); }} />`}
       <table>
         <tr><th>Folder</th><td><code>${info.path}</code></td></tr>
         <tr><th>Configured in</th><td><code data-testid="project-config">${info.config}</code></td></tr>
