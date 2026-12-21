@@ -69,6 +69,15 @@ function streamResult(req, onOut) {
 
 // ---------- helpers ----------
 
+// The workspace states sessions and terminals start in (docs/specs/projects.md, "States").
+const startsIn = (state) => state === 'active' || state === 'setup_failed';
+const WS_STATE_TITLE = {
+  creating: 'being created, or left by a stopped dk serve: dk ws rm removes it',
+  setting_up: 'setup is running',
+  setup_failed: 'setup failed: dk ws show for its output, dk ws setup to run it again',
+  deleting: 'being deleted, or a deletion stopped: dk ws rm continues it',
+};
+
 const RANK = { waiting: 2, working: 1, idle: 0 };
 function busiest(sessions) {
   let best = 'idle';
@@ -273,9 +282,10 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
               <div class="row l2" title=${w.title || w.slug} data-testid=${`ws-${w.slug}`}>
                 <${Activity} activity=${busiest(w.sessions)} />
                 <span class="name">${w.slug}</span>
-                ${w.state !== 'active' && html`<span class="meta">${w.state}</span>`}
-                ${w.state === 'active' && html`<${TermButton} req=${{ space: w.slug, project: p.path }} up=${up} open=${open} />`}
-                ${w.state === 'active' && html`<button class="mini" disabled=${!up} title="New session"
+                ${w.state !== 'active' && html`<span class=${`meta ws-state ${w.state}`} data-testid="ws-state"
+                    title=${WS_STATE_TITLE[w.state] || ''}>${w.state.replace('_', ' ')}</span>`}
+                ${startsIn(w.state) && html`<${TermButton} req=${{ space: w.slug, project: p.path }} up=${up} open=${open} />`}
+                ${startsIn(w.state) && html`<button class="mini" disabled=${!up} title="New session"
                     onClick=${() => setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`)}>+</button>`}
               </div>
               <${Prs} prs=${w.prs} />
@@ -610,7 +620,8 @@ function ProjectView({ path, up, visible }) {
   useEffect(() => { if (visible && up) load(); }, [path, visible, up]);
   if (err) return html`<div class="empty state">${err}</div>`;
   if (!info) return html`<div class="empty">Loading…</div>`;
-  const hs = info.harnesses;
+  // An unreadable project has no harnesses to show.
+  const hs = info.harnesses || { default: '—', harnesses: [] };
   return html`
     <div class="details" data-testid="project-view">
       <h2>${info.name} <button class="mini" onClick=${load} title="Read the configuration again">Reload</button></h2>
@@ -618,8 +629,9 @@ function ProjectView({ path, up, visible }) {
         <tr><th>Folder</th><td><code>${info.path}</code></td></tr>
         <tr><th>Configured in</th><td><code data-testid="project-config">${info.config}</code></td></tr>
         <tr><th>Inventory</th><td>${info.inventory.length ? info.inventory.map((e) => html`<code>${e}</code> `) : '—'} in <code>${info.user_config}</code></td></tr>
-        <tr><th>Repositories</th><td><code>${info.repositories}</code></td></tr>
-        <tr><th>Workspaces</th><td>${info.workspaces}</td></tr>
+        <tr><th>Workspaces folder</th><td><code>${info.workspaces_dir || '—'}</code></td></tr>
+        <tr><th>Setup</th><td>${info.setup ? html`<code>${info.setup}</code>` : '—'}</td></tr>
+        ${info.unreadable && html`<tr><th>Unreadable</th><td class="state" data-testid="project-unreadable">${info.unreadable}</td></tr>`}
         <tr><th>Default harness</th><td data-testid="project-harness">${hs.default}</td></tr>
       </table>
       <h3>Harnesses</h3>
@@ -632,9 +644,12 @@ function ProjectView({ path, up, visible }) {
       </table>
       <h3>Repositories</h3>
       <table class="list">
-        <tr><th>Name</th><th>Remote</th><th>Base</th><th>Forge</th></tr>
-        ${info.repos.map((r) => html`<tr key=${r.name}>
-          <td>${r.name}</td><td><code>${r.remote || '—'}</code></td><td>${r.base || 'default branch'}</td><td>${r.forge || '—'}</td></tr>`)}
+        <tr><th>Name</th><th>Clone</th><th>Remote</th><th>Checkout</th><th>Base</th><th>Forge</th></tr>
+        ${info.repos.map((r) => html`<tr key=${r.name} data-testid=${`repo-${r.name}`}>
+          <td>${r.name}</td>
+          <td><code>${r.path}</code>${r.cloned ? '' : html` <span class="state">(not cloned)</span>`}</td>
+          <td><code>${r.remote || r.url || '—'}</code></td><td><code>${r.checkout}</code></td>
+          <td>${r.base || 'default branch'}</td><td>${r.forge || '—'}</td></tr>`)}
       </table>
       <h3>docket.toml</h3>
       <pre>${info.config_text}</pre>

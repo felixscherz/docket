@@ -239,6 +239,7 @@ built yet; the rest is built.
 | `ws_ls` | `dk ws ls` | the sidebar (from `watch`) |
 | `ws_add` | `dk ws add` | Proposed: "Add repositories" in the workspace tab |
 | `ws_setup` | `dk ws setup` | no: from the CLI for now |
+| `ws_show` | `dk ws show` | Proposed: the workspace tab, for its record and the end of `setup.log` |
 | `repo_clone` | `dk repo clone` | no: from the CLI for now |
 | `ws_rm` | `dk ws rm` | Proposed: "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
 | `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
@@ -301,7 +302,11 @@ None for this build.
 - 2026-12-21, revision 4, approved by me with [projects.md](projects.md): the snapshot gives each workspace's
   `repos` with checkout path and branch, and every state; the sidebar marks `setting_up` and `setup_failed`; the
   project tab lists the repositories from `docket.toml`; "New workspace" sends `ws_new` over `/api/stream`; the
-  bridge streams `ws_new`, `ws_add` and `ws_setup`; the proposed workspace tab shows the end of `setup.log`.
+  bridge streams `ws_new`, `ws_add` and `ws_setup`; the proposed workspace tab shows the end of `setup.log`, which
+  it gets from `ws_show` (`dk ws show`), listed as proposed in the table of operations (projects.md revision 6).
+  Built with projects.md: the snapshot, the sidebar marks (with sessions and terminals offered in `setup_failed`
+  too), the project tab's repositories, and "New workspace" over `/api/stream`, waiting for its `result` and
+  showing its error; the workspace tab stays proposed.
 - 2026-12-19, approved by me: "End session" is built as "Done", after Orca's way of closing sessions so they
   leave the sidebar: in the chat's footer and on a session's row, asking first only when a turn or a request would
   be lost, closing the tab, and not on a bot's main session. Implemented.

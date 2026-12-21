@@ -454,3 +454,48 @@ fn dk_web_refuses_to_start_inside_a_session() {
         String::from_utf8_lossy(&out.stderr).contains("dk-web refuses to start inside a session")
     );
 }
+
+/// docs/specs/projects.md, "The requests": ws_new is refused on /api/op and relayed on /api/stream, its lines
+/// unchanged, to its result.
+#[test]
+fn ws_new_is_relayed_on_the_stream_to_its_result() {
+    let e = serving();
+    let p = e.project("proj", &["api"]);
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(
+        p.join("docket.toml"),
+        format!("setup = \"echo set up here\"\n{t}"),
+    )
+    .unwrap();
+    let w = start_web(&e);
+    let op = api(&w, json!({"op": "ws_new", "slug": "g", "project": p}));
+    assert_eq!(op.status, 400);
+    assert!(!p.join("workspaces/g").exists());
+    let mut ws = ws_connect(&w, Some(&own_origin(&w)), true).unwrap();
+    ws.send(Message::Text(
+        json!({"op": "ws_new", "slug": "g", "project": p})
+            .to_string()
+            .into(),
+    ))
+    .unwrap();
+    let seen = ws_until(&mut ws, "the result", |v| v["type"] == "result");
+    assert!(
+        seen.iter()
+            .any(|v| v["type"] == "out" && v["text"] == "set up here"),
+        "{seen:#?}"
+    );
+    let result = seen.last().unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["data"]["slug"], "g");
+    assert!(p.join("workspaces/g/api/README.md").exists());
+    // A failure is a result too.
+    let mut ws = ws_connect(&w, Some(&own_origin(&w)), true).unwrap();
+    ws.send(Message::Text(
+        json!({"op": "ws_new", "slug": "g", "project": p})
+            .to_string()
+            .into(),
+    ))
+    .unwrap();
+    let seen = ws_until(&mut ws, "the result", |v| v["type"] == "result");
+    assert_eq!(seen.last().unwrap()["ok"], false);
+}
