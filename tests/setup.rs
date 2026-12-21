@@ -457,7 +457,8 @@ fn dk_serve_stopped_during_setup_ends_it_on_restart() {
     assert!(ev["data"]["by"].is_null());
     rm(&e, "setup-hang");
     rm(&e, "setup-trap");
-    // dk serve stop ends a running setup too; the next start fails the workspace.
+    // dk serve stop ends a running setup (one that does not trap SIGTERM) and leaves the state to the next start,
+    // whose sweep fails the workspace.
     touch(&e, "setup-hang");
     rm(&e, "setup-hanging");
     e.dk_in(&p, &["ws", "setup", "k", "--no-wait"]).ok();
@@ -468,8 +469,20 @@ fn dk_serve_stopped_during_setup_ends_it_on_restart() {
         let _ = c.wait();
     }
     assert!(!alive(&pid), "dk serve stop ended the setup");
+    assert_eq!(
+        state(&w),
+        "setting_up",
+        "the stop leaves the state to the next start"
+    );
+    assert_eq!(events_of(&e, "workspace.setup_failed").len(), 1);
     e.start_serve();
     assert_eq!(state(&w), "setup_failed");
+    e.until("the sweep's event", || {
+        events_of(&e, "workspace.setup_failed").len() == 2
+    });
+    let ev = &events_of(&e, "workspace.setup_failed")[1];
+    assert_eq!(ev["data"]["reason"], "dk serve stopped during setup");
+    assert!(ev["data"]["by"].is_null());
     rm(&e, "setup-hang");
 }
 
@@ -510,26 +523,45 @@ fn dk_ws_rm_during_setup_ends_it_and_creation_says_so() {
     });
     assert_eq!(ended["space"]["name"], "x");
     rm(&e, "setup-trap");
-    // The same slug created again meanwhile: the old creation leaves it alone.
-    rm(&e, "setup-hanging");
-    let first = e.spawn_dk_out(&p, &["ws", "new", "y"]);
-    e.until("setup to hang", || e.root().join("setup-hanging").exists());
-    e.dk_in(&p, &["ws", "rm", "y"]).ok();
-    rm(&e, "setup-hang");
-    let out = first.wait_with_output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stderr).contains("workspace y was deleted during setup"));
-    e.dk_in(&p, &["ws", "new", "y"]).ok();
+}
+
+/// The same slug created again while an old creation of it still waits to finish its setup: the old creation finds
+/// another `id` and leaves the new workspace alone.
+#[test]
+fn an_old_creation_leaves_a_new_workspace_of_its_slug_alone() {
+    let mut e = Env::serving();
+    e.capture_events();
+    let p = e.project("proj", &["api"]);
+    setup_script(&e, &p);
+    let gate = e.root().join("gate");
+    e.kill_serve();
+    e.start_serve_with(&[("DOCKET_TEST_SETUP_END_GATE", gate.to_str().unwrap())]);
+    touch(&e, "gate");
+    let old = e.spawn_dk_out(&p, &["ws", "new", "y"]);
+    // Its setup ends at once; the creation then waits at the gate, before it takes the lock again.
+    e.until("the old setup", || e.root().join("setup-runs").exists());
     let y = p.join("workspaces/y");
-    assert_eq!(state(&y), "active");
-    let created_y = || {
-        events_of(&e, "workspace.created")
-            .iter()
-            .filter(|v| v["space"]["name"] == "y")
-            .count()
-    };
-    e.until("y created", || created_y() == 1);
+    assert_eq!(state(&y), "setting_up");
+    let old_id = record(&y)["id"].as_str().unwrap().to_string();
+    e.dk_in(&p, &["ws", "rm", "y"]).ok();
+    e.dk_in(&p, &["ws", "new", "y", "--no-wait"]).ok();
+    // The new creation's setup waits at the gate too; let both go.
+    rm(&e, "gate");
+    let out = old.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("workspace y was deleted during setup"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    e.until("the new y active", || state(&y) == "active");
+    assert_ne!(record(&y)["id"].as_str().unwrap(), old_id);
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(created_y(), 1);
+    let created: Vec<_> = events_of(&e, "workspace.created")
+        .into_iter()
+        .filter(|v| v["space"]["name"] == "y")
+        .collect();
+    assert_eq!(created.len(), 1, "only the new y is created");
 }
 
 #[test]

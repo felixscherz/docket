@@ -363,3 +363,162 @@ fn sessions_and_dk_ws_show_in_an_unreadable_project() {
         show.stdout
     );
 }
+
+#[test]
+fn a_checkout_folder_that_is_not_a_registered_worktree_is_left_and_reported() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let clone = p.join("repositories/api");
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let w = p.join("workspaces/w");
+    // The worktree goes, and a folder of someone else's takes its place.
+    git(
+        &clone,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            w.join("api").to_str().unwrap(),
+        ],
+    );
+    std::fs::create_dir_all(w.join("api")).unwrap();
+    std::fs::write(w.join("api/notes.txt"), "precious").unwrap();
+    let out = e.dk_in(&p, &["ws", "rm", "w"]);
+    out.fails();
+    assert!(
+        out.stderr.contains(&format!(
+            "{}: not a checkout of api's clone; left as it is",
+            w.join("api").display()
+        )),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.join("api/notes.txt")).unwrap(),
+        "precious"
+    );
+    assert_eq!(record(&w)["state"].as_str(), Some("deleting"));
+}
+
+#[test]
+fn a_dot_checkout_that_cannot_be_removed_is_reported_and_a_rerun_finishes() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::serving();
+    let bare = e.remote("app");
+    let clone = e.root().join("app");
+    git(
+        &e.root(),
+        &[
+            "clone",
+            "-q",
+            &format!("file://{bare}"),
+            clone.to_str().unwrap(),
+        ],
+    );
+    e.dk_in(&clone, &["init"]).ok();
+    e.dk_in(&clone, &["ws", "new", "w"]).ok();
+    let w = e.root().join("app-workspaces/w");
+    // A folder git cannot empty.
+    let stuck = w.join("stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("f"), "f").unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let out = e.dk_in(&clone, &["ws", "rm", "w"]);
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+    out.fails();
+    assert!(
+        out.stderr
+            .contains(&format!("{}: Permission denied", stuck.display())),
+        "the failure is reported: {}",
+        out.stderr
+    );
+    assert_eq!(
+        record(&w)["state"].as_str(),
+        Some("deleting"),
+        "the record stays"
+    );
+    assert!(
+        out.stderr.contains("run dk ws rm again to continue"),
+        "{}",
+        out.stderr
+    );
+    e.dk_in(&clone, &["ws", "rm", "w"]).ok();
+    assert!(!w.exists());
+}
+
+#[test]
+fn a_rollback_reports_the_branches_it_kept() {
+    let mut e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    let clone = p.join("repositories/api");
+    e.kill_serve();
+    let fake = e.fake_git_dir();
+    // The fake git also fails `worktree add` while `fail-add` exists, after the branch is made.
+    let script = std::fs::read_to_string(fake.join("git")).unwrap();
+    let r = e.root().display().to_string();
+    std::fs::write(
+        fake.join("git"),
+        script.replacen(
+            "#!/bin/sh\n",
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = worktree ] && [ \"$2\" = add ] && [ -e '{r}/fail-add' ]; then \
+                 git -C '{c}' checkout -q --ignore-other-worktrees s 2>/dev/null; echo 'add failed' >&2; exit 1; fi\n",
+                c = clone.display()
+            ),
+            1,
+        ),
+    )
+    .unwrap();
+    let path = e.path_with(&fake);
+    e.start_serve_with(&[("PATH", &path)]);
+    std::fs::write(e.root().join("fail-add"), "").unwrap();
+    let out = e.dk_in(&p, &["ws", "new", "s"]);
+    out.fails();
+    assert!(out.stderr.contains("add failed"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains(&format!(
+            "kept branch s of api: it is checked out in {}",
+            clone.display()
+        )),
+        "{}",
+        out.stderr
+    );
+    git(&clone, &["checkout", "-q", "main"]);
+}
+
+#[test]
+fn a_session_start_against_a_deleted_workspace_leaves_nothing_behind() {
+    let mut e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let w = p.join("workspaces/w");
+    // dk ws rm holds the lock in a hook while a session start waits for it (10 seconds, unscaled).
+    let gate = e.root().join("hook-gate");
+    std::fs::write(&gate, "").unwrap();
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(
+        p.join("docket.toml"),
+        format!(
+            "{t}\n[[before_delete]]\nrun = \"touch '{r}/in-hook'; while [ -e '{g}' ]; do sleep 0.05; done\"\n",
+            r = e.root().display(),
+            g = gate.display()
+        ),
+    )
+    .unwrap();
+    e.kill_serve();
+    e.start_serve_with(&[("DOCKET_TIMEOUT_SCALE", "1")]);
+    let rm = e.spawn_dk_out(&p, &["ws", "rm", "w"]);
+    e.until("the hook", || e.root().join("in-hook").exists());
+    let start = e.spawn_dk_out(&p, &["session", "new", "w"]);
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::remove_file(&gate).unwrap();
+    assert!(rm.wait_with_output().unwrap().status.success());
+    let out = start.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!("no workspace w in {}", p.display())),
+        "{err}"
+    );
+    assert!(!w.exists(), "no .docket/ made again");
+}

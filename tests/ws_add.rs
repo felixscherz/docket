@@ -178,3 +178,68 @@ fn dk_ws_add_holds_the_lock_against_another_add_and_setup() {
     std::fs::remove_file(e.root().join("hang-fetch")).unwrap();
     assert!(add.wait_with_output().unwrap().status.success());
 }
+
+#[test]
+fn a_checkout_path_that_exists_is_refused_and_its_files_kept() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api", "web"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    let w = p.join("workspaces/w");
+    let before = std::fs::read_to_string(w.join(".docket/workspace.toml")).unwrap();
+    std::fs::create_dir_all(w.join("web")).unwrap();
+    std::fs::write(w.join("web/notes.txt"), "precious").unwrap();
+    let out = e.dk_in(&p, &["ws", "add", "w", "web"]);
+    out.fails();
+    assert_eq!(
+        out.stderr.trim(),
+        format!(
+            "dk: checkout path web of web is taken: {} exists",
+            w.join("web").display()
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.join("web/notes.txt")).unwrap(),
+        "precious"
+    );
+    assert_eq!(
+        std::fs::read_to_string(w.join(".docket/workspace.toml")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn without_setup_dk_ws_add_makes_a_setup_failed_workspace_active() {
+    let e = Env::serving();
+    e.capture_events();
+    let p = e.project("proj", &["api", "web"]);
+    let plain = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    with_setup(&e, &p);
+    std::fs::write(e.root().join("setup-fail"), "").unwrap();
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).fails();
+    let w = p.join("workspaces/w");
+    assert_eq!(record(&w)["state"].as_str(), Some("setup_failed"));
+    // The project drops its setup; dk ws add goes on as step 7.
+    std::fs::write(p.join("docket.toml"), plain).unwrap();
+    e.dk_in(&p, &["ws", "add", "w", "web"]).ok();
+    let r = record(&w);
+    assert_eq!(r["state"].as_str(), Some("active"));
+    assert_eq!(r["ready"].as_bool(), Some(true));
+    e.until("created", || {
+        e.events().iter().any(|v| v["event"] == "workspace.created")
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let evs = e.events();
+    assert_eq!(
+        evs.iter()
+            .filter(|v| v["event"] == "workspace.created")
+            .count(),
+        1
+    );
+    assert_eq!(
+        evs.iter()
+            .filter(|v| v["event"] == "workspace.setup_done")
+            .count(),
+        0,
+        "no setup ran"
+    );
+}
