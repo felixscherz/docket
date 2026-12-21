@@ -537,3 +537,28 @@ fn a_held_session_is_still_found_when_its_project_folder_is_made_again() {
     e.dk(&["session", "stop", &id]).ok();
     e.until("the launcher ends", || !e.launcher_alive(&id));
 }
+
+#[test]
+fn a_session_start_keeps_an_info_exclude_that_is_not_utf8() {
+    let e = Env::serving();
+    let c = single(&e, "app");
+    let exclude = c.join(".git/info/exclude");
+    let mine: &[u8] = b"# mine\n/caf\xe9/\n*.log\n";
+    std::fs::write(&exclude, mine).unwrap();
+    let id = Env::id(e.dk(&["session", "new", "project:app"]).ok());
+    let after = std::fs::read(&exclude).unwrap();
+    assert!(
+        after.starts_with(mine),
+        "{:?}",
+        String::from_utf8_lossy(&after)
+    );
+    assert!(
+        after.ends_with(b"/.docket/\n"),
+        "{:?}",
+        String::from_utf8_lossy(&after)
+    );
+    // Started again: the line is not added twice.
+    e.dk(&["session", "stop", &id]).ok();
+    e.dk(&["session", "new", "project:app"]).ok();
+    assert_eq!(std::fs::read(&exclude).unwrap(), after);
+}

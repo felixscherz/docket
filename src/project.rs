@@ -9,21 +9,42 @@ use crate::space::lock;
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
 
-/// Add a line to a file unless it is there; whether it changed.
+/// Add a line to a file unless it is there; whether it changed. The file is read as bytes and only appended to, so
+/// what it holds is kept whatever its encoding. A file that cannot be read (other than a missing one) is left alone,
+/// and that is noted in `serve.log`.
 pub fn add_line(path: &Path, line: &str) -> Result<bool> {
-    let mut text = std::fs::read_to_string(path).unwrap_or_default();
-    if text.lines().any(|l| l.trim() == line) {
+    use std::io::Write;
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            paths::log(&format!(
+                "warning: did not add {line} to {}: {e}",
+                path.display()
+            ));
+            return Ok(false);
+        }
+    };
+    if bytes
+        .split(|b| *b == b'\n')
+        .any(|l| l.trim_ascii() == line.as_bytes())
+    {
         return Ok(false);
     }
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(line);
-    text.push('\n');
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(path, text)?;
+    let mut add = String::new();
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        add.push('\n');
+    }
+    add.push_str(line);
+    add.push('\n');
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(add.as_bytes())?;
     Ok(true)
 }
 
