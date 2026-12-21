@@ -264,7 +264,7 @@ impl Space {
     }
 
     pub fn write_record(&self, r: &SessionRecord) -> Result<()> {
-        if self.kind == Kind::Project && gone(&self.dir) {
+        if gone(&self.dir) {
             return Ok(());
         }
         let text = toml::to_string(r)?;
@@ -273,8 +273,9 @@ impl Space {
     }
 }
 
-/// Is a project folder gone? Then docket writes nothing into it, so it never makes it again; the first time is
-/// noted in `serve.log` (docs/specs/project-sessions.md, "When the project becomes unavailable").
+/// Is a space's folder gone? Then docket writes no session record or log into it, so it never makes it again; the
+/// first time is noted in `serve.log` (docs/specs/project-sessions.md, "When the project becomes unavailable",
+/// applied to every kind of space).
 pub fn gone(dir: &Path) -> bool {
     use std::sync::{Mutex, OnceLock};
     static NOTED: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
