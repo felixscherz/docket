@@ -811,7 +811,7 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
             None,
             json!({"by": caller, "reason": format!("{e:#}")}),
         );
-        let (mut left, kept) = remove_checkouts(&dir, &ws).await;
+        let (mut left, kept) = remove_checkouts(&dir, &ws, Removal::Rollback).await;
         // The folder is docket's, made in this run; it goes once nothing in it is left behind.
         let removed = left.is_empty()
             && (!dir.exists() || std::fs::remove_dir_all(&dir).is_ok() || !dir.exists());
@@ -960,7 +960,7 @@ pub async fn ws_add(
         added
             .repos
             .retain(|k, _| plans.iter().any(|p| &p.repo == k));
-        let (left, kept) = remove_checkouts(&space.dir, &added).await;
+        let (left, kept) = remove_checkouts(&space.dir, &added, Removal::Rollback).await;
         space::write_workspace(&space.dir, &before)?;
         return Err(rollback_error(e, left, kept));
     }
@@ -1102,17 +1102,30 @@ pub fn ws_ls(projects: &[PathBuf]) -> Value {
 
 /// Remove a workspace's checkouts as "Removing checkouts" says, the one at `.` last: the paths and branches left
 /// behind, and warnings.
-pub async fn remove_checkouts(dir: &Path, ws: &WorkspaceToml) -> (Vec<String>, Vec<String>) {
+pub async fn remove_checkouts(
+    dir: &Path,
+    ws: &WorkspaceToml,
+    mode: Removal,
+) -> (Vec<String>, Vec<String>) {
     let mut left = Vec::new();
     let mut warnings = Vec::new();
     // `.` last, so the record it holds is the last thing to go.
     let mut repos: Vec<(&String, &RepoState)> = ws.repos.iter().collect();
     repos.sort_by_key(|(_, r)| config::normalize_checkout(&r.checkout) == ".");
     let missing = |r: &RepoState| r.clone.as_os_str().is_empty() || !r.clone.is_dir();
-    // 1. End a rebase, remove bisect state, detach HEAD.
+    let mut found = Vec::new();
     for (_, r) in &repos {
         let path = space::checkout_path(dir, &r.checkout);
-        if missing(r) || !path.join(".git").exists() {
+        found.push(if missing(r) {
+            AtPath::Absent
+        } else {
+            at_path(dir, &path, &r.clone).await
+        });
+    }
+    // 1. End a rebase, remove bisect state, detach HEAD: in registered checkouts only.
+    for ((_, r), at) in repos.iter().zip(&found) {
+        let path = space::checkout_path(dir, &r.checkout);
+        if !matches!(at, AtPath::Checkout) {
             continue;
         }
         if let Ok(gd) = git(&path, &["rev-parse", "--absolute-git-dir"]).await {
@@ -1154,8 +1167,9 @@ pub async fn remove_checkouts(dir: &Path, ws: &WorkspaceToml) -> (Vec<String>, V
         }
     }
     // 3. Remove the checkouts, then prune.
-    for (repo, r) in &repos {
+    for ((repo, r), at) in repos.iter().zip(&found) {
         let path = space::checkout_path(dir, &r.checkout);
+        let path_s = path.display().to_string();
         if missing(r) {
             if !r.clone.as_os_str().is_empty() {
                 warnings.push(format!(
@@ -1163,27 +1177,49 @@ pub async fn remove_checkouts(dir: &Path, ws: &WorkspaceToml) -> (Vec<String>, V
                     r.clone.display()
                 ));
             }
-            if path != dir && path.exists() && std::fs::remove_dir_all(&path).is_err() {
-                left.push(path.display().to_string());
+            // remove_dir_all removes a symlink as a link, never what it points to.
+            if path != dir
+                && path.symlink_metadata().is_ok()
+                && std::fs::remove_dir_all(&path).is_err()
+            {
+                left.push(path_s);
             }
             continue;
         }
-        if !path.exists() {
-            continue;
-        }
-        let path_s = path.display().to_string();
-        // Only a worktree the clone has registered is removed; any other folder is left as it is and reported.
-        if !worktrees_of(&r.clone)
-            .await
-            .iter()
-            .any(|w| space::same_path(w, &path))
-        {
-            if path != dir {
-                left.push(format!(
-                    "{path_s}: not a checkout of {repo}'s clone; left as it is"
-                ));
+        match at {
+            AtPath::Absent => continue,
+            AtPath::Checkout => {}
+            AtPath::Link(link) => {
+                let link_s = link.display().to_string();
+                if mode == Removal::Rollback {
+                    left.push(format!(
+                        "{link_s}: a symlink, not a checkout of {repo}; left as it is"
+                    ));
+                } else if let Err(e) = std::fs::remove_file(link) {
+                    left.push(format!("{link_s}: {e}"));
+                } else {
+                    warnings.push(format!(
+                        "{link_s} was a symlink, not a checkout of {repo}; removed the link"
+                    ));
+                }
+                continue;
             }
-            continue;
+            AtPath::Other | AtPath::Unknown(_) => {
+                let why = match at {
+                    AtPath::Unknown(e) => {
+                        format!("cannot list the worktrees of {repo}'s clone: {e}")
+                    }
+                    _ => format!("not a checkout of {repo}'s clone"),
+                };
+                if mode == Removal::Rollback {
+                    left.push(format!("{path_s}: {why}; left as it is"));
+                } else if path != dir {
+                    warnings.push(format!(
+                        "{path_s}: {why}; removed with the workspace folder"
+                    ));
+                }
+                continue;
+            }
         }
         {
             // git removes a worktree in no particular order, and one that fails halfway may no longer be
@@ -1242,15 +1278,72 @@ fn rollback_error(e: anyhow::Error, left: Vec<String>, kept: Vec<String>) -> any
     anyhow!(msg)
 }
 
-/// The worktrees a clone has registered, the clone itself included.
-async fn worktrees_of(clone: &Path) -> Vec<PathBuf> {
-    git(clone, &["worktree", "list", "--porcelain"])
-        .await
-        .unwrap_or_default()
+/// The linked worktrees a clone has registered: its own main worktree is never one of them.
+async fn worktrees_of(clone: &Path) -> Result<Vec<PathBuf>> {
+    let list = git(clone, &["worktree", "list", "--porcelain"]).await?;
+    Ok(list
         .lines()
         .filter_map(|l| l.strip_prefix("worktree "))
+        .skip(1)
         .map(PathBuf::from)
-        .collect()
+        .collect())
+}
+
+/// What is at a checkout path when checkouts are removed.
+enum AtPath {
+    Absent,
+    /// A symlink, at the path or on the way to it from the workspace folder: never followed.
+    Link(PathBuf),
+    /// A linked worktree the clone has registered: the only thing git or docket empties.
+    Checkout,
+    /// Something the clone does not register, or its main worktree.
+    Other,
+    /// The clone's worktrees could not be listed: why.
+    Unknown(String),
+}
+
+async fn at_path(dir: &Path, path: &Path, clone: &Path) -> AtPath {
+    let Ok(meta) = path.symlink_metadata() else {
+        return AtPath::Absent;
+    };
+    // The path itself, and every folder between the workspace folder and it.
+    let mut p = path.to_path_buf();
+    let mut first = Some(meta);
+    while p != dir && p.starts_with(dir) {
+        let m = match first.take() {
+            Some(m) => m,
+            None => match p.symlink_metadata() {
+                Ok(m) => m,
+                Err(_) => break,
+            },
+        };
+        if m.file_type().is_symlink() {
+            return AtPath::Link(p);
+        }
+        if !p.pop() {
+            break;
+        }
+    }
+    let registered = match worktrees_of(clone).await {
+        Ok(list) => list,
+        Err(e) => return AtPath::Unknown(format!("{e:#}")),
+    };
+    let same_as_clone = space::same_path(path, clone);
+    if !same_as_clone && registered.iter().any(|w| space::same_path(w, path)) {
+        AtPath::Checkout
+    } else {
+        AtPath::Other
+    }
+}
+
+/// Whether checkouts are removed to delete a workspace, or to undo what a failed step made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// `dk ws rm`: everything in the workspace folder goes; what is not a checkout goes with the folder in step 7,
+    /// with a warning.
+    Delete,
+    /// Rolling back creation or `dk ws add`: only checkouts made in that run; anything else is left and reported.
+    Rollback,
 }
 
 /// Whether two checkout paths cannot be in one workspace: the same, either ".", or one inside the other.
@@ -1381,12 +1474,20 @@ pub async fn ws_rm(
         std::fs::write(&removing, "")?;
     }
     // 6. Removing checkouts.
-    let (mut left, w) = remove_checkouts(&space.dir, &ws).await;
+    let (mut left, w) = remove_checkouts(&space.dir, &ws, Removal::Delete).await;
     warnings.extend(w);
-    // 7. The folder.
+    // 7. The folder, with anything at a checkout path that was not a checkout (remove_dir_all never follows a
+    // symlink); then git forgets worktrees that were in it.
     if left.is_empty() && space.dir.exists() {
         if let Err(e) = std::fs::remove_dir_all(&space.dir) {
             left.push(format!("{}: {e}", space.dir.display()));
+        }
+        let mut pruned: Vec<&PathBuf> = Vec::new();
+        for r in ws.repos.values() {
+            if r.clone.is_dir() && !pruned.contains(&&r.clone) {
+                let _ = git(&r.clone, &["worktree", "prune"]).await;
+                pruned.push(&r.clone);
+            }
         }
     }
     if !left.is_empty() {
