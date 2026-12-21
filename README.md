@@ -28,8 +28,10 @@ cargo install --path docket-web     # dk-web, the GUI
 dk serve                                   # leave it running
 
 cd ~/workspaces/acme && dk init            # a project, added to ~/.config/docket/config.toml
-dk repo add git@github.com:acme/api.git    # a bare clone in repositories/api.git
-dk ws new fix-login --repo api             # workspaces/fix-login/api on branch fix-login
+dk repo add git@github.com:acme/api.git    # a clone in repositories/api, named [repos.api] in docket.toml
+dk ws new fix-login --repo api             # workspaces/fix-login/api on a new branch fix-login, then setup
+dk ws new --pr https://github.com/acme/api/pull/42   # pr-42, on the PR's branch
+cd ~/code/tool && dk init                  # a single repository: workspaces are worktrees in ../tool-workspaces
 
 dk session new fix-login --prompt "Find why login fails on Safari"
 dk session ls
