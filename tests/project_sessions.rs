@@ -878,6 +878,25 @@ fn a_workspace_folder_without_its_record_is_no_space() {
     assert!(!left.join(".docket/sessions").exists());
 }
 
+/// A bot or a project folder directly inside a workspace folder is that bot or project, not a workspace without its
+/// record.
+#[test]
+fn a_bot_or_project_in_a_workspace_folder_is_a_space() {
+    let e = Env::serving();
+    let p = e.project("proj", &["api"]);
+    e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
+    let folder = p.join("workspaces");
+    let b = folder.join("helper");
+    e.dk(&["bot", "new", b.to_str().unwrap(), "--name", "helper"])
+        .ok();
+    std::fs::create_dir_all(b.join(".docket")).unwrap();
+    assert_eq!(acp_space_of(&e, &b, &[&b]).unwrap(), b);
+    let q = folder.join("inner");
+    std::fs::create_dir_all(q.join(".docket")).unwrap();
+    e.dk_in(&q, &["init"]).ok();
+    assert_eq!(acp_space_of(&e, &q, &[&q]).unwrap(), q);
+}
+
 /// An `info/exclude` that cannot be read is left as it is, and that is noted; the session still starts.
 #[test]
 fn an_unreadable_info_exclude_is_left_alone() {

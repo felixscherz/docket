@@ -1,6 +1,6 @@
 # Project sessions: chatting with an agent in a project
 
-Status: Implemented (revision 2)
+Status: Implemented (revision 3)
 Date: 2026-12-21
 
 A project becomes a third kind of space, beside workspaces and bots, so a session can run in the project folder.
@@ -60,8 +60,8 @@ script and `repositories/`.
   not match is no space: the command fails with `<path> is not in the inventory; run dk init there`.
   A folder with both `bot.toml` and `docket.toml` gives the bot. A `bot.toml` folder is a space as before, whether
   or not the inventory matches it.
-- A folder on the way with `.docket/` but no `workspace.toml`, directly inside one of a project's workspace folders,
-  is no space: the command fails with `<path> is not a workspace`, starts nothing, and never goes on to the project
+- A folder on the way with `.docket/` but no `workspace.toml`, `bot.toml` or `docket.toml`, directly inside one of a
+  project's workspace folders, is no space: the command fails with `<path> is not a workspace`, starts nothing, and never goes on to the project
   or a bot above it. (A `workspace.toml` that cannot be read fails the command, naming the file, as in projects.md.)
 
 ### Starting and running (NORMATIVE)
@@ -161,7 +161,8 @@ Every NORMATIVE requirement gets a test, with the real `dk` and the fake agent a
   a resume and a fork refused; after its folder is removed: still stopped, and the folder not made again; after
   `dk serve` restarts, not found
 - a folder with `.docket/` and no `workspace.toml` in a workspace folder: `dk acp` without a target and
-  `dk session new` from it refuse and start nothing
+  `dk session new` from it refuse and start nothing; a bot folder and a project folder there are that bot and
+  that project
 - `/.docket/` added to `info/exclude` in a single-repository project; `harness_ls` in an unreadable project;
   `dk project ls` counting project sessions
 - the test of an agent running `dk ws new` uses a fake agent prompt, `sh <command>`, that runs the command in the
@@ -185,6 +186,10 @@ None.
 
 ## Changes
 
+- 2026-12-22, revision 3, approved by the user on 2026-12-22, implemented: the fail-closed rule covers only a
+  folder with neither `bot.toml` nor `docket.toml`. A bot or project folder directly inside a workspace folder (for
+  example with `workspaces = ".."`) was refused as a workspace without its record, though its own file says what
+  it is.
 - 2026-12-21: revision 2 implemented. `dk session new` from a workspace folder without its record names a space
   explicitly, so the test refuses its own slug there (the project is found as projects.md says, and has no such
   workspace); `dk acp` without a target is the command that finds its space from that folder.
