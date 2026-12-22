@@ -1,6 +1,6 @@
 # Icons for bots and projects, and a calmer sidebar
 
-Status: Draft
+Status: Accepted
 Date: 2026-12-22
 
 Every bot and project gets an icon, so I can tell them apart at a glance; the GUI gets a chat header that shows

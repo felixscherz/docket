@@ -14,6 +14,7 @@ it is inspiration, not something to keep or migrate.
 - [docs/specs/](docs/specs/): the designs to build: [spaces.md](docs/specs/spaces.md) for the core,
   [projects.md](docs/specs/projects.md) for projects, checkouts and setup,
   [project-sessions.md](docs/specs/project-sessions.md) for sessions in a project folder,
+  [icons.md](docs/specs/icons.md) for icons of bots and projects,
   [gui.md](docs/specs/gui.md) for the GUI.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
