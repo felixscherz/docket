@@ -248,6 +248,10 @@ pub enum Request {
         #[serde(default)]
         all: bool,
     },
+    /// A session with its space and the space's other sessions; `current` when it is the one in `ctx`.
+    SessionShow {
+        id: String,
+    },
     SessionRead {
         id: String,
         #[serde(default)]

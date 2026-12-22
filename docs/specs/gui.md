@@ -236,6 +236,7 @@ Every operation of the core, and where it is in the GUI.
 | `session_answer` | `dk session answer` | request cards in the chat |
 | `session_stop` | `dk session stop` | "Done" in the chat's footer and on a session's row in the sidebar (see "Done") |
 | `session_ls`, `session_read`, `session_wait`, `session_send` | `dk session ls/read/wait/send` | not as such: the sidebar and the chat show and send the same |
+| `session_show` | `dk session show` | no: it is for agents; the sidebar and the chat show the same |
 | `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
 | `session_export` | `dk session export` | no: an export is a file for scripts |
 | `bot_start`, `bot_clear` | `dk bot start/clear` | "Start" and "Clear" on a bot; "Clear" asks first |
