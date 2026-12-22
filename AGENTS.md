@@ -15,7 +15,7 @@ it is inspiration, not something to keep or migrate.
   [projects.md](docs/specs/projects.md) for projects, checkouts and setup,
   [project-sessions.md](docs/specs/project-sessions.md) for sessions in a project folder,
   [icons.md](docs/specs/icons.md) for icons of bots and projects,
-  [gui.md](docs/specs/gui.md) for the GUI.
+  [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.

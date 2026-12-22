@@ -1,9 +1,10 @@
 // docket's GUI (docs/specs/gui.md). Everything goes through dk-web's bridge to dk serve:
 // POST /api/op for one request, a WebSocket on /api/stream for `watch` and `attach`.
 
-import { html, render, createContext, useContext, useState, useEffect, useRef, useMemo } from '/vendor/preact-htm.js';
+import { html, render, createContext, useContext, useState, useEffect, useLayoutEffect, useRef, useMemo } from '/vendor/preact-htm.js';
 import { marked } from '/vendor/marked.js';
 import DOMPurify from '/vendor/purify.js';
+import { createOffice } from '/office.js';
 
 const NOT_RUNNING = 'dk serve is not running; start it with dk serve';
 const LOGIN = 'Not logged in: open the URL dk-web printed when it started.';
@@ -232,7 +233,7 @@ function App() {
           else if (m.type === 'event') {
             const ev = m.event;
             if (ev.event === 'notify') {
-              setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, time: ev.time, text: ev.data?.text, from: ev.data?.from, space: ev.space }, ...n]);
+              setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, time: ev.time, text: ev.data?.text, from: ev.data?.from, space: ev.space, session: ev.session?.id }, ...n]);
             }
             if (ev.event === 'session.done' && ev.session) {
               setDone((d) => ({ ...d, [ev.session.id]: { n: (d[ev.session.id]?.n || 0) + 1, data: ev.data || {} } }));
@@ -283,6 +284,7 @@ function App() {
           ${tabs.map((k) => html`
             <div class=${`tab ${k === active ? 'active' : ''}`} onClick=${() => setActive(k)} key=${k} data-testid="tab">
               ${k === 'needs' ? 'Needs you'
+                : k === 'office' ? 'Office'
                 : isTerm(k) ? html`<${Icon} owner=${terminals[k]?.owner} size=${15} /> <span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${k.slice(5)}`}`
                 : isWs(k) ? html`<${Icon} owner=${projectOf(wsOf(k).project)} size=${15} /> ${wsOf(k).slug}`
                 : isProject(k) ? html`<${Icon} owner=${projectOf(k.slice(8))} size=${15} /> ${k.slice(8).split('/').pop()}`
@@ -296,7 +298,9 @@ function App() {
               dismiss=${(key) => setNotices((n) => n.filter((x) => x.key !== key))} />`}
           ${tabs.filter((k) => k !== 'needs').map((k) => html`
             <div key=${k} style=${{ display: k === active ? 'contents' : 'none' }}>
-              ${isTerm(k)
+              ${k === 'office'
+                ? html`<${OfficeView} snap=${snap} sessions=${sessions} needs=${needs} notice=${notices[0]} up=${up} visible=${k === active} open=${open} />`
+                : isTerm(k)
                 ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
                 : isWs(k)
                 ? html`<${WorkspaceView} ...${wsOf(k)} up=${up} visible=${k === active} active=${active} open=${open} close=${close} />`
@@ -319,6 +323,9 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
       <div class=${`row needs ${active === 'needs' ? 'active' : ''}`} onClick=${() => open('needs')} data-testid="needs-row">
         <span class="name">Needs you</span>
         ${needsCount > 0 && html`<span class="count" data-testid="needs-count">${needsCount}</span>`}
+      </div>
+      <div class=${`row needs ${active === 'office' ? 'active' : ''}`} onClick=${() => open('office')} data-testid="office-row">
+        <span class="name">Office</span>
       </div>
       <h3>Bots <button class="mini" disabled=${!up} title="New bot" data-testid="new-bot-button"
           onClick=${() => setForm(form === 'new-bot' ? null : 'new-bot')}>+</button></h3>
@@ -951,6 +958,158 @@ function Needs({ needs, notices, open, dismiss }) {
           <button class="mini" onClick=${() => dismiss(n.key)}>Dismiss</button>
         </div>`)}
     </div>`;
+}
+
+// ---------- the office (docs/specs/office.md) ----------
+
+// Everything in the office that can be clicked, with a label that says what the picture shows.
+function officeThings(snap) {
+  const list = [];
+  const now = (s) => (s.state === 'active' ? s.activity : s.state.replace('_', ' '));
+  const person = (s, where) => list.push({ kind: 'person', id: s.id, label: `Session ${s.handle} in ${where}: ${now(s)}` });
+  for (const b of snap.bots) {
+    const sessions = b.sessions || [];
+    if (!sessions.some((s) => s.main)) list.push({ kind: 'bot', id: `bot:${b.name || b.path}`, label: `Bot ${b.name || b.path}: ${b.status === 'ok' ? 'switched off' : b.status}` });
+    for (const s of sessions) person(s, `bot ${b.name}`);
+  }
+  for (const p of snap.projects) {
+    list.push({ kind: 'room', id: `project:${p.path}`, label: `Project ${p.name}${p.available ? '' : ': closed'}` });
+    for (const s of p.sessions || []) person(s, `the folder of ${p.name}`);
+    for (const w of p.workspaces) {
+      list.push({ kind: 'table', id: wsKey(p.path, w.slug), label: `Workspace ${w.slug} in ${p.name}: ${w.state.replace('_', ' ')}` });
+      for (const s of w.sessions) person(s, `${p.name} / ${w.slug}`);
+    }
+  }
+  return list;
+}
+
+function OfficeView({ snap, sessions, needs, notice, up, visible, open }) {
+  const canvas = useRef(null);
+  const office = useRef(null);
+  const turn = useRef(0);
+  const heard = useRef(notice?.key);
+  const [picked, setPicked] = useState(null); // {kind, id}: what the dialogue is about
+  const [legend, setLegend] = useState(false);
+
+  // Layout effects, so the office and its keys are ready as soon as the tab is drawn.
+  useLayoutEffect(() => {
+    office.current = createOffice(canvas.current, {
+      onPick: setPicked, textOn, iconUrl: (space, v) => `/api/icon?space=${encodeURIComponent(space)}&v=${v}`,
+    });
+    canvas.current.office = office.current; // for the tests
+    return () => office.current.stop();
+  }, []);
+  useLayoutEffect(() => { if (snap) office.current.update(snap); }, [snap]);
+  useLayoutEffect(() => office.current.run(visible), [visible]);
+  useLayoutEffect(() => office.current.select(picked), [picked]);
+  useEffect(() => {
+    if (!notice || notice.key === heard.current) return;
+    heard.current = notice.key;
+    if (notice.session && notice.text) office.current.say(notice.session, String(notice.text));
+  }, [notice]);
+
+  const things = useMemo(() => (snap ? officeThings(snap) : []), [snap]);
+  // The dialogue closes with what it is about.
+  const gone = picked && !things.some((t) => t.kind === picked.kind && t.id === picked.id)
+    && !(picked.kind === 'table' && picked.id.startsWith('project:') && findProject(snap, picked.id.slice(8))?.sessions?.length);
+  useEffect(() => { if (gone) setPicked(null); }, [gone]);
+
+  const nextNeed = () => {
+    if (!needs.length) return;
+    const { id } = needs[turn.current++ % needs.length];
+    office.current.show(id);
+    setPicked({ kind: 'person', id });
+  };
+  const onNext = useRef(null); // set while rendering, so a key never acts on an earlier snapshot
+  onNext.current = nextNeed;
+  useLayoutEffect(() => {
+    if (!visible) return undefined;
+    const key = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select')) return;
+      if (e.key === 'Escape') setPicked(null);
+      else if (e.key === '0') office.current.fit();
+      else if (e.key === 'n') onNext.current();
+    };
+    addEventListener('keydown', key);
+    return () => removeEventListener('keydown', key);
+  }, [visible]);
+
+  const all = Object.values(sessions);
+  const n = (k, one) => `${k} ${one}${k === 1 ? '' : 's'}`;
+  const tables = (snap?.projects || []).reduce((k, p) => k + p.workspaces.length, 0);
+  const counts = snap ? `${n(snap.bots.length, 'bot')} · ${n(snap.projects.length, 'room')} · ${n(tables, 'table')} · ${all.filter((s) => s.activity === 'working').length} of ${all.length} working` : 'opening…';
+
+  return html`<div class="office" data-testid="office">
+    <canvas ref=${canvas} aria-hidden="true"></canvas>
+    <div class="things">${things.map((t) => html`<button key=${`${t.kind} ${t.id}`} data-testid=${`office-${t.kind}-${t.id}`}
+        onClick=${() => { if (t.kind === 'person') office.current.show(t.id); setPicked({ kind: t.kind, id: t.id }); }}>${t.label}</button>`)}</div>
+    <div class="box bar"><b>DOCKET INC.</b><span data-testid="office-counts">${counts}</span>
+      ${needs.length > 0 && html`<button class="need" onClick=${nextNeed} data-testid="office-needs">! ${needs.length} need${needs.length === 1 ? 's' : ''} you</button>`}
+      <button class="bare" title="Legend" aria-expanded=${legend} onClick=${() => setLegend(!legend)}>?</button></div>
+    ${legend && html`<div class="box legend">
+      <p><b>Robots</b> are bots, small ones their other sessions. A grey robot has no main session.</p>
+      <p><b>Rooms</b> are projects, <b>tables</b> workspaces, <b>people</b> sessions. The dark counter is the project's own folder.</p>
+      <p><b>Shirts</b>: the colour of the bot that started the session; white is mine.</p>
+      <p><b>Bubbles</b>: … working, yellow ! waits on me, white ! waits on someone else, Z interrupted, X failed, ${'>_'} in its TUI.</p>
+      <p><b>On a table</b>: papers are PRs, boxes mean it is being set up, a red flag that setup failed.</p>
+      <p>Drag to pan, scroll to zoom, 0 to fit, N for who needs me.</p></div>`}
+    ${picked && !gone && html`<${OfficeTalk} key=${`${picked.kind} ${picked.id}`} picked=${picked} snap=${snap} info=${sessions[picked.id]} up=${up}
+        open=${open} close=${() => setPicked(null)} />`}
+  </div>`;
+}
+
+function OfficeTalk({ picked, snap, info, up, open, close }) {
+  const box = (title, facts, more, button) => html`<div class="box talk" data-testid="office-talk">
+    <div class="body"><h2>${title}</h2><div class="facts">${facts.filter(Boolean).join(' · ')}</div>${more}</div>
+    <div class="side-acts">${button}<button class="bare" title="Close" onClick=${close}>×</button></div>
+  </div>`;
+  const go = (key, label) => html`<button onClick=${() => open(key)} data-testid="office-open">${label}</button>`;
+  if (picked.kind === 'person') {
+    if (!info) return null;
+    return box(info.where.join(' › '),
+      [info.state === 'active' ? info.activity : info.state.replace('_', ' '), info.harness, modelName(info.model), `started by ${info.started_by}`],
+      html`<${OfficeWords} info=${info} up=${up} />`, go(info.id, 'Open chat'));
+  }
+  if (picked.kind === 'bot') {
+    const b = snap.bots.find((x) => `bot:${x.name || x.path}` === picked.id);
+    return b && box(b.name || b.path, [b.status === 'ok' ? `no main session: start it in the sidebar or with dk bot start ${b.name}` : b.status, b.path]);
+  }
+  if (picked.kind === 'room' || picked.id.startsWith('project:')) {
+    const p = findProject(snap, picked.id.slice(8));
+    return p && box(p.name, [picked.kind === 'table' && 'sessions in the project folder', !p.available && 'unavailable', p.path], null, go(picked.id, 'Open project'));
+  }
+  const { project, slug } = wsOf(picked.id);
+  const p = findProject(snap, project);
+  const w = p?.workspaces.find((x) => x.slug === slug);
+  return w && box(`${p.name} › ${slug}`,
+    [w.title !== slug && w.title, w.state.replace('_', ' '), `created by ${w.created_by}`, `${w.sessions.length} at the table`, Object.keys(w.repos || {}).join(', ')],
+    null, go(picked.id, 'Open workspace'));
+}
+
+// What a session said in its last turn, and its open request with the chat's card.
+function OfficeWords({ info, up }) {
+  const [said, setSaid] = useState(null);
+  const [card, setCard] = useState(null);
+  const r = info.request;
+  useEffect(() => {
+    let alive = true;
+    op({ op: 'session_read', id: info.id }).then((x) => {
+      if (!alive) return;
+      let t = x.ok ? String(x.data || '') : x.error;
+      // The core ends the text with the open request, which the card shows.
+      const at = x.ok && r ? t.lastIndexOf(`${r.method === 'session/request_permission' ? `Permission: ${r.params?.toolCall?.title || 'a tool call'}` : `Question: ${r.params?.message || ''}`}\n`) : -1;
+      if (at >= 0) t = t.slice(0, at);
+      setSaid(t.trim() || (r ? '' : 'Has not said anything yet.'));
+    });
+    return () => { alive = false; };
+  }, [info.id, info.activity, r?.rid]);
+  useEffect(() => {
+    // An answered card and one with an error stay until the next request; an open one goes with its request.
+    if (r) setCard((c) => (c && c.rid === r.rid ? c : { rid: r.rid, method: r.method, params: r.params, status: 'open' }));
+    else setCard((c) => (c && c.status === 'open' && !c.sending && !c.err ? null : c));
+  }, [r?.rid, card?.sending]);
+  return html`${said && html`<div class="say" data-testid="office-said">${said}</div>`}
+    ${card && html`<${RequestCard} key=${card.rid} it=${card} tool=${card.params?.toolCall} sessionId=${info.id} up=${up} patch=${(f) => setCard((c) => c && f(c))} />`}`;
 }
 
 // ---------- chat ----------
