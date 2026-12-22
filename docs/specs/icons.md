@@ -1,6 +1,6 @@
 # Icons for bots and projects, and a calmer sidebar
 
-Status: Accepted (revision 1)
+Status: Implemented (revision 1)
 Date: 2026-12-22
 
 Every bot and project gets an icon, so I can tell them apart at a glance; the GUI gets a chat header that shows
@@ -270,6 +270,9 @@ None.
 
 ## Changes
 
+- 2026-12-22: implemented. One adaptation of the guidance: there is no bot tab (clicking a bot opens its main
+  session), so a bot's settings are not listed in the page; the icon in a bot's chat header shows any problem and the
+  command that sets it on hover. A row's buttons lie over the end of the row, so hidden ones take no room.
 - 2026-12-22, revision 1, settled with me before building, from the builder's review: an SVG may have a doctype;
   the text is white whenever white reaches 4.5:1, so that every palette colour gets the same text; an `icon` that is
   not a table and an `image` that is not a string; the order of problems; the file type remembered per token; an

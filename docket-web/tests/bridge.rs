@@ -499,3 +499,62 @@ fn ws_new_is_relayed_on_the_stream_to_its_result() {
     let seen = ws_until(&mut ws, "the result", |v| v["type"] == "result");
     assert_eq!(seen.last().unwrap()["ok"], false);
 }
+
+#[test]
+fn the_icon_route_serves_a_bots_image_and_guards_it() {
+    build_dk();
+    let e = Env::serving();
+    let w = start_web(&e);
+    let bot = e.bot("po");
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>1</script></svg>";
+    let get = |path: &str, headers: &[(&str, String)]| http(w.port, "GET", path, headers, "");
+    // No image yet.
+    let r = get("/api/icon?space=bot%3Apo&v=x", &[cookie(&w)]);
+    assert_eq!(r.status, 404);
+    std::fs::write(bot.join("a.svg"), svg).unwrap();
+    let image = bot.join("a.svg").display().to_string();
+    let v = e
+        .dk(&["bot", "icon", "po", "--image", &image, "--json"])
+        .ok()
+        .json();
+    let token = v["icon"]["image"].as_str().unwrap().to_string();
+    let path = format!("/api/icon?space=bot%3Apo&v={token}");
+
+    assert_eq!(get(&path, &[]).status, 401);
+    let r = get(&path, &[cookie(&w), ("Host", "evil.example".into())]);
+    assert_eq!(r.status, 403);
+
+    let has = |r: &Resp, line: &str| r.head.lines().any(|l| l.eq_ignore_ascii_case(line));
+    let safe = |r: &Resp| {
+        has(
+            r,
+            "content-security-policy: default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        ) && has(r, "x-content-type-options: nosniff")
+    };
+    let r = get(&path, &[cookie(&w)]);
+    assert_eq!((r.status, r.body.as_str()), (200, svg));
+    assert!(safe(&r), "{}", r.head);
+    assert!(has(&r, "content-type: image/svg+xml"), "{}", r.head);
+    assert!(
+        has(&r, "cache-control: private, max-age=31536000, immutable"),
+        "{}",
+        r.head
+    );
+    let r = get("/api/icon?space=bot%3Apo&v=0000", &[cookie(&w)]);
+    assert_eq!(r.status, 200);
+    assert!(has(&r, "cache-control: no-store"), "{}", r.head);
+    assert!(safe(&r), "{}", r.head);
+
+    // A problem, and dk serve gone.
+    std::fs::write(bot.join("a.svg"), "hello").unwrap();
+    let r = get(&path, &[cookie(&w)]);
+    assert_eq!(r.status, 404);
+    assert!(
+        r.body.contains("is not PNG, JPEG, GIF, WebP or SVG"),
+        "{}",
+        r.body
+    );
+    assert!(has(&r, "cache-control: no-store") && safe(&r), "{}", r.head);
+    e.dk(&["serve", "stop"]).ok();
+    assert_eq!(get(&path, &[cookie(&w)]).status, 503);
+}

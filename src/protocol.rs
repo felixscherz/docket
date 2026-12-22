@@ -169,6 +169,32 @@ pub enum Request {
         project: Option<String>,
         #[serde(default)]
         harness: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        image: Option<String>,
+    },
+    /// The icon of `bot:<name>` or `project:<name|path>` (docs/specs/icons.md).
+    IconShow {
+        space: String,
+    },
+    /// Its image: content type, bytes and token.
+    IconRead {
+        space: String,
+    },
+    /// `clear` names the settings to remove: `color`, `text`, `image`.
+    IconSet {
+        space: String,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        image: Option<String>,
+        #[serde(default)]
+        clear: Vec<String>,
     },
     BotAdd {
         path: String,

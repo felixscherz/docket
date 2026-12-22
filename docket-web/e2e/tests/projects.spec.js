@@ -24,6 +24,7 @@ test('New workspace waits for setup and shows its failure', async ({ page }) => 
   setSetup(`echo checking; test ! -e '${flag}'`);
   fs.writeFileSync(flag, '');
   await page.goto(d.url);
+  await page.getByTestId('project-proj').hover();
   await page.getByTestId('project-proj').getByTestId('new-workspace-button').click();
   const form = page.getByTestId('new-workspace');
   await form.getByTestId('ws-slug').fill('broken');

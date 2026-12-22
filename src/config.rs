@@ -123,6 +123,9 @@ pub struct ProjectConfig {
     pub on: Vec<Handler>,
     #[serde(default)]
     pub before_delete: Vec<Hook>,
+    /// `[icon]` as written; `crate::icon` checks it (docs/specs/icons.md).
+    #[serde(default)]
+    pub icon: Option<toml::Value>,
 }
 
 /// A path setting: `~` is the home folder, a relative path is relative to the project folder.
@@ -237,6 +240,7 @@ const PROJECT_KEYS: &[&str] = &[
     "launchers",
     "on",
     "before_delete",
+    "icon",
 ];
 const REPO_KEYS: &[&str] = &["path", "url", "base", "checkout", "include", "forge"];
 const HANDLER_KEYS: &[&str] = &["event", "run", "started_by"];
@@ -267,6 +271,13 @@ fn check_project(
                 if !REPO_KEYS.contains(&k.as_str()) {
                     return Err(format!("unknown setting repos.{name}.{k}"));
                 }
+            }
+        }
+    }
+    if let Some(icon) = table.get("icon").and_then(|v| v.as_table()) {
+        for k in icon.keys() {
+            if !crate::icon::KEYS.contains(&k.as_str()) {
+                return Err(format!("unknown setting icon.{k}"));
             }
         }
     }
@@ -318,6 +329,9 @@ pub struct BotConfig {
     pub on: Vec<Handler>,
     #[serde(default, skip_serializing)]
     pub before_delete: Vec<Hook>,
+    /// `[icon]` as written; `crate::icon` checks it (docs/specs/icons.md).
+    #[serde(default, skip_serializing)]
+    pub icon: Option<toml::Value>,
 }
 
 fn read_toml<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T> {

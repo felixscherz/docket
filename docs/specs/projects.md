@@ -755,6 +755,7 @@ fake `git` on `PATH` that waits, during which the test kills `dk serve`. The min
 
 ## Changes
 
+- 2026-12-22: [icons.md](icons.md): `docket.toml` takes `[icon]`; `dk project icon`.
 - 2026-12-21, revision 7, approved by me after verification found data-loss paths in removal: removal never follows
   a symlink, never treats a clone's main worktree as a checkout and never removes anything outside the workspace
   folder; only registered worktrees go through git, and a record's `checkout` is checked by `docket.toml`'s rules;
