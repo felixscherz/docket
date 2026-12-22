@@ -180,6 +180,7 @@ function indexTerminals(snap) {
     for (const t of b.terminals || []) map[`term:${t.id}`] = { ...t, owner: botOwner(b), title: `${b.name} · terminal` };
   }
   for (const p of snap.projects || []) {
+    for (const t of p.terminals || []) map[`term:${t.id}`] = { ...t, owner: projectOwner(p), title: `${p.name} · terminal` };
     for (const w of p.workspaces || []) {
       for (const t of w.terminals || []) map[`term:${t.id}`] = { ...t, owner: projectOwner(p), title: `${w.slug} · terminal` };
     }
@@ -336,11 +337,13 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
             <${Icon} owner=${projectOwner(p)} size=${18} />
             <span class="name">${p.name}</span>
             ${!p.available && html`<span class="meta">unavailable</span>`}
-            ${p.available && html`<span class="acts"><button class="mini" disabled=${!up} title="New workspace" data-testid="new-workspace-button"
+            ${p.available && html`<span class="acts"><${TermButton} req=${{ space: `project:${p.path}` }} up=${up} open=${open} />
+              <button class="mini" disabled=${!up} title="New workspace" data-testid="new-workspace-button"
                 onClick=${(e) => { e.stopPropagation(); setForm(form === `ws:${p.path}` ? null : `ws:${p.path}`); }}>+</button></span>`}
           </div>
           ${form === `ws:${p.path}` && html`<${NewWorkspace} project=${p.path} up=${up} done=${() => setForm(null)} />`}
           ${(p.sessions || []).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
+          ${(p.terminals || []).map((t) => html`<${TermRow} t=${t} cls="l2" active=${active} open=${open} key=${t.id} />`)}
           ${p.workspaces.map((w) => html`
             <div key=${w.slug}>
               <div class=${`row l2 ${active === wsKey(p.path, w.slug) ? 'active' : ''}`} title=${w.title || w.slug} data-testid=${`ws-${w.slug}`}
@@ -457,7 +460,7 @@ function Prs({ prs }) {
   return html`<div class="prs" title=${prs.checked ? `checked ${new Date(prs.checked).toLocaleTimeString()}` : ''}>${items}</div>`;
 }
 
-function TermButton({ req, up, open }) {
+function TermButton({ req, up, open, label = '>_' }) {
   const [busy, setBusy] = useState(false);
   const start = async (e) => {
     e.stopPropagation();
@@ -466,7 +469,7 @@ function TermButton({ req, up, open }) {
     setBusy(false);
     if (r.ok) open(`term:${r.data.id}`); else alert(r.error);
   };
-  return html`<button class="mini" disabled=${!up || busy} title="New terminal" onClick=${start} data-testid="new-terminal">${'>_'}</button>`;
+  return html`<button class="mini" disabled=${!up || busy} title="New terminal" onClick=${start} data-testid="new-terminal">${label}</button>`;
 }
 
 function TermRow({ t, cls, active, open }) {
@@ -751,7 +754,8 @@ function ProjectView({ path, up, visible, open }) {
     <div class="details" data-testid="project-view">
       <h2>${project && html`<${Icon} owner=${projectOwner(project)} size=${40} />`} ${info.name} <button class="mini" onClick=${load} title="Read the configuration again">Reload</button>
         <button class="mini" disabled=${!up} onClick=${() => setNewSession(!newSession)} data-testid="new-project-session"
-            title="A session in the project folder">New session</button></h2>
+            title="A session in the project folder">New session</button>
+        <${TermButton} req=${{ space: `project:${info.path}` }} up=${up} open=${open} label="New terminal" /></h2>
       ${newSession && html`<${NewSession} space=${`project:${info.path}`} up=${up}
           done=${(id) => { setNewSession(false); open(id); }} />`}
       <table>

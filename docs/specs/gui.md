@@ -103,8 +103,8 @@ A new streaming operation on the socket, and a CLI command over it.
   `state`, `activity`, `space`, `main`, `model`, `launcher`), plus `request`: the open request as
   `{"rid", "method", "params"}`, or `null`. `model` is the model the session's agent last reported, as
   `{"id", "name"}`, or `null` (see "Harness and model"); `launcher` is the `acp` command the session was started with.
-  The spikes add `prs` to a workspace ([`docs/spikes/prs.md`](../spikes/prs.md)) and `terminals` to a workspace and
-  a bot ([`docs/spikes/terminal.md`](../spikes/terminal.md)); they are not part of this spec.
+  The spikes add `prs` to a workspace ([`docs/spikes/prs.md`](../spikes/prs.md)) and `terminals` to a workspace,
+  a bot and an available project ([`docs/spikes/terminal.md`](../spikes/terminal.md)); they are not part of this spec.
   Sessions in `ended` are left out. A project whose folder is missing has `available` `false` and no workspaces. A bot that is unavailable or in conflict has `status` `unavailable` or `conflict`,
   a `reason`, and no sessions. A workspace's `state` is one of [projects.md](projects.md)'s states (`creating`, `setting_up`, `active`,
   `setup_failed`, `deleting`), or `unreadable` when its `workspace.toml` cannot be read.
@@ -323,6 +323,8 @@ None for this build.
 
 ## Changes
 
+- 2026-12-22, approved by me: the note on the spikes' additions to the snapshot names projects too, since the
+  terminal spike now gives an available project its `terminals`.
 - 2026-12-22, with [icons.md](icons.md), implemented: the snapshot's `icon`; `icon_show`, `icon_set` and `icon_read`;
   `GET /api/icon`; the chat header, which takes over the state from the footer; quieter rows; "Clear" asks first.
 - 2026-12-22, revision 5, settled with me before building the proposed operations: how the workspace tab, "Add
