@@ -1,6 +1,6 @@
 # The GUI: `dk-web`
 
-Status: Accepted (revision 4; revision 1 and the chat additions of revision 3 are implemented)
+Status: Accepted (revision 5; everything but the operations marked "Proposed" is implemented)
 Date: 2026-12-19, revised the same day after the first test drive (see Changes)
 
 A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
@@ -234,7 +234,7 @@ built yet; the rest is built.
 | `project_show` | `dk project show` | the project tab |
 | `init` | `dk init` | no: it starts from a folder on disk |
 | `repo_add` | `dk repo add` | Proposed: "Add repository" in the project tab: a URL |
-| `harness_ls` | `dk harness ls` | the harness list in "New session" and the project tab |
+| `harness_ls` | `dk harness ls` | the harness list in "New session", "New bot" and the project tab |
 | `ws_new` | `dk ws new` | "New workspace" on a project |
 | `ws_ls` | `dk ws ls` | the sidebar (from `watch`) |
 | `ws_add` | `dk ws add` | Proposed: "Add repositories" in the workspace tab |
@@ -247,7 +247,25 @@ built yet; the rest is built.
 
 Proposed with them: a **workspace tab**, opened by clicking a workspace: its slug, title, folder, who created it,
 its repositories with their checkout path, branch and base, its sessions, the end of `setup.log`, and the
-operations above. The spikes' operations
+operations above. How they work:
+
+- The workspace tab is read again (`ws_show`) each time it is shown and when the workspace's state or repositories
+  change. When the workspace cannot be read, it shows the core's error.
+- "Add repositories" shows in `active` and `setup_failed` only. It lists the project's cloned repositories that the
+  workspace does not have, each with an optional existing branch, and sends `ws_add` over `/api/stream`.
+- "Delete workspace" shows in every state. Its confirmation names the workspace's sessions and says that unpushed and
+  uncommitted work is lost; it does not count that work. When the workspace is deleted, its tab and the tabs of its
+  sessions and terminals close; when it fails, the core's error stays in the tab.
+- "Add repository" takes a URL and an optional name. The page refuses what is not a URL (no `://` and no
+  `user@host:path`), since the core would read it as a path from the home folder. `repo_add` answers with `exit` 1 and
+  the reason when a repository was not added, which the page shows as an error.
+- "New bot" takes a name and a folder, and optionally a project and a harness. A relative folder starts from the home
+  folder. The bot is not started, and its icon is set with `dk bot icon`.
+- NORMATIVE. `harness_ls` takes `user: true` (`dk harness ls --user`), not combined with a space or a project: the
+  harnesses of the user configuration and the built-in ones, with the user configuration's default. "New bot" offers
+  these, since a project's launchers do not start a bot's sessions.
+
+The spikes' operations
 (`pr_ls`, `term_*`) are in the GUI as their notes describe, outside this table.
 
 ### Failures (NORMATIVE)
@@ -299,6 +317,9 @@ None for this build.
 
 ## Changes
 
+- 2026-12-22, revision 5, settled with me before building the proposed operations: how the workspace tab, "Add
+  repositories", "Delete workspace", "Add repository" and "New bot" work, and `harness_ls` with `user`. The status
+  now says what is built.
 - 2026-12-21, with [project-sessions.md](project-sessions.md), whose "The GUI" section changes this spec: the
   snapshot gives each available project its own `sessions`; the sidebar lists them under the project, above its
   workspaces, with the project row showing their activity; the project tab has "New session", sending
