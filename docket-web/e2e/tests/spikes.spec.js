@@ -43,6 +43,7 @@ test('a workspace PR shows in the sidebar with its state and link', async ({ pag
 test('a terminal opens in a tab, runs commands in the workspace and survives a reload', async ({ page }) => {
   const ws = path.join(d.project, 'workspaces/w');
   await page.goto(d.url);
+  await page.getByTestId('ws-w').hover();
   await page.getByTestId('ws-w').getByTestId('new-terminal').click();
   await expect(page.getByTestId('terminal-status')).toHaveText('up');
   await expect(page.locator('.side [data-testid^="terminal-"]')).toHaveCount(1);

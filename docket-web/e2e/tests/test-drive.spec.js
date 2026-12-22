@@ -25,6 +25,7 @@ test('the chat shows the harness and the model the agent reports', async ({ page
 
 test('the new session form lists the harnesses and shows the launcher of the choice', async ({ page }) => {
   await page.goto(d.url);
+  await page.getByTestId('ws-w').hover();
   await page.getByTestId('ws-w').getByRole('button', { name: '+' }).click();
   const form = page.getByTestId('new-session');
   const select = form.getByTestId('harness');
@@ -46,6 +47,7 @@ test('clicking a project shows where it is configured', async ({ page }) => {
 
 test('a workspace is created from the project', async ({ page }) => {
   await page.goto(d.url);
+  await page.getByTestId('project-proj').hover();
   await page.getByTestId('project-proj').getByTestId('new-workspace-button').click();
   const form = page.getByTestId('new-workspace');
   await form.getByTestId('ws-slug').fill('from-gui');
@@ -61,12 +63,14 @@ test('a bot gets more sessions, new or forked from its main session', async ({ p
   d.dk(['bot', 'start', 'helper', '--prompt', 'remember PELICAN']);
   await page.goto(d.url);
   const botRow = page.getByTestId('bot-helper');
+  await botRow.hover();
   await botRow.getByTestId('new-bot-session').click();
   let form = page.getByTestId('new-session');
   await form.locator('textarea').fill('a side thread');
   await form.getByRole('button', { name: 'Start session' }).click();
   await expect(page.getByTestId('chat')).toContainText('echo: a side thread');
 
+  await botRow.hover();
   await botRow.getByTestId('new-bot-session').click();
   form = page.getByTestId('new-session');
   await form.getByTestId('fork-main').check();

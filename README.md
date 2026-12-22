@@ -40,6 +40,7 @@ dk session answer <id> 1                   # a permission request or a question
 dk session open <id>                       # hand the session to the harness's own TUI, for good
 
 dk bot new ~/bots/po --name po             # a bot: bot.toml, AGENTS.md, memory/
+dk bot icon po --color violet --image po.png   # its icon in the GUI (dk project icon for a project)
 dk bot start po --prompt "Look at the open issues of acme/api"
 
 dk ws rm fix-login                         # stops its sessions, runs before_delete hooks, removes it

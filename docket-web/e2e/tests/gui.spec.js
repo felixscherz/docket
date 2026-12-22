@@ -103,6 +103,7 @@ test('the banner shows when dk serve dies, and the page reconnects when it is ba
 
 test('a new session starts from the workspace and opens in a tab', async ({ page }) => {
   await page.goto(d.url);
+  await page.getByTestId('ws-w').hover();
   await page.getByTestId('ws-w').getByRole('button', { name: '+' }).click();
   const form = page.getByTestId('new-session');
   await form.locator('textarea').fill('from the gui');
@@ -113,6 +114,7 @@ test('a new session starts from the workspace and opens in a tab', async ({ page
 
 test('an operation that fails shows the core error where I clicked', async ({ page }) => {
   await page.goto(d.url);
+  await page.getByTestId('ws-w').hover();
   await page.getByTestId('ws-w').getByRole('button', { name: '+' }).click();
   const form = page.getByTestId('new-session');
   await form.getByTestId('harness').selectOption({ label: 'Other…' });

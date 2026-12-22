@@ -343,7 +343,7 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
 
 /// Take a space's lock to start a session. A workspace's lock file is never made again, and its record is read
 /// again after the lock is taken: a missing record or another `id` means it was deleted meanwhile.
-async fn lock_space(space: &Space) -> Result<crate::space::Lock> {
+pub async fn lock_space(space: &Space) -> Result<crate::space::Lock> {
     if space.kind == Kind::Project {
         return lock_project(space).await;
     }

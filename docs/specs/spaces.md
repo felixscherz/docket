@@ -636,6 +636,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-22: [icons.md](icons.md): `bot.toml` takes `[icon]`; `dk bot icon`; `dk bot new` takes `--color`, `--text`
+  and `--image`.
 - 2026-12-21: [project-sessions.md](project-sessions.md), revision 2: `dk serve` writes no session record or log
   into a space folder that no longer exists, for every kind of space, so it never makes the folder again; the first
   skipped write is noted in `serve.log`. Where the two differ, project-sessions.md holds.
