@@ -160,7 +160,8 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   A session in `interrupted`, `error` or `handed_over` shows its state as text.
 - **Workspace states.** A workspace in `setting_up` shows that setup is running, and one in `setup_failed` shows
   that its setup failed.
-- **Tabs.** The middle holds tabs: a chat on one session, a project's details, or a workspace's details.
+- **Tabs.** The middle holds tabs: a chat on one session, a project's details, a workspace's details, or the office
+  ([office.md](office.md)).
   Clicking a session opens or focuses its tab, clicking a bot opens its main session, clicking a project or
   workspace opens its details. Open tabs are remembered in the browser's local storage.
 - **Chat.** A tab attaches with `attach` and draws the replay and then the live updates:
@@ -230,12 +231,13 @@ Every operation of the core, and where it is in the GUI.
 
 | Operation | `dk` command | In the GUI |
 | --- | --- | --- |
-| `watch` | `dk watch` | the sidebar and the "Needs you" view |
+| `watch` | `dk watch` | the sidebar, the "Needs you" view and the office |
 | `attach` | `dk acp` | the chat |
 | `session_new` | `dk session new` | "New session" on a workspace or bot, with a harness or a fork of the bot's main session; "New session" in the project tab ([project-sessions.md](project-sessions.md)) |
-| `session_answer` | `dk session answer` | request cards in the chat |
+| `session_answer` | `dk session answer` | request cards in the chat and in the office |
 | `session_stop` | `dk session stop` | "Done" in the chat's footer and on a session's row in the sidebar (see "Done") |
-| `session_ls`, `session_read`, `session_wait`, `session_send` | `dk session ls/read/wait/send` | not as such: the sidebar and the chat show and send the same |
+| `session_read` | `dk session read` | what a session last said, in the office |
+| `session_ls`, `session_wait`, `session_send` | `dk session ls/wait/send` | not as such: the sidebar and the chat show and send the same |
 | `session_show` | `dk session show` | no: it is for agents; the sidebar and the chat show the same |
 | `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
 | `session_export` | `dk session export` | no: an export is a file for scripts |
@@ -331,6 +333,8 @@ None for this build.
 
 ## Changes
 
+- 2026-12-22, with [office.md](office.md), approved by me: the office tab, with "Office" in the sidebar;
+  `session_read` and `session_answer` are used there.
 - 2026-12-22, approved by me: the note on the spikes' additions to the snapshot names projects too, since the
   terminal spike now gives an available project its `terminals`.
 - 2026-12-22, requested and approved by me: runs of tool calls are folded to one line in the chat,

@@ -202,3 +202,13 @@ From [specs/projects.md](specs/projects.md), accepted today.
   clone's `AGENTS.md` and `git clean` in the clone cannot delete them.
 - **Workspaces can start from existing branches and PRs.** This revises the deferral of 2026-12-19
   ("Orca's features"): workspaces are now designed again, in the projects spec.
+
+## 2026-12-22, the office
+
+From [specs/office.md](specs/office.md), after the [spike](spikes/office.md).
+
+- **The GUI has an office**: a tab in `dk-web` that draws bots, projects, workspaces and sessions as a pixel-art
+  office, from the same `watch` stream as the sidebar. It is a view, not new primitives.
+- **It is for watching and answering.** Requests can be answered there; everything else stays in the chat, the
+  sidebar and the tabs.
+- **Rooms may move** when projects or workspaces change, so that the office is drawn as large as possible.

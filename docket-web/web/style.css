@@ -256,3 +256,28 @@ details.msg.tool[open] summary::after { content: '▾'; }
 .details .state.error { margin: 0 0 12px; }
 .details .row { --row: var(--bg); margin: 0 -8px; }
 button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
+
+/* The office (docs/specs/office.md) */
+.office { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #477a48; font: 700 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #f4ecd8; }
+.office canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.office canvas.hit { cursor: pointer; }
+.office canvas.drag { cursor: grabbing; }
+.office .box { position: absolute; background: #241d33; border: 3px solid #f4ecd8; box-shadow: 0 0 0 3px #15101f, 6px 6px 0 3px #15101f66; }
+.office .box button { border-radius: 0; }
+.office .bar { left: 14px; top: 14px; max-width: calc(100% - 34px); display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 5px 12px; }
+.office .bar span, .office .facts { color: #b9aecb; font-weight: 400; }
+.office button.need, .office .side-acts button:not(.bare) { background: #ffcf4a; color: #241d33; border-color: #ffcf4a; }
+.office button.bare { background: none; border-color: transparent; padding: 0 6px; }
+.office button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.office .legend { right: 14px; top: 64px; padding: 10px 14px; font-weight: 400; width: min(340px, calc(100% - 34px)); }
+.office .legend p { margin: 0 0 5px; }
+.office .legend b { color: #ffcf4a; }
+.office .talk { left: 50%; bottom: 20px; transform: translateX(-50%); width: min(760px, calc(100% - 40px)); max-height: 60%; overflow-y: auto; padding: 12px 16px; display: flex; gap: 16px; }
+.office .talk .body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.office .talk h2 { font-size: 15px; margin: 0; }
+.office .say { white-space: pre-wrap; font-weight: 400; margin-top: 6px; max-height: 24vh; overflow: auto; }
+.office .side-acts { display: flex; gap: 6px; align-items: flex-start; flex: none; }
+.office .card { border-radius: 0; margin: 10px 0 2px; }
+/* The same things as buttons, for the keyboard and screen readers: one shows while it has the focus. */
+.office .things button { position: absolute; left: 14px; bottom: 14px; z-index: 2; opacity: 0; pointer-events: none; }
+.office .things button:focus-visible { opacity: 1; }
