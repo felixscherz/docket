@@ -188,6 +188,10 @@ function indexTerminals(snap) {
 }
 
 const isTerm = (k) => k && k.startsWith('term:');
+// A workspace's tab: `ws:<project path>/<slug>`; a slug has no `/`.
+const wsKey = (project, slug) => `ws:${project}/${slug}`;
+const isWs = (k) => k && k.startsWith('ws:');
+const wsOf = (k) => { const i = k.lastIndexOf('/'); return { project: k.slice(3, i), slug: k.slice(i + 1) }; };
 const isProject = (k) => k && k.startsWith('project:');
 const modelName = (m) => (m ? m.name || m.id : '');
 
@@ -257,17 +261,17 @@ function App() {
     setTabs((t) => (t.includes(key) ? t : [...t, key]));
     setActive(key);
   };
-  const close = (key) => {
+  const close = (...keys) => {
     setTabs((t) => {
-      const next = t.filter((k) => k !== key);
-      if (active === key) setActive(next[next.length - 1] || null);
+      const next = t.filter((k) => !keys.includes(k));
+      setActive((a) => (keys.includes(a) ? next[next.length - 1] || null : a));
       return next;
     });
   };
   const up = conn === 'up';
   const banner = conn === 'login' ? LOGIN : conn === 'down' ? NOT_RUNNING : '';
 
-  const projectOf = (k) => { const p = findProject(snap, k.slice(8)); return p && projectOwner(p); };
+  const projectOf = (path) => { const p = findProject(snap, path); return p && projectOwner(p); };
 
   return html`<${Snap.Provider} value=${snap}>
     <div class="layout">
@@ -279,7 +283,8 @@ function App() {
             <div class=${`tab ${k === active ? 'active' : ''}`} onClick=${() => setActive(k)} key=${k} data-testid="tab">
               ${k === 'needs' ? 'Needs you'
                 : isTerm(k) ? html`<${Icon} owner=${terminals[k]?.owner} size=${15} /> <span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${k.slice(5)}`}`
-                : isProject(k) ? html`<${Icon} owner=${projectOf(k)} size=${15} /> ${k.slice(8).split('/').pop()}`
+                : isWs(k) ? html`<${Icon} owner=${projectOf(wsOf(k).project)} size=${15} /> ${wsOf(k).slug}`
+                : isProject(k) ? html`<${Icon} owner=${projectOf(k.slice(8))} size=${15} /> ${k.slice(8).split('/').pop()}`
                 : html`<${Icon} owner=${sessions[k]?.owner} size=${15} /> <${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || k.slice(0, 8)}`}
               <span class="x" title="Close" onClick=${(e) => { e.stopPropagation(); close(k); }}>×</span>
             </div>`)}
@@ -292,6 +297,8 @@ function App() {
             <div key=${k} style=${{ display: k === active ? 'contents' : 'none' }}>
               ${isTerm(k)
                 ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
+                : isWs(k)
+                ? html`<${WorkspaceView} ...${wsOf(k)} up=${up} visible=${k === active} active=${active} open=${open} close=${close} />`
                 : isProject(k)
                 ? html`<${ProjectView} path=${k.slice(8)} up=${up} visible=${k === active} open=${open} />`
                 : html`<${Chat} id=${k} info=${sessions[k]} up=${up} close=${() => close(k)} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
@@ -304,7 +311,7 @@ function App() {
 // ---------- sidebar ----------
 
 function Sidebar({ snap, active, open, close, needsCount, up }) {
-  const [form, setForm] = useState(null); // the workspace with an open "New session" form
+  const [form, setForm] = useState(null); // what the open form is for: a new bot, workspace or session
   if (!snap) return html`<div class="side"><div class="row meta">Connecting…</div></div>`;
   return html`
     <div class="side">
@@ -312,7 +319,9 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
         <span class="name">Needs you</span>
         ${needsCount > 0 && html`<span class="count" data-testid="needs-count">${needsCount}</span>`}
       </div>
-      <h3>Bots</h3>
+      <h3>Bots <button class="mini" disabled=${!up} title="New bot" data-testid="new-bot-button"
+          onClick=${() => setForm(form === 'new-bot' ? null : 'new-bot')}>+</button></h3>
+      ${form === 'new-bot' && html`<${NewBot} projects=${snap.projects} up=${up} done=${() => setForm(null)} />`}
       ${snap.bots.length === 0 && html`<div class="row meta">No bots yet: dk bot new</div>`}
       ${snap.bots.map((b) => html`<${BotRows} b=${b} active=${active} open=${open} up=${up} key=${b.path}
           formOpen=${form === `bot:${b.name}`} toggleForm=${() => setForm(form === `bot:${b.name}` ? null : `bot:${b.name}`)}
@@ -334,7 +343,8 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
           ${(p.sessions || []).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
           ${p.workspaces.map((w) => html`
             <div key=${w.slug}>
-              <div class="row l2" title=${w.title || w.slug} data-testid=${`ws-${w.slug}`}>
+              <div class=${`row l2 ${active === wsKey(p.path, w.slug) ? 'active' : ''}`} title=${w.title || w.slug} data-testid=${`ws-${w.slug}`}
+                  onClick=${() => open(wsKey(p.path, w.slug))}>
                 <${Activity} activity=${busiest(w.sessions)} />
                 <span class="name">${w.slug}</span>
                 ${w.state !== 'active' && html`<span class=${`meta ws-state ${w.state}`} data-testid="ws-state"
@@ -342,7 +352,7 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
                 ${w.created_by?.startsWith('bot:') && html`<span class="meta"><${By} who=${w.created_by} /></span>`}
                 ${startsIn(w.state) && html`<span class="acts"><${TermButton} req=${{ space: w.slug, project: p.path }} up=${up} open=${open} />
                   <button class="mini" disabled=${!up} title="New session"
-                    onClick=${() => setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`)}>+</button></span>`}
+                    onClick=${(e) => { e.stopPropagation(); setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`); }}>+</button></span>`}
               </div>
               <${Prs} prs=${w.prs} />
               ${form === `${p.path}/${w.slug}` && html`<${NewSession} project=${p.path} slug=${w.slug} up=${up}
@@ -597,25 +607,70 @@ function useHarnesses(req, up) {
 
 const OTHER = '\u0000other';
 
+// The harness for something new: '' is the default. `value` is {choice, other}.
+const harnessOf = ({ choice, other }) => (choice === OTHER ? other.trim() : choice);
+function HarnessSelect({ hs, value, onChange }) {
+  const { choice, other } = value;
+  const list = hs?.harnesses || [];
+  const shown = choice === '' ? list.find((h) => h.default) : list.find((h) => h.name === choice);
+  return html`
+    <select value=${choice} onChange=${(e) => onChange({ choice: e.target.value, other })} data-testid="harness">
+      <option value="">${hs?.default ? `Default: ${hs.default}` : 'Default harness'}</option>
+      ${list.map((h) => html`<option value=${h.name} key=${h.name}>${h.name} (${h.source})</option>`)}
+      <option value=${OTHER}>Other…</option>
+    </select>
+    ${choice === OTHER && html`<input placeholder="Harness name" value=${other} onInput=${(e) => onChange({ choice, other: e.target.value })} data-testid="harness-other" />`}
+    ${choice !== OTHER && shown && html`<div class="launcher" data-testid="launcher">${shown.acp ? shown.acp.join(' ') : shown.error}</div>`}
+    ${hs?.error && html`<div class="state">${hs.error}</div>`}`;
+}
+
+function NewBot({ projects, up, done }) {
+  const hs = useHarnesses({ user: true }, up);
+  const [name, setName] = useState('');
+  const [folder, setFolder] = useState('');
+  const [project, setProject] = useState('');
+  const [harness, setHarness] = useState({ choice: '', other: '' });
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    const req = { op: 'bot_new', name: name.trim(), path: folder.trim() };
+    if (project) req.project = project;
+    if (harnessOf(harness)) req.harness = harnessOf(harness);
+    const r = await op(req);
+    setBusy(false);
+    if (r.ok) done(); else setErr(r.error);
+  };
+  return html`
+    <form onSubmit=${submit} data-testid="new-bot">
+      <input placeholder="Name" value=${name} onInput=${(e) => setName(e.target.value)} data-testid="bot-name" />
+      <input placeholder="Folder, from the home folder" value=${folder} onInput=${(e) => setFolder(e.target.value)} data-testid="bot-folder" />
+      <select value=${project} onChange=${(e) => setProject(e.target.value)} data-testid="bot-project">
+        <option value="">No project</option>
+        ${projects.filter((p) => p.available).map((p) => html`<option value=${p.path} key=${p.path}>${p.name}</option>`)}
+      </select>
+      <${HarnessSelect} hs=${hs} value=${harness} onChange=${setHarness} />
+      <button class="primary" disabled=${!up || busy || !name.trim() || !folder.trim()}>Create bot</button>
+      ${err && html`<div class="state">${err}</div>`}
+    </form>`;
+}
+
 function NewSession({ project, slug, space, main, up, done }) {
   const where = space ? { space } : { space: slug, project };
   const hs = useHarnesses(where, up);
   const [prompt, setPrompt] = useState('');
-  const [choice, setChoice] = useState(''); // '' is the default harness
-  const [other, setOther] = useState('');
+  const [harness, setHarness] = useState({ choice: '', other: '' });
   const [fork, setFork] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const list = hs?.harnesses || [];
-  const shown = choice === '' ? list.find((h) => h.default) : list.find((h) => h.name === choice);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
     const req = { op: 'session_new', ...where };
     if (prompt.trim()) req.prompt = prompt;
     if (fork && main) req.fork = main;
-    else if (choice === OTHER) { if (other.trim()) req.harness = other.trim(); }
-    else if (choice) req.harness = choice;
+    else if (harnessOf(harness)) req.harness = harnessOf(harness);
     const r = await op(req);
     setBusy(false);
     if (r.ok) done(r.data); else setErr(r.error);
@@ -625,15 +680,7 @@ function NewSession({ project, slug, space, main, up, done }) {
       <textarea rows="3" placeholder="Prompt (optional)" value=${prompt} onInput=${(e) => setPrompt(e.target.value)}></textarea>
       ${main && html`<label class="check"><input type="checkbox" checked=${fork} onChange=${(e) => setFork(e.target.checked)} data-testid="fork-main" />
         Fork the main session</label>`}
-      ${!(fork && main) && html`
-        <select value=${choice} onChange=${(e) => setChoice(e.target.value)} data-testid="harness">
-          <option value="">${hs?.default ? `Default: ${hs.default}` : 'Default harness'}</option>
-          ${list.map((h) => html`<option value=${h.name} key=${h.name}>${h.name} (${h.source})</option>`)}
-          <option value=${OTHER}>Other…</option>
-        </select>
-        ${choice === OTHER && html`<input placeholder="Harness name" value=${other} onInput=${(e) => setOther(e.target.value)} data-testid="harness-other" />`}
-        ${choice !== OTHER && shown && html`<div class="launcher" data-testid="launcher">${shown.acp ? shown.acp.join(' ') : shown.error}</div>`}
-        ${hs?.error && html`<div class="state">${hs.error}</div>`}`}
+      ${!(fork && main) && html`<${HarnessSelect} hs=${hs} value=${harness} onChange=${setHarness} />`}
       <button class="primary" disabled=${!up || busy}>Start session</button>
       ${err && html`<div class="state">${err}</div>`}
     </form>`;
@@ -685,6 +732,7 @@ function ProjectView({ path, up, visible, open }) {
   const [info, setInfo] = useState(null);
   const [err, setErr] = useState('');
   const [newSession, setNewSession] = useState(false);
+  const [addRepo, setAddRepo] = useState(false);
   const [icon, setIcon] = useState(null);
   const load = async () => {
     const [r, i] = await Promise.all([op({ op: 'project_show', project: path }), op({ op: 'icon_show', space: `project:${path}` })]);
@@ -727,7 +775,8 @@ function ProjectView({ path, up, visible, open }) {
           <td title=${h.file || ''}>${h.source}</td>
           <td>${h.acp ? html`<code>${h.acp.join(' ')}</code>` : html`<span class="state">${h.error}</span>`}</td></tr>`)}
       </table>
-      <h3>Repositories</h3>
+      <h3>Repositories <button class="mini" disabled=${!up} onClick=${() => setAddRepo(!addRepo)} data-testid="add-repo-button">Add repository</button></h3>
+      ${addRepo && html`<${AddRepository} project=${info.path} up=${up} done=${() => { setAddRepo(false); load(); }} />`}
       <table class="list">
         <tr><th>Name</th><th>Clone</th><th>Remote</th><th>Checkout</th><th>Base</th><th>Forge</th></tr>
         ${info.repos.map((r) => html`<tr key=${r.name} data-testid=${`repo-${r.name}`}>
@@ -739,6 +788,135 @@ function ProjectView({ path, up, visible, open }) {
       <h3>docket.toml</h3>
       <pre>${info.config_text}</pre>
     </div>`;
+}
+
+// As the core tells a URL from a path (src/project.rs, `is_url`): the page has no folder a path could start from.
+const isUrl = (s) => s.includes('://') || /^[^/:]*@[^/:]*:/.test(s);
+
+function AddRepository({ project, up, done }) {
+  const [url, setUrl] = useState('');
+  const [name, setName] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!isUrl(url.trim())) { setErr('Not a URL. A clone you already have is added with dk repo add <path>.'); return; }
+    setBusy(true); setErr('');
+    const req = { op: 'repo_add', project, sources: [url.trim()] };
+    if (name.trim()) req.name = name.trim();
+    const r = await op(req);
+    setBusy(false);
+    // A repository that was not added is an `exit` of 1, with the reason as the data.
+    if (r.ok && !r.exit) done(); else setErr(r.ok ? r.data : r.error);
+  };
+  return html`
+    <form class="inline" onSubmit=${submit} data-testid="add-repo">
+      <input placeholder="URL" value=${url} onInput=${(e) => setUrl(e.target.value)} data-testid="repo-url" />
+      <input placeholder="Name (optional)" value=${name} onInput=${(e) => setName(e.target.value)} data-testid="repo-name" />
+      <button class="primary" disabled=${!up || busy || !url.trim()}>${busy ? 'Cloning…' : 'Add repository'}</button>
+      ${err && html`<div class="state">${err}</div>`}
+    </form>`;
+}
+
+// ---------- workspace details ----------
+
+function WorkspaceView({ project, slug, up, visible, active, open, close }) {
+  const snap = useContext(Snap);
+  const p = findProject(snap, project);
+  const w = p?.workspaces.find((x) => x.slug === slug);
+  const [info, setInfo] = useState(null);
+  const [err, setErr] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [rmErr, setRmErr] = useState('');
+  const load = async () => {
+    const r = await op({ op: 'ws_show', slug, project });
+    if (r.ok) { setInfo(r.data); setErr(''); } else setErr(r.error);
+  };
+  // Read again when the tab is shown and when the workspace changed.
+  const changed = JSON.stringify([w?.state, w?.repos]);
+  useEffect(() => { if (visible && up) load(); }, [project, slug, visible, up, changed]);
+
+  const remove = async () => {
+    const sessions = w?.sessions || [];
+    const names = sessions.map((s) => (s.activity === 'idle' ? s.handle : `${s.handle} (${s.activity})`)).join(', ');
+    if (!confirm(`Delete workspace ${slug}?\n\n${names ? `Its sessions end: ${names}.` : 'It has no sessions.'}\n`
+      + 'Unpushed and uncommitted work in it is lost.')) return;
+    const tabs = [wsKey(project, slug), ...sessions.map((s) => s.id), ...(w?.terminals || []).map((t) => `term:${t.id}`)];
+    setDeleting(true); setRmErr('');
+    const r = await op({ op: 'ws_rm', slug, project });
+    setDeleting(false);
+    if (r.ok) close(...tabs); else { setRmErr(r.error); load(); }
+  };
+
+  const rec = info?.record;
+  const state = w?.state || rec?.state;
+  return html`
+    <div class="details" data-testid="workspace-view">
+      <h2>${p && html`<${Icon} owner=${projectOwner(p)} size=${40} />`} ${slug}
+        ${startsIn(state) && html`<button class="mini" disabled=${!up || deleting} onClick=${() => setAdding(!adding)} data-testid="ws-add-button">Add repositories</button>`}
+        <button class="mini danger" disabled=${!up || deleting} onClick=${remove} data-testid="ws-delete">${deleting ? 'Deleting…' : 'Delete workspace'}</button></h2>
+      ${rmErr && html`<div class="state error" data-testid="ws-delete-error">${rmErr}</div>`}
+      ${adding && html`<${AddRepositories} project=${project} slug=${slug} has=${Object.keys(rec?.repos || {})} up=${up}
+          done=${() => { setAdding(false); load(); }} />`}
+      ${err && html`<div class="state error" data-testid="ws-error">${err}</div>`}
+      ${!info && !err && html`<div class="meta">Loading…</div>`}
+      ${rec && !err && html`
+        <table>
+          <tr><th>Title</th><td>${rec.title}</td></tr>
+          <tr><th>State</th><td data-testid="ws-view-state" title=${WS_STATE_TITLE[state] || ''}>${(state || '').replace('_', ' ')}</td></tr>
+          <tr><th>Folder</th><td><code>${info.dir}</code></td></tr>
+          <tr><th>Created by</th><td><${By} who=${rec.created_by} /> on ${new Date(rec.created).toLocaleString()}</td></tr>
+        </table>
+        <h3>Repositories</h3>
+        <table class="list">
+          <tr><th>Name</th><th>Checkout</th><th>Branch</th><th>Base</th></tr>
+          ${Object.entries(rec.repos || {}).map(([n, r]) => html`<tr key=${n} data-testid=${`ws-repo-${n}`}>
+            <td>${n}</td><td><code>${r.checkout}</code></td><td><code>${r.branch || '—'}</code></td><td>${r.base ? html`<code>${r.base}</code>` : '—'}</td></tr>`)}
+        </table>`}
+      ${w && html`<h3>Sessions</h3>
+        ${w.sessions.length === 0 && html`<div class="hint">None.</div>`}
+        ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}`}
+      ${rec && !err && info.setup_log?.length > 0 && html`<h3>End of setup.log</h3>
+        <pre data-testid="setup-log">${info.setup_log.join('\n')}</pre>`}
+    </div>`;
+}
+
+function AddRepositories({ project, slug, has, up, done }) {
+  const [repos, setRepos] = useState(null); // the project's cloned repositories
+  const [picked, setPicked] = useState({}); // repository -> its existing branch, '' for a new one
+  const [out, setOut] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    op({ op: 'project_show', project }).then((r) => {
+      if (!r.ok || r.data.unreadable) setErr(r.ok ? r.data.unreadable : r.error);
+      else setRepos(r.data.repos.filter((x) => x.cloned).map((x) => x.name));
+    });
+  }, [project]);
+  const toggle = (n) => setPicked(({ [n]: was, ...rest }) => (was === undefined ? { ...rest, [n]: '' } : rest));
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    const list = chosen.map((repo) => (picked[repo].trim() ? { repo, branch: picked[repo].trim() } : { repo }));
+    const r = await streamResult({ op: 'ws_add', project, slug, repos: list }, setOut);
+    setBusy(false); setOut('');
+    if (r.ok) done(); else setErr(r.error);
+  };
+  // While it runs, the ones being added are in the workspace already.
+  const free = (repos || []).filter((n) => !has.includes(n) || (busy && n in picked));
+  const chosen = Object.keys(picked).filter((n) => free.includes(n));
+  return html`
+    <form class="inline" onSubmit=${submit} data-testid="add-repos">
+      ${repos && free.length === 0 && html`<div class="hint">Every cloned repository of the project is in this workspace.</div>`}
+      ${free.map((n) => html`
+        <div class="pick" key=${n}><label class="check"><input type="checkbox" disabled=${busy} checked=${n in picked} onChange=${() => toggle(n)} /> ${n}</label>
+          ${n in picked && html`<input placeholder=${`Existing branch (optional; else a new branch ${slug})`} value=${picked[n]} disabled=${busy}
+              onInput=${(e) => setPicked({ ...picked, [n]: e.target.value })} data-testid=${`branch-${n}`} />`}</div>`)}
+      <button class="primary" disabled=${!up || busy || chosen.length === 0}>${busy ? 'Adding and setting up…' : 'Add'}</button>
+      ${out && html`<div class="hint">${out}</div>`}
+      ${err && html`<div class="state">${err}</div>`}
+    </form>`;
 }
 
 // ---------- needs you ----------

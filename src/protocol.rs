@@ -220,11 +220,14 @@ pub enum Request {
         #[serde(default)]
         project: Option<String>,
     },
+    /// `user` alone: the user configuration's harnesses and the built-in ones.
     HarnessLs {
         #[serde(default)]
         space: Option<String>,
         #[serde(default)]
         project: Option<String>,
+        #[serde(default)]
+        user: bool,
     },
     SessionNew {
         space: String,
