@@ -303,21 +303,26 @@ pub fn resolve_launcher(space: &Space, harness: &str) -> Result<Launcher> {
             }
         }
     }
-    if let Some(l) = config::load_user()?.launchers.get(harness) {
-        return Ok(l.clone().into());
+    match (user_launcher(harness)?, unreadable) {
+        (Some(l), _) => Ok(l),
+        (None, Some(e)) => Err(e),
+        (None, None) => Err(no_launcher(harness)),
     }
-    if let Some(l) = config::builtin_launcher(harness) {
-        return Ok(l);
-    }
-    if let Some(e) = unreadable {
-        return Err(e);
-    }
-    config::builtin_launcher(harness).ok_or_else(|| {
-        anyhow!(
-            "no launcher for harness {harness}; set one under [launchers] in bot.toml, docket.toml or {}",
-            paths::user_config().display()
-        )
+}
+
+/// The launcher the user configuration, else docket itself, has for a harness.
+pub fn user_launcher(harness: &str) -> Result<Option<Launcher>> {
+    Ok(match config::load_user()?.launchers.get(harness) {
+        Some(l) => Some(l.clone().into()),
+        None => config::builtin_launcher(harness),
     })
+}
+
+pub fn no_launcher(harness: &str) -> anyhow::Error {
+    anyhow!(
+        "no launcher for harness {harness}; set one under [launchers] in bot.toml, docket.toml or {}",
+        paths::user_config().display()
+    )
 }
 
 /// The harness of a new session: asked, else the bot's or the project's, else the user's, else `claude`.

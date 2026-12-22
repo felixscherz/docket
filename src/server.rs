@@ -430,7 +430,17 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             data("notified")
         }
         // From the test drive (docs/feedback.md).
-        Request::HarnessLs { space, project } => {
+        Request::HarnessLs {
+            space,
+            project,
+            user: only_user,
+        } => {
+            if only_user {
+                if space.is_some() || project.is_some() {
+                    bail!("--user does not go with a space or a project");
+                }
+                return data(harness_ls(None)?);
+            }
             let cfg = user()?;
             let sp = match space {
                 Some(sp) => space::parse_space(&cfg, &sp, project.as_deref(), &ctx.cwd)?,
@@ -440,7 +450,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                     &ctx.cwd,
                 )?),
             };
-            data(harness_ls(&sp)?)
+            data(harness_ls(Some(&sp))?)
         }
         Request::ProjectShow { project } => {
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
@@ -692,7 +702,7 @@ async fn bot_new(
     icon: icon::Change,
     ctx: &Ctx,
 ) -> Result<String> {
-    let dir = paths::absolute(&ctx.cwd, Path::new(path));
+    let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(path));
     let name = name.to_string();
     crate::names::check_name("bot name", &name)?;
     let existed = dir.exists();
@@ -995,17 +1005,22 @@ fn with_model(host: &Arc<Host>, sp: &Space, r: &space::SessionRecord, v: &mut Va
     v["launcher"] = json!(r.launcher.acp);
 }
 
-/// `harness_ls`: the harnesses a new session in a space can use, where each launcher comes from, and the default.
-fn harness_ls(sp: &Space) -> Result<Value> {
+/// `harness_ls`: the harnesses a new session in a space can use, where each launcher comes from, and the default;
+/// without a space, those of the user configuration and docket itself.
+fn harness_ls(sp: Option<&Space>) -> Result<Value> {
     let cfg = user()?;
-    let default = host::resolve_harness(sp, None)?;
-    let (own, own_kind, own_file) = match sp.kind {
-        Kind::Bot => (
+    let default = match sp {
+        Some(sp) => host::resolve_harness(sp, None)?,
+        None => cfg.harness.clone().unwrap_or_else(|| "claude".into()),
+    };
+    let (own, own_kind, own_file) = match sp.map(|sp| (sp, sp.kind)) {
+        None => (Default::default(), "user", PathBuf::new()),
+        Some((sp, Kind::Bot)) => (
             config::load_bot(&sp.dir)?.launchers,
             "bot",
             sp.dir.join("bot.toml"),
         ),
-        Kind::Workspace => match &sp.project {
+        Some((sp, Kind::Workspace)) => match &sp.project {
             Some(p) => (
                 config::load_project(p)?.launchers,
                 "project",
@@ -1015,7 +1030,7 @@ fn harness_ls(sp: &Space) -> Result<Value> {
         },
         // An unreadable docket.toml gives no launchers: the user's and the built-in ones are listed
         // (docs/specs/project-sessions.md).
-        Kind::Project => (
+        Some((sp, Kind::Project)) => (
             config::load_project(&sp.dir)
                 .map(|pc| pc.launchers)
                 .unwrap_or_default(),
@@ -1038,7 +1053,11 @@ fn harness_ls(sp: &Space) -> Result<Value> {
         } else {
             ("builtin", None)
         };
-        match host::resolve_launcher(sp, &n) {
+        let launcher = match sp {
+            Some(sp) => host::resolve_launcher(sp, &n),
+            None => host::user_launcher(&n).and_then(|l| l.ok_or_else(|| host::no_launcher(&n))),
+        };
+        match launcher {
             Ok(l) => list.push(
                 json!({"name": n, "source": source, "file": file, "acp": l.acp, "tui": l.tui,
                 "default": n == default}),
@@ -1049,7 +1068,7 @@ fn harness_ls(sp: &Space) -> Result<Value> {
             ),
         }
     }
-    Ok(json!({"space": sp.label(), "default": default, "harnesses": list}))
+    Ok(json!({"space": sp.map(|sp| sp.label()), "default": default, "harnesses": list}))
 }
 
 /// `project_show`: where a project is configured and what it uses; for an unreadable project, why.
@@ -1109,7 +1128,7 @@ async fn project_show(project: &Path) -> Result<Value> {
     v["workspaces_dir"] = json!(pc.workspaces_dir(project));
     v["setup"] = json!(pc.setup);
     v["forge"] = json!(pc.forge);
-    v["harnesses"] = harness_ls(&space::project_space(project))?;
+    v["harnesses"] = harness_ls(Some(&space::project_space(project)))?;
     Ok(v)
 }
 

@@ -1,6 +1,6 @@
 # The GUI: `dk-web`
 
-Status: Accepted (revision 5; everything but the operations marked "Proposed" is implemented)
+Status: Implemented (revision 5)
 Date: 2026-12-19, revised the same day after the first test drive (see Changes)
 
 A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
@@ -219,8 +219,7 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
 
 ### Operations in the GUI
 
-Every operation of the core, and where it is in the GUI. "Proposed" marks what this revision adds and is not
-built yet; the rest is built.
+Every operation of the core, and where it is in the GUI.
 
 | Operation | `dk` command | In the GUI |
 | --- | --- | --- |
@@ -235,24 +234,24 @@ built yet; the rest is built.
 | `bot_start`, `bot_clear` | `dk bot start/clear` | "Start" and "Clear" on a bot; "Clear" asks first |
 | `icon_show`, `icon_read` | `dk bot icon`, `dk project icon` | the icons, and the settings in the project tab ([icons.md](icons.md)) |
 | `icon_set` | `dk bot icon`, `dk project icon` with flags | no: from the CLI for now |
-| `bot_new` | `dk bot new` | Proposed: "New bot" under Bots: a name, a folder, a project and a harness (optional) |
+| `bot_new` | `dk bot new` | "New bot" under Bots: a name, a folder, a project and a harness (optional) |
 | `bot_add`, `bot_rm`, `bot_ls` | `dk bot add/rm/ls` | no: rare, and `bot_rm` is better done where its folder is |
 | `project_ls` | `dk project ls` | the sidebar (from `watch`) |
 | `project_show` | `dk project show` | the project tab |
 | `init` | `dk init` | no: it starts from a folder on disk |
-| `repo_add` | `dk repo add` | Proposed: "Add repository" in the project tab: a URL |
+| `repo_add` | `dk repo add` | "Add repository" in the project tab: a URL |
 | `harness_ls` | `dk harness ls` | the harness list in "New session", "New bot" and the project tab |
 | `ws_new` | `dk ws new` | "New workspace" on a project |
 | `ws_ls` | `dk ws ls` | the sidebar (from `watch`) |
-| `ws_add` | `dk ws add` | Proposed: "Add repositories" in the workspace tab |
+| `ws_add` | `dk ws add` | "Add repositories" in the workspace tab |
 | `ws_setup` | `dk ws setup` | no: from the CLI for now |
-| `ws_show` | `dk ws show` | Proposed: the workspace tab, for its record and the end of `setup.log` |
+| `ws_show` | `dk ws show` | the workspace tab, for its record and the end of `setup.log` |
 | `repo_clone` | `dk repo clone` | no: from the CLI for now |
-| `ws_rm` | `dk ws rm` | Proposed: "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
+| `ws_rm` | `dk ws rm` | "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
 | `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
 | `acp_*`, `ping`, `stop` | `dk acp`, `dk serve stop` | no |
 
-Proposed with them: a **workspace tab**, opened by clicking a workspace: its slug, title, folder, who created it,
+The **workspace tab** is opened by clicking a workspace. It shows its slug, title, folder, who created it,
 its repositories with their checkout path, branch and base, its sessions, the end of `setup.log`, and the
 operations above. How they work:
 
@@ -303,8 +302,8 @@ The spikes' operations
   a queued prompt, the banner when `dk serve` is killed and the reconnect when it comes back;
   the model and harness in the chat, the harness list and its launcher, the project tab, creating a workspace, and
   a new and a forked bot session (`docket-web/e2e/tests/test-drive.spec.js`); "Done" on an idle, a waiting and a
-  working session, and none on a bot's main session (`docket-web/e2e/tests/done.spec.js`); and, once built, each proposed
-  operation in the table. Node is needed only for these.
+  working session, and none on a bot's main session (`docket-web/e2e/tests/done.spec.js`); the workspace tab,
+  "Add repositories", "Delete workspace", "Add repository" and "New bot" (`docket-web/e2e/tests/operations.spec.js`). Node is needed only for these.
 - The chat's tool call details, permission diffs, stop reasons and slash commands: Playwright tests
   (`docket-web/e2e/tests/chat-acp.spec.js`) with the fake agent, which reports two commands on `session/new` and
   has the prompts `edit`, `permission edit` and `stop <reason>`.
@@ -327,8 +326,8 @@ None for this build.
 - 2026-12-22, with [icons.md](icons.md), implemented: the snapshot's `icon`; `icon_show`, `icon_set` and `icon_read`;
   `GET /api/icon`; the chat header, which takes over the state from the footer; quieter rows; "Clear" asks first.
 - 2026-12-22, revision 5, settled with me before building the proposed operations: how the workspace tab, "Add
-  repositories", "Delete workspace", "Add repository" and "New bot" work, and `harness_ls` with `user`. The status
-  now says what is built.
+  repositories", "Delete workspace", "Add repository" and "New bot" work, and `harness_ls` with `user`. Implemented.
+  `dk bot new` now takes a folder starting with `~` as written, as the page sends it.
 - 2026-12-21, with [project-sessions.md](project-sessions.md), whose "The GUI" section changes this spec: the
   snapshot gives each available project its own `sessions`; the sidebar lists them under the project, above its
   workspaces, with the project row showing their activity; the project tab has "New session", sending

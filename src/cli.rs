@@ -169,6 +169,9 @@ enum HarnessCmd {
         space: Option<String>,
         #[arg(long)]
         project: Option<String>,
+        /// Only those of the user configuration and the built-in ones.
+        #[arg(long)]
+        user: bool,
     },
 }
 
@@ -450,9 +453,18 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Session { cmd } => session(cmd),
         Cmd::Pr { cmd } => pr(cmd),
         Cmd::Harness {
-            cmd: HarnessCmd::Ls { space, project },
+            cmd:
+                HarnessCmd::Ls {
+                    space,
+                    project,
+                    user,
+                },
         } => {
-            let v = request(Request::HarnessLs { space, project })?;
+            let v = request(Request::HarnessLs {
+                space,
+                project,
+                user,
+            })?;
             for h in v["harnesses"].as_array().cloned().unwrap_or_default() {
                 let mark = if h["default"] == true { "*" } else { " " };
                 let what = match h["acp"].as_array() {
