@@ -584,8 +584,8 @@ pub fn pick_session(
 /// The space whose folder contains `dir` (docs/specs/project-sessions.md, "Naming a project space"): a folder with
 /// `.docket/workspace.toml` on the way up gives that workspace, wherever it is; otherwise the nearest folder with
 /// `bot.toml` or `docket.toml` gives that bot or project (the bot when a folder has both). A `docket.toml` folder the
-/// inventory does not match is no space, and so is a folder with `.docket/` but no `workspace.toml` directly inside
-/// one of a project's workspace folders: it fails closed.
+/// inventory does not match is no space, and so is a folder with `.docket/` but no `workspace.toml`, `bot.toml` or
+/// `docket.toml` directly inside one of a project's workspace folders: it fails closed.
 pub fn space_at(cfg: &UserConfig, dir: &Path) -> Result<Space> {
     let mut nearest: Option<&Path> = None;
     let mut d = Some(dir);
@@ -594,10 +594,11 @@ pub fn space_at(cfg: &UserConfig, dir: &Path) -> Result<Space> {
             let w = read_workspace(x)?;
             return Ok(workspace_at(x, &w.project));
         }
-        if x.join(".docket").is_dir() && in_workspace_folder(cfg, x) {
+        let marked = x.join("bot.toml").is_file() || x.join("docket.toml").is_file();
+        if x.join(".docket").is_dir() && !marked && in_workspace_folder(cfg, x) {
             bail!("{} is not a workspace", x.display());
         }
-        if nearest.is_none() && (x.join("bot.toml").is_file() || x.join("docket.toml").is_file()) {
+        if nearest.is_none() && marked {
             nearest = Some(x);
         }
         d = x.parent();
