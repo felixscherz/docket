@@ -349,6 +349,14 @@ enum SessionCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Describe a session: its state, its space and the other sessions there. In a session, without an ID, this one.
+    Show {
+        /// A session ID or handle; the session this command runs in when left out.
+        id: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// The agent's text from the last turn and any open request.
     Read {
         id: String,
@@ -1013,23 +1021,12 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             for g in v.as_array().cloned().unwrap_or_default() {
                 println!("{}", g["space"].as_str().unwrap_or(""));
                 for s in g["sessions"].as_array().cloned().unwrap_or_default() {
-                    println!(
-                        "  {:<8} {:<12} {:<8} {:<10} {}{}",
-                        s["handle"].as_str().unwrap_or(""),
-                        s["state"].as_str().unwrap_or(""),
-                        s["activity"].as_str().unwrap_or(""),
-                        s["harness"].as_str().unwrap_or(""),
-                        s["started_by"].as_str().unwrap_or(""),
-                        if s["main"].as_bool() == Some(true) {
-                            "  (main)"
-                        } else {
-                            ""
-                        }
-                    );
+                    println!("{}", session_line(&s));
                 }
             }
             Ok(0)
         }
+        SessionCmd::Show { id, json } => session_show(id, json),
         SessionCmd::Read { id, all } => {
             let v = request(Request::SessionRead { id, all })?;
             print!("{}", v.as_str().unwrap_or(""));
@@ -1060,6 +1057,156 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             }
             Ok(0)
         }
+    }
+}
+
+/// One session in a list.
+fn session_line(s: &Value) -> String {
+    format!(
+        "  {:<8} {:<12} {:<8} {:<10} {}{}",
+        s["handle"].as_str().unwrap_or(""),
+        s["state"].as_str().unwrap_or(""),
+        s["activity"].as_str().unwrap_or(""),
+        s["harness"].as_str().unwrap_or(""),
+        s["started_by"].as_str().unwrap_or(""),
+        if s["main"].as_bool() == Some(true) {
+            "  (main)"
+        } else {
+            ""
+        }
+    )
+}
+
+/// `dk session show`: the session named, or the one this command runs in.
+fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
+    let id = id
+        .or_else(|| {
+            std::env::var("DOCKET_SESSION")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| {
+            anyhow!(
+                "not in a docket session (DOCKET_SESSION is not set); name one: dk session show <id>"
+            )
+        })?;
+    let v = request(Request::SessionShow { id })?;
+    if as_json {
+        print_data(&v);
+        return Ok(0);
+    }
+    let (s, sp) = (&v["session"], &v["space"]);
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let current = s["current"] == true;
+    let row = |label: &str, value: String| println!("{label:<11} {value}");
+    row(
+        "session",
+        format!(
+            "{} (handle {}){}{}",
+            text(&s["id"]),
+            text(&s["handle"]),
+            if current { ", this session" } else { "" },
+            if s["main"] == true {
+                ", the bot's main session"
+            } else {
+                ""
+            }
+        ),
+    );
+    row(
+        "state",
+        format!("{}, {}", text(&s["state"]), text(&s["activity"])),
+    );
+    row("harness", text(&s["harness"]));
+    row("started by", text(&s["started_by"]));
+    if let Some(f) = s["forked_from"].as_str() {
+        row("forked from", f.to_string());
+    }
+    let (kind, name) = (text(&sp["kind"]), text(&sp["name"]));
+    row(
+        "space",
+        match kind.as_str() {
+            "workspace" => format!("workspace {name}"),
+            _ => format!("{kind}:{name}"),
+        },
+    );
+    row("folder", text(&sp["dir"]));
+    if let (Some(p), true) = (sp["project"].as_str(), kind != "project") {
+        let base = std::path::Path::new(p)
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_default();
+        row("project", format!("{base}  {p}"));
+    }
+    if let Some(o) = sp["port_offset"].as_u64() {
+        row("ports", format!("offset {o}"));
+    }
+    let others = v["others"].as_array().cloned().unwrap_or_default();
+    if !others.is_empty() {
+        println!("\nother sessions here");
+        for o in &others {
+            println!("{}", session_line(o));
+        }
+    }
+    if current {
+        println!("\ncommands");
+        let commands = session_commands(s, sp, &others);
+        let width = commands.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
+        for (command, what) in commands {
+            println!("  {command:<width$}  {what}");
+        }
+    }
+    Ok(0)
+}
+
+/// The commands an agent gets from here with, for its own session: each with what it does.
+fn session_commands(s: &Value, sp: &Value, others: &[Value]) -> Vec<(String, &'static str)> {
+    let name = sp["name"].as_str().unwrap_or("");
+    let kind = sp["kind"].as_str().unwrap_or("");
+    let project = sp["project"]
+        .as_str()
+        .map(|p| format!(" --project {}", shell_word(p)))
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    if kind == "workspace" {
+        out.push((
+            format!("dk ws show {name}{project}"),
+            "this workspace: repositories, branches, setup",
+        ));
+    } else if project.is_empty() {
+        out.push(("dk ws ls".into(), "the workspaces of every project"));
+    } else {
+        out.push((format!("dk ws ls{project}"), "the project's workspaces"));
+    }
+    if let Some(h) = others.first().and_then(|o| o["handle"].as_str()) {
+        out.push((
+            format!("dk session read {h}"),
+            "what another session last said",
+        ));
+    }
+    if let Some(bot) = s["started_by"]
+        .as_str()
+        .and_then(|b| b.strip_prefix("bot:"))
+    {
+        // A bot's main session would only message itself.
+        if !(kind == "bot" && name == bot && s["main"] == true) {
+            out.push((
+                format!("dk bot start {bot} --prompt \"<text>\""),
+                "message the bot that started this session",
+            ));
+        }
+    }
+    out.push(("dk notify \"<text>\"".into(), "notify the user"));
+    out
+}
+
+/// A word as a shell takes it: quoted when it has more than plain characters.
+fn shell_word(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@%,".contains(c);
+    if !s.is_empty() && s.chars().all(plain) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
 

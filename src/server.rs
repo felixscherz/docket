@@ -366,6 +366,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             project,
             all,
         } => data(session_ls(host, space, project, all, ctx).await?),
+        Request::SessionShow { id } => data(session_show(host, &id, ctx).await?),
         Request::SessionRead { id, all } => {
             let (sp, r) = host.find_session(&user()?, &id).await?;
             let mut text = host::render_log(&host::read_log(&sp.log_path(&r.id)), all);
@@ -997,6 +998,53 @@ async fn session_ls(
         }
     }
     Ok(json!(out))
+}
+
+/// `session_show`: a session, its space, and the space's other sessions that are not `ended`.
+async fn session_show(host: &Arc<Host>, id: &str, ctx: &Ctx) -> Result<Value> {
+    let cfg = user()?;
+    let (sp, r) = host.find_session(&cfg, id).await?;
+    let ids = host::session_ids(&cfg);
+    let summary = |r: &space::SessionRecord| {
+        let mut v = host::session_summary(
+            &sp,
+            r,
+            &host.activity(&r.id),
+            &crate::names::handle(&r.id, &ids),
+        );
+        with_model(host, &sp, r, &mut v);
+        v
+    };
+    let mut session = summary(&r);
+    session["current"] = json!(ctx.session.as_deref() == Some(r.id.as_str()));
+    session["forked_from"] = json!(r.forked_from);
+    let mut records = sp.records();
+    let found: std::collections::HashSet<String> = ids.iter().cloned().collect();
+    for (held, h) in host.held_missing(&found).await {
+        if held.dir == sp.dir && !records.iter().any(|x| x.id == h.id) {
+            records.push(h);
+        }
+    }
+    let others: Vec<Value> = records
+        .iter()
+        .filter(|o| o.id != r.id && o.state != "ended")
+        .map(summary)
+        .collect();
+    let port_offset = match sp.kind {
+        Kind::Workspace => sp.workspace_toml().ok().map(|w| w.port_offset),
+        _ => None,
+    };
+    Ok(json!({
+        "session": session,
+        "space": {
+            "kind": sp.kind.as_str(),
+            "name": sp.name,
+            "dir": sp.dir,
+            "project": sp.project,
+            "port_offset": port_offset,
+        },
+        "others": others,
+    }))
 }
 
 /// A session's model (as its agent reports it) and launcher command, from the test drive (docs/feedback.md).
