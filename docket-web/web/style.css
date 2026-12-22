@@ -106,6 +106,17 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
 .msg.tool .st.completed { color: var(--ok); }
 .msg.tool .st.failed { color: var(--bad); }
 .msg.tool .chg { font-size: 11px; }
+/* A run of tool calls: one line, however long its title. */
+.msg.run { color: var(--dim); font-size: 13px; }
+.msg.run > summary { cursor: pointer; display: flex; gap: 8px; align-items: center; list-style: none; width: fit-content; max-width: 100%; }
+.msg.run > summary::-webkit-details-marker { display: none; }
+.msg.run > summary::after { content: '▸'; font-size: 10px; }
+.msg.run[open] > summary::after { content: '▾'; }
+.msg.run > summary .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.msg.run > summary .calls-made, .msg.run > summary .failed { flex: none; }
+.msg.run > summary .failed { color: var(--bad); }
+.msg.run .calls { margin: 6px 0 0 5px; padding-left: 12px; border-left: 1px solid var(--line); }
+.msg.run .calls .msg { margin: 6px 0; }
 details.msg.tool { display: block; }
 details.msg.tool summary { cursor: pointer; display: flex; gap: 8px; align-items: center; list-style: none; }
 details.msg.tool summary::-webkit-details-marker { display: none; }

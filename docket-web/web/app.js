@@ -1082,6 +1082,66 @@ function applyUpdate(items, u) {
   }
 }
 
+// The chat's items as it draws them: a run of tool calls becomes one block, everything else stays an item. A run
+// starts at a tool call and ends at the next item I should read (a message, a request, an error). Thoughts and plans
+// inside it do not end it, nor does a message that has no text yet. Its key comes from its first call, not from its
+// place, so it stays the same when the chat reattaches and draws the replay.
+function toBlocks(items) {
+  const blocks = [];
+  const seen = {};
+  let run = null;
+  items.forEach((it, n) => {
+    const inRun = it.kind === 'tool' || (run && (it.kind === 'thought' || it.kind === 'plan' || (it.kind === 'agent' && !it.text.trim())));
+    if (!inRun) {
+      run = null;
+      blocks.push({ it, n });
+      return;
+    }
+    if (!run) {
+      seen[it.id] = (seen[it.id] || 0) + 1;
+      run = { run: [], key: `run-${it.id}-${seen[it.id]}` };
+      blocks.push(run);
+    }
+    run.run.push({ it, n });
+  });
+  return blocks;
+}
+
+const unfinished = (t) => t.status === 'pending' || t.status === 'in_progress';
+
+// Mark the runs the agent is working on, given that a turn is running: those of this turn (no started prompt after
+// them) that are the last thing in the chat or have an unfinished call. An open request may follow such a run.
+function markLive(blocks) {
+  let tail = true;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    if (b.run) {
+      b.live = tail || b.run.some(({ it }) => it.kind === 'tool' && unfinished(it.tool));
+      tail = false;
+    } else if (b.it.kind === 'user' && !b.it.queued) return;
+    else if (b.it.kind !== 'user') tail = false;
+  }
+}
+
+// A run of tool calls: one line, which expands to the calls. The run's last plan stays in sight below the line.
+function ToolRun({ run, live, working, open, onToggle, item }) {
+  const calls = run.filter(({ it }) => it.kind === 'tool').map(({ it }) => it.tool);
+  const plan = run.findLast(({ it }) => it.kind === 'plan');
+  const failed = calls.filter((t) => t.status === 'failed').length;
+  const now = live && (calls.findLast(unfinished) || calls[calls.length - 1]);
+  const count = `${calls.length} tool ${calls.length === 1 ? 'call' : 'calls'}`;
+  return html`<details class="msg run" open=${open} data-testid="tool-run"
+      onToggle=${(e) => onToggle(e.currentTarget.open)}>
+      <summary data-testid="tool-run-line">
+        ${now && html`<${Activity} activity=${working ? 'working' : 'waiting'} /><span class="title">${now.title}</span>`}
+        <span class="calls-made">${count}</span>
+        ${failed > 0 && html`<span class="failed">${failed} failed</span>`}
+      </summary>
+      <div class="calls">${run.filter((b) => b !== plan).map(item)}</div>
+    </details>
+    ${plan && item(plan)}`;
+}
+
 function Markdown({ text }) {
   const h = useMemo(() => DOMPurify.sanitize(marked.parse(text || '')), [text]);
   return html`<div class="msg agent" dangerouslySetInnerHTML=${{ __html: h }}></div>`;
@@ -1096,6 +1156,7 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
   const [conn, setConn] = useState('connecting');
   const [text, setText] = useState('');
   const [fatal, setFatal] = useState('');
+  const [openRuns, setOpenRuns] = useState({}); // the runs of tool calls I expanded, by key
   const ws = useRef(null);
   const pending = useRef([]); // our prompts not yet ended, oldest first
   const scroller = useRef(null);
@@ -1220,6 +1281,11 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
     if (!err) close(); else if (err !== 'cancelled') setItems((its) => [...its, { kind: 'error', text: err }]);
   };
 
+  const blocks = toBlocks(items);
+  if (conn === 'up' && info && info.activity !== 'idle') markLive(blocks);
+  const item = ({ it, n }) => html`<${Item} it=${it} key=${n} sessionId=${id} up=${up} tools=${items}
+    patch=${(f) => patch((x) => x === it || (x.kind === 'req' && x.rid === it.rid), f)} />`;
+
   if (fatal) return html`<div class="empty state">${fatal}</div>`;
   const setIcon = !at ? '' : `Set with dk ${at.owner.kind} icon ${at.where[0]}`;
   return html`
@@ -1231,8 +1297,10 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
     </div>
     <div class="chat" ref=${scroller} data-testid="chat">
       ${items.length === 0 && conn === 'up' && html`<div class="msg note">No messages yet.</div>`}
-      ${items.map((it, n) => html`<${Item} it=${it} key=${n} sessionId=${id} up=${up} tools=${items}
-          patch=${(f) => patch((x) => x === it || (x.kind === 'req' && x.rid === it.rid), f)} />`)}
+      ${blocks.map((b) => (b.run
+        ? html`<${ToolRun} key=${b.key} run=${b.run} live=${b.live} working=${working} item=${item}
+            open=${!!openRuns[b.key]} onToggle=${(open) => setOpenRuns((o) => ({ ...o, [b.key]: open }))} />`
+        : item(b)))}
     </div>
     <div class="compose">
       ${readOnly && html`<div class="info" data-testid="read-only">${readOnly}</div>`}

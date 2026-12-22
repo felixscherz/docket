@@ -164,13 +164,20 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   Clicking a session opens or focuses its tab, clicking a bot opens its main session, clicking a project or
   workspace opens its details. Open tabs are remembered in the browser's local storage.
 - **Chat.** A tab attaches with `attach` and draws the replay and then the live updates:
-  my prompts and other clients' prompts, the agent's text as Markdown (sanitized), tool calls folded to one line with
-  their title and status, and plans. A text box at the bottom sends a prompt; Stop cancels the running turn.
-- **Tool calls.** A tool call's line also counts the files its diffs change. When the call has content, locations
-  or raw input, clicking the line expands it: the locations as paths (with their line), each `diff` as a line diff
-  of its path (a new file when `oldText` is null; unchanged runs folded to three lines of context), each `content`
-  block as text, and, when there is no content, the raw input as JSON. `terminal` content is named, not shown,
-  since docket does not offer ACP terminals. A field of a `tool_call_update` replaces the same field of the call.
+  my prompts and other clients' prompts, the agent's text as Markdown (sanitized), runs of tool calls folded to
+  one line, and plans. A text box at the bottom sends a prompt; Stop cancels the running turn.
+- **Runs of tool calls.** The tool calls between two messages are one line, collapsed by default. While the agent
+  works on them, the line shows the title of the current call and the number of calls so far; afterwards only the
+  number, such as "12 tool calls". Both name failed calls. Clicking the line, or Enter or Space on it, expands it to
+  the calls, and it stays expanded while updates arrive. Thoughts and plans after a run's first call belong to the
+  run: they expand with it, except its latest plan, which stays visible below the line. Requests are never folded:
+  one ends the run before it, open or answered. The replay is folded the same way.
+- **Tool calls.** In an expanded run, each call has a line with its title and status, which also counts the files
+  its diffs change. When the call has content, locations or raw input, clicking the line expands it: the locations
+  as paths (with their line), each `diff` as a line diff of its path (a new file when `oldText` is null; unchanged
+  runs folded to three lines of context), each `content` block as text, and, when there is no content, the raw input
+  as JSON. `terminal` content is named, not shown, since docket does not offer ACP terminals. A field of a
+  `tool_call_update` replaces the same field of the call.
 - **Permission requests show what they ask for.** A permission card shows the tool call's details, expanded: the
   call in the chat with the same ID, with the request's own `toolCall` fields over it. Options of kind `allow_*`
   and `reject_*` are marked apart.
@@ -306,7 +313,7 @@ The spikes' operations
   "Add repositories", "Delete workspace", "Add repository" and "New bot" (`docket-web/e2e/tests/operations.spec.js`). Node is needed only for these.
 - The chat's tool call details, permission diffs, stop reasons and slash commands: Playwright tests
   (`docket-web/e2e/tests/chat-acp.spec.js`) with the fake agent, which reports two commands on `session/new` and
-  has the prompts `edit`, `permission edit` and `stop <reason>`.
+  has the prompts `edit`, `permission edit`, `work <file>` (a run of tool calls) and `stop <reason>`.
 - The model, `harness_ls` and `project_show`: Rust tests with the fake agent, which reports a model in
   `session/new` and changes it on the prompt `model <id>` (`tests/test_drive.rs`).
 
@@ -325,6 +332,8 @@ None for this build.
 
 - 2026-12-22, approved by me: the note on the spikes' additions to the snapshot names projects too, since the
   terminal spike now gives an available project its `terminals`.
+- 2026-12-22, requested and approved by me: runs of tool calls are folded to one line in the chat,
+  so that a session shows mainly what the agent answers ("Runs of tool calls"). Built in the page alone.
 - 2026-12-22, with [icons.md](icons.md), implemented: the snapshot's `icon`; `icon_show`, `icon_set` and `icon_read`;
   `GET /api/icon`; the chat header, which takes over the state from the footer; quieter rows; "Clear" asks first.
 - 2026-12-22, revision 5, settled with me before building the proposed operations: how the workspace tab, "Add
