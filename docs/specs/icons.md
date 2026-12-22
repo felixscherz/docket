@@ -1,6 +1,6 @@
 # Icons for bots and projects, and a calmer sidebar
 
-Status: Accepted
+Status: Accepted (revision 1)
 Date: 2026-12-22
 
 Every bot and project gets an icon, so I can tell them apart at a glance; the GUI gets a chat header that shows
@@ -67,8 +67,9 @@ image = "avatar.png"    # a file in the bot's or project's folder, relative to i
 - `image` is a path relative to the folder. It is usable when it resolves, symlinks followed, to a regular file inside
   the folder, of at most 1 MiB (1,048,576 bytes), whose first bytes make it PNG, JPEG, GIF, WebP or SVG. The
   extension does not count. An SVG is a file whose text, after an optional byte order mark, whitespace, an XML
-  declaration and comments, starts with `<svg`.
-- A value of the wrong type (`color = 3`) counts as a value that cannot be used, not as an unreadable file.
+  declaration, comments and a `<!DOCTYPE …>`, starts with `<svg`.
+- A value of the wrong type (`color = 3`) counts as a value that cannot be used, not as an unreadable file. So does an
+  `icon` that is not a table: every part takes its default.
 
 ### The resolved icon (NORMATIVE)
 
@@ -81,8 +82,11 @@ image = "avatar.png"    # a file in the bot's or project's folder, relative to i
 - `text`: the `text` setting when usable, else the default text of the name.
 - `color`: the `color` setting as `#rrggbb` in lower case when usable, else the default colour of the name.
 - `image`: a token of 16 lower-case hex digits when the image is usable, else `null`. The token changes when the
-  resolved file's path, size, modification time or inode changes; working it out never reads the file.
-- `problem`: `null`, or one sentence per setting that was set but could not be used, joined by `; `. A setting that
+  resolved file's path, size, modification time or inode changes; working it out never reads the file. Whether the
+  file is an image does need its bytes; `dk serve` remembers the answer per token, so a snapshot does not read an
+  unchanged image again.
+- `problem`: `null`, or one sentence per setting that was set but could not be used, joined by `; `, in the order
+  color, text, image. A setting that
   cannot be used falls back on its own: a bad `color` keeps a good `text` and `image`.
 - The name is the bot's name, or the project's name as the snapshot gives it. A bot whose `bot.toml` cannot be read,
   or that is in conflict, uses its folder's name and the defaults; a project whose folder is missing or whose
@@ -90,7 +94,7 @@ image = "avatar.png"    # a file in the bot's or project's folder, relative to i
 
 **Default text.** The name is split into extended grapheme clusters, and the first one whose first character is a
 letter or a digit is taken; when none is, the first cluster is. It is upper-cased when its upper case is a single
-character. Examples: `acme-po` → `A`, `7042-hotfix` → `7`, `.dotfiles` → `D`, `élan` → `É`, `ßeta` → `ß`,
+grapheme cluster, so an `é` written as `e` and a combining accent gives `É` too. Examples: `acme-po` → `A`, `7042-hotfix` → `7`, `.dotfiles` → `D`, `élan` → `É`, `ßeta` → `ß`,
 `日本` → `日`, `🦀` → `🦀`. An empty name gives `?`.
 
 **Default colour.** The 32-bit FNV-1a hash of the name's UTF-8 bytes, modulo 10, picks from this palette, in order:
@@ -120,6 +124,8 @@ character. Examples: `acme-po` → `A`, `7042-hotfix` → `7`, `.dotfiles` → `
 | not a recognised type | `icon image <path> is not PNG, JPEG, GIF, WebP or SVG` |
 | bad `color` | `icon color "<value>" is not a palette name or #rrggbb` |
 | bad `text` | `icon text "<value>" must be one or two characters` |
+| `image` not a string | `icon image <value> is not a path` |
+| `icon` not a table | `icon is not a table` |
 
 An image outside the folder is never opened, so its size or type is never reported.
 
@@ -134,6 +140,8 @@ An image outside the folder is never opened, so its size or type is never report
   checks the image as the snapshot does when it reads it, and fails with the problem, or with `no icon image` when
   `image` is not set.
 - A bot or project that cannot be found fails these requests as other requests on that space do.
+- For a project whose `docket.toml` cannot be read, `icon_show` gives the defaults with every setting `null`, and
+  `icon_set` fails with why it cannot be read.
 
 ### Setting the icon (NORMATIVE)
 
@@ -145,18 +153,20 @@ dk bot new … [--color <c>] [--text <t>] [--image <file>]
 ```
 
 - Without flags, `dk bot icon` and `dk project icon` print the text, colour, image and any problem (`--json`: the
-  `icon_show` result). With flags they send `icon_set {space, color?, text?, image?, clear: [...]}`; `dk serve`
+  `icon_show` result, also after flags set something). With flags they send `icon_set {space, color?, text?, image?, clear: [...]}`; `dk serve`
   applies it under the lock it holds for other changes to that space, and a new snapshot follows.
 - A flag and its `--no-` form together fail: `--color and --no-color cannot be combined`.
 - `icon_set` checks every given value as the resolved icon would, and refuses with that problem, changing no file,
   when any one cannot be used. Otherwise it writes all of them, keeping the file's comments and formatting, and
-  removes the `--no-` keys; when `[icon]` is left empty, it is removed.
+  removes the `--no-` keys; when `[icon]` is left empty, it is removed. When `icon` is not a table, it is refused
+  with that problem.
 - `--image <file>`, given relative to the caller's working directory: a file inside the folder is recorded as its path
-  relative to the folder. A file outside is checked, then copied to `<folder>/icon.<ext>`, with `<ext>` from its type
+  relative to the folder. "Inside" goes by the path as given, so a symlink in the folder is recorded as given, and is
+  refused, not copied, when it leads outside. A file outside is checked, then copied to `<folder>/icon.<ext>`, with `<ext>` from its type
   (`png`, `jpg`, `gif`, `webp`, `svg`), and `icon.<ext>` is recorded. The copy is refused when `icon.<ext>` exists
   and is not the current image: `<folder>/icon.<ext> already exists`.
 - When the copy was made and writing the file then fails, the copy is removed, and the command fails with the
-  write's error. A failed command changes no file.
+  write's error; when the copy replaced the current image, that image is put back. A failed command changes no file.
 - `--no-image` removes the setting and never deletes a file.
 - `dk bot new` with these flags writes `[icon]` into the new `bot.toml`, after the same checks; a refused value makes
   no bot.
@@ -164,8 +174,8 @@ dk bot new … [--color <c>] [--text <t>] [--image <file>]
 
 ### The page
 
-**NORMATIVE.** The icon is drawn from the resolved icon: `text` in white or black, whichever contrasts more with
-`color`, on `color`, or the image (`object-fit: cover`) from `GET /api/icon`. Bots are round and projects are
+**NORMATIVE.** The icon is drawn from the resolved icon: `text` in white when white reaches 4.5:1 against
+`color`, else in white or black, whichever contrasts more, on `color`, or the image (`object-fit: cover`) from `GET /api/icon`. Bots are round and projects are
 rounded squares. Every icon has a faint inset border, so a colour close to the background still shows. When
 `problem` is set, the icon has a small dot, and hovering the icon shows the problem. An image that fails to load
 falls back to the text. A workspace has no icon of its own: where it or its sessions appear, they show their
@@ -184,10 +194,10 @@ Guidance on where icons appear:
 
 **NORMATIVE. A chat header.** Every chat has a header with the space's icon, where the chat is
 (`<project> › <workspace> › <handle>`, `<project> › <handle>`, or `<bot> › <handle>`), and the session's state and
-activity.
+activity. The state moves here from the chat's footer.
 
-**NORMATIVE. Quieter rows.** A sidebar row shows its action buttons (`Clear`, `>_`, `+` and the like) only while it is
-hovered, holds keyboard focus, or is the active row. `Clear` asks first: the first click turns it into
+**NORMATIVE. Quieter rows.** A sidebar row shows its action buttons (`Clear`, `Start`, `>_`, `+`, `✓`) only while it is
+hovered, holds keyboard focus, or is the active row; hidden buttons stay reachable with Tab. `Clear` asks first: the first click turns it into
 `Clear main session?` with `Yes` and `No`, and only `Yes` sends `bot_clear`; leaving the row or `No` puts it back.
 
 Editing an icon from the page waits: the bot and project tabs show the settings and the command that sets them.
@@ -260,4 +270,8 @@ None.
 
 ## Changes
 
-None yet.
+- 2026-12-22, revision 1, settled with me before building, from the builder's review: an SVG may have a doctype;
+  the text is white whenever white reaches 4.5:1, so that every palette colour gets the same text; an `icon` that is
+  not a table and an `image` that is not a string; the order of problems; the file type remembered per token; an
+  accent written as a combining character; an unreadable `docket.toml`; symlinks given to `--image`; the current image
+  put back when a write fails; `--json` with flags; which row buttons hide; the state moves to the chat header.
