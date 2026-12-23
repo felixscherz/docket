@@ -110,5 +110,8 @@ base_commit = "…"
   removal goes on from there instead of stopping sessions, exporting and running hooks again.
 - `$DOCKET_STATE_DIR/bin/dk`: a symlink to the binary `dk serve` runs from, first on the `PATH` of launchers and TUIs.
 - `$DOCKET_STATE_DIR/dk.sock` and `serve.log`: the socket of `dk serve` and its log.
-- `$DOCKET_STATE_DIR/instance.toml`: the `binary` of the `dk serve` that last ran there and its `config` folder.
+- `$DOCKET_STATE_DIR/instance.toml`: the `binary` of the `dk serve` that last ran there, its `config` folder,
+  and the `target` folder of a development build.
+- `~/.docket/dev/<name>-<hash>/`: the instance of a development build ([instances.md](specs/instances.md)), with `state/`,
+  `config/`, `bots/`, `projects/`, and `source`, the path of the worktree it belongs to. Deleted after the worktree.
 - `<workspace>/.docket/prs.json`: the last poll of the workspace's PRs (a spike, see [spikes/prs.md](spikes/prs.md)).

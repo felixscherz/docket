@@ -46,7 +46,7 @@ fn raw(e: &Env, req: Value) -> Value {
 #[test]
 fn everything_the_daemon_starts_gets_its_socket_and_its_dk() {
     use std::os::unix::fs::PermissionsExt;
-    let mut e = Env::new();
+    let mut e = Env::new_installed();
     let root = e.root();
     let dump = |name: &str| {
         format!(
@@ -94,10 +94,10 @@ fn everything_the_daemon_starts_gets_its_socket_and_its_dk() {
 
 #[test]
 fn the_daemon_records_itself_and_cannot_run_without_it() {
-    let mut e = Env::serving();
+    let mut e = Env::serving_installed();
     let file = e.root().join("state/instance.toml");
     let recorded = || -> toml::Value { std::fs::read_to_string(&file).unwrap().parse().unwrap() };
-    let dk = common::dk_bin().canonicalize().unwrap();
+    let dk = e.bin.canonicalize().unwrap();
     assert_eq!(recorded()["binary"].as_str(), dk.to_str());
     assert_eq!(
         recorded()["config"].as_str(),
@@ -116,7 +116,7 @@ fn the_daemon_records_itself_and_cannot_run_without_it() {
 
 #[test]
 fn a_client_uses_the_socket_it_is_given() {
-    let (a, b) = (Env::serving(), Env::serving());
+    let (a, b) = (Env::serving_installed(), Env::serving_installed());
     a.bot("only-a");
     // b's folders, but a's socket.
     let out = b.dk_env(&b.root(), &[("DOCKET_SOCKET", &sock(&a))], &["bot", "ls"]);
@@ -132,7 +132,7 @@ fn a_client_uses_the_socket_it_is_given() {
 
 #[test]
 fn status_says_which_docket_it_is() {
-    let mut e = Env::new();
+    let mut e = Env::new_installed();
     let status = |e: &Env, env: &[(&str, &str)]| {
         let out = e.dk_env(&e.root(), env, &["serve", "status", "--json"]);
         (out.code, out.json())
@@ -161,7 +161,7 @@ fn status_says_which_docket_it_is() {
     assert_eq!(v["instance"], "installed");
     assert_eq!(v["pid"], pid);
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
-    let dk = common::dk_bin().canonicalize().unwrap();
+    let dk = e.bin.canonicalize().unwrap();
     assert_eq!(v["binary"], dk.display().to_string());
     assert_eq!(v["config"], e.root().join("config").display().to_string());
     let text = e.dk(&["serve", "status"]).ok().stdout.clone();
@@ -176,7 +176,7 @@ fn status_says_which_docket_it_is() {
 
 #[test]
 fn a_command_without_a_daemon_names_the_socket_it_tried() {
-    let e = Env::new();
+    let e = Env::new_installed();
     let out = e.dk(&["ws", "ls"]);
     out.fails();
     let want = format!("start it with dk serve (tried {})", sock(&e));
@@ -185,7 +185,7 @@ fn a_command_without_a_daemon_names_the_socket_it_tried() {
 
 #[test]
 fn a_daemon_is_not_ended_from_inside_it() {
-    let mut e = Env::serving();
+    let mut e = Env::serving_installed();
     let s = sock(&e);
     for action in ["stop", "restart"] {
         for (session, what) in [("abc", "session"), ("", "terminal")] {
@@ -220,8 +220,8 @@ fn a_daemon_is_not_ended_from_inside_it() {
 
 #[test]
 fn a_daemon_starts_in_a_session_of_another_docket_only() {
-    let a = Env::serving();
-    let mut b = Env::new();
+    let a = Env::serving_installed();
+    let mut b = Env::new_installed();
     let own = sock(&b);
     let refused = b.dk_env(
         &b.root(),
@@ -248,7 +248,7 @@ fn a_daemon_starts_in_a_session_of_another_docket_only() {
 
 #[test]
 fn a_restart_keeps_the_instances_configuration() {
-    let mut e = Env::new();
+    let mut e = Env::new_installed();
     let other = e.root().join("other-config");
     std::fs::create_dir(&other).unwrap();
     std::fs::rename(e.config_path(), other.join("config.toml")).unwrap();
@@ -265,7 +265,7 @@ fn a_restart_keeps_the_instances_configuration() {
 
 #[test]
 fn debug_paths_in_a_session_shows_that_dockets_configuration() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let elsewhere: PathBuf = e.root().join("elsewhere");
     let env = [
         ("DOCKET_SOCKET", sock(&e)),

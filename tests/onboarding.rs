@@ -32,7 +32,7 @@ fn home(e: &Env) -> PathBuf {
 
 #[test]
 fn a_name_and_a_role_make_a_bot_in_the_default_folder() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let out = e.dk(&[
         "bot",
         "new",
@@ -78,7 +78,7 @@ fn a_name_and_a_role_make_a_bot_in_the_default_folder() {
 
 #[test]
 fn a_role_can_come_from_standard_input_or_later() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let mut c = e.spawn_dk(&e.root(), &["bot", "new", "a", "--role", "-"]);
     use std::io::Write;
     c.stdin
@@ -107,7 +107,7 @@ fn a_role_can_come_from_standard_input_or_later() {
 
 #[test]
 fn a_bot_that_cannot_be_made_leaves_nothing() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     e.dk(&["bot", "new", "po"]).ok();
     let cfg = read(e.config_path());
     let bots = home(&e).join(".docket/bots");
@@ -142,7 +142,7 @@ fn a_bot_that_cannot_be_made_leaves_nothing() {
 
 #[test]
 fn the_folders_for_new_ones_are_settings_beside_the_inventory() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     e.dk(&["bot", "new", "first"]).ok();
     let cfg = read(e.config_path());
     e.write_config(&format!(
@@ -177,7 +177,7 @@ fn the_folders_for_new_ones_are_settings_beside_the_inventory() {
 
 #[test]
 fn a_new_user_configuration_names_the_settings() {
-    let mut e = Env::new();
+    let mut e = Env::new_installed();
     std::fs::remove_file(e.config_path()).unwrap();
     e.start_serve();
     e.dk(&["bot", "new", "po"]).ok();
@@ -192,7 +192,7 @@ fn a_new_user_configuration_names_the_settings() {
 
 #[test]
 fn bots_made_at_once_all_get_their_entry_and_one_of_a_name() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let all: Vec<_> = (0..6)
         .map(|i| e.spawn_dk_out(&e.root(), &["bot", "new", &format!("b{}", i / 2)]))
         .collect();
@@ -211,7 +211,7 @@ fn bots_made_at_once_all_get_their_entry_and_one_of_a_name() {
 
 #[test]
 fn a_name_and_urls_make_a_project_that_workspaces_can_be_made_from() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let (a, b) = (url(&e, "api"), url(&e, "MyWeb"));
     clone(&e, "lib", &e.root().join("mine/lib"));
     let out = e.dk(&[
@@ -255,7 +255,7 @@ fn a_name_and_urls_make_a_project_that_workspaces_can_be_made_from() {
 
 #[test]
 fn one_url_makes_workspaces_that_are_the_repository_until_there_is_a_second() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let out = e.dk(&["project", "new", "api", &url(&e, "api"), "--in", "code"]);
     out.ok();
     let p = e.root().join("code/api");
@@ -291,7 +291,7 @@ fn one_url_makes_workspaces_that_are_the_repository_until_there_is_a_second() {
 
 #[test]
 fn a_url_git_cannot_read_leaves_nothing_and_every_one_is_named() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let cfg = read(e.config_path());
     let out = e.dk(&[
         "project",
@@ -318,7 +318,7 @@ fn a_url_git_cannot_read_leaves_nothing_and_every_one_is_named() {
 
 #[test]
 fn a_project_that_is_refused_leaves_nothing() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let api = url(&e, "api");
     e.dk(&["project", "new", "acme"]).ok();
     let full = home(&e).join(".docket/projects/full");
@@ -348,7 +348,7 @@ fn a_project_that_is_refused_leaves_nothing() {
 
 #[test]
 fn a_clone_that_fails_after_the_check_keeps_the_project() {
-    let mut e = Env::serving();
+    let mut e = Env::serving_installed();
     let (a, b) = (url(&e, "api"), url(&e, "web"));
     // A git whose clone of web fails while <root>/fail-web exists.
     let real = std::process::Command::new("sh")
@@ -400,7 +400,7 @@ fn a_clone_that_fails_after_the_check_keeps_the_project() {
 
 #[test]
 fn an_empty_repository_and_a_project_without_any() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let bare = e.root().join("empty.git");
     git(&e.root(), &["init", "-q", "--bare", bare.to_str().unwrap()]);
     let out = e.dk(&["project", "new", "a", &format!("file://{}", bare.display())]);
@@ -420,7 +420,7 @@ fn an_empty_repository_and_a_project_without_any() {
 
 #[test]
 fn a_folder_of_clones_becomes_a_project_that_names_them() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let p = e.root().join("acme");
     clone(&e, "api", &p.join("api"));
     clone(&e, "web", &p.join("My Web"));
@@ -455,7 +455,7 @@ fn a_folder_of_clones_becomes_a_project_that_names_them() {
 
 #[test]
 fn what_a_folder_becomes_depends_on_what_it_is() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     // The root of a clone, whose name is made valid; dk init is the same.
     for (name, cmd) in [
         ("Tool One", &["project", "add", "."][..]),
@@ -504,7 +504,7 @@ fn what_a_folder_becomes_depends_on_what_it_is() {
 
 #[test]
 fn a_repository_name_is_made_valid_but_a_given_one_is_checked() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let p = e.project("proj", &[]);
     let u = url(&e, "MyApp");
     e.dk_in(&p, &["repo", "add", &u]).ok();
@@ -516,7 +516,7 @@ fn a_repository_name_is_made_valid_but_a_given_one_is_checked() {
 
 #[test]
 fn the_snapshot_says_where_new_ones_go() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     let first = |e: &Env| {
         let mut c = e.spawn_dk(&e.root(), &["watch"]);
         let mut line = String::new();

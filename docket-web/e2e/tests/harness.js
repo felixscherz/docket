@@ -13,9 +13,20 @@ const DK_WEB = path.join(TARGET, 'dk-web');
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 class Docket {
-  constructor() {
+  // `installed` runs copies of dk and dk-web outside Cargo's target folder, which have an installed docket's defaults.
+  constructor({ installed = false } = {}) {
+    [this.dkBin, this.webBin] = [DK, DK_WEB];
     this.root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dk-e2e-')));
     for (const d of ['home', 'config', 'state', 'bin', 'proj']) fs.mkdirSync(path.join(this.root, d));
+    if (installed) {
+      const copy = (from) => {
+        const to = path.join(this.root, 'bin', path.basename(from));
+        fs.copyFileSync(from, to);
+        execFileSync(to, ['--version'], { stdio: 'ignore' });
+        return to;
+      };
+      [this.dkBin, this.webBin] = [copy(DK), copy(DK_WEB)];
+    }
     const launcher = path.join(this.root, 'bin/fake-launcher');
     fs.writeFileSync(launcher, `#!/bin/sh\nexec "${DK}" __fake-agent\n`, { mode: 0o755 });
     fs.writeFileSync(path.join(this.root, 'config/config.toml'),
@@ -37,7 +48,7 @@ class Docket {
   }
 
   dk(args, cwd = this.project) {
-    return execFileSync(DK, args, { cwd, env: this.env, encoding: 'utf8' }).trim();
+    return execFileSync(this.dkBin, args, { cwd, env: this.env, encoding: 'utf8' }).trim();
   }
 
   git(args, cwd) {
@@ -45,11 +56,11 @@ class Docket {
   }
 
   async startServe() {
-    this.serve = spawn(DK, ['serve'], { cwd: this.root, env: this.env, stdio: 'ignore' });
+    this.serve = spawn(this.dkBin, ['serve'], { cwd: this.root, env: this.env, stdio: 'ignore' });
     const sock = path.join(this.root, 'state/dk.sock');
     for (let i = 0; i < 200; i++) {
       try {
-        execFileSync(DK, ['ws', 'ls'], { cwd: this.root, env: this.env, stdio: 'ignore' });
+        execFileSync(this.dkBin, ['ws', 'ls'], { cwd: this.root, env: this.env, stdio: 'ignore' });
         return;
       } catch { await sleep(50); }
     }
@@ -77,7 +88,7 @@ class Docket {
   }
 
   async startWeb() {
-    this.web = spawn(DK_WEB, ['--port', '0'], { cwd: this.root, env: this.env, stdio: ['ignore', 'pipe', 'ignore'] });
+    this.web = spawn(this.webBin, ['--port', '0'], { cwd: this.root, env: this.env, stdio: ['ignore', 'pipe', 'ignore'] });
     const rl = readline.createInterface({ input: this.web.stdout });
     const line = await new Promise((resolve, reject) => {
       rl.once('line', resolve);

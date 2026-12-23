@@ -297,9 +297,30 @@ pub fn gone(dir: &Path) -> bool {
 }
 
 pub fn read_workspace(dir: &Path) -> Result<WorkspaceToml> {
+    let w = read_any_workspace(dir)?;
+    match outside_record(dir, &w) {
+        Some(why) => bail!(why),
+        None => Ok(w),
+    }
+}
+
+fn read_any_workspace(dir: &Path) -> Result<WorkspaceToml> {
     let p = dir.join(".docket/workspace.toml");
     let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
     toml::from_str(&s).with_context(|| format!("invalid {}", p.display()))
+}
+
+/// Why a development build leaves a workspace alone: the folder, its project or a clone is outside the instance.
+pub fn outside_workspace(dir: &Path) -> Option<String> {
+    crate::instance::outside(dir).or_else(|| outside_record(dir, &read_any_workspace(dir).ok()?))
+}
+
+fn outside_record(dir: &Path, w: &WorkspaceToml) -> Option<String> {
+    std::iter::once(dir)
+        .chain(std::iter::once(w.project.as_path()))
+        .chain(w.repos.values().map(|r| r.clone.as_path()))
+        .filter(|p| !p.as_os_str().is_empty())
+        .find_map(crate::instance::outside)
 }
 
 pub fn write_workspace(dir: &Path, w: &WorkspaceToml) -> Result<()> {
@@ -384,12 +405,15 @@ pub struct Found {
 pub fn project_folders(project: &Path) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     for wf in workspace_folders(project) {
+        if crate::instance::outside(&wf).is_some() {
+            continue;
+        }
         let Ok(rd) = std::fs::read_dir(&wf) else {
             continue;
         };
         for e in rd.flatten() {
             let dir = e.path();
-            if !dir.is_dir() {
+            if !dir.is_dir() || outside_workspace(&dir).is_some() {
                 continue;
             }
             match read_workspace(&dir) {
@@ -464,7 +488,9 @@ pub fn project_space(dir: &Path) -> Space {
 /// Why a project is unavailable, or `None` when it is available: matched by the inventory, its folder present,
 /// with `docket.toml`.
 pub fn project_unavailable(cfg: &UserConfig, dir: &Path) -> Option<String> {
-    if !inventory::matches_any(&cfg.projects, dir) {
+    if let Some(why) = crate::instance::outside(dir).or_else(|| config::outside_in_project(dir)) {
+        Some(why)
+    } else if !inventory::matches_any(&cfg.projects, dir) {
         Some("not in the inventory".into())
     } else if !dir.is_dir() {
         Some(format!("{} does not exist", dir.display()))
@@ -588,8 +614,7 @@ pub fn pick_session(
 /// `docket.toml` directly inside one of a project's workspace folders: it fails closed.
 pub fn space_at(cfg: &UserConfig, dir: &Path) -> Result<Space> {
     let mut nearest: Option<&Path> = None;
-    let mut d = Some(dir);
-    while let Some(x) = d {
+    for x in crate::instance::upward(dir) {
         if x.join(".docket/workspace.toml").is_file() {
             let w = read_workspace(x)?;
             return Ok(workspace_at(x, &w.project));
@@ -601,7 +626,6 @@ pub fn space_at(cfg: &UserConfig, dir: &Path) -> Result<Space> {
         if nearest.is_none() && marked {
             nearest = Some(x);
         }
-        d = x.parent();
     }
     let Some(x) = nearest else {
         bail!(

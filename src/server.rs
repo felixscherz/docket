@@ -55,6 +55,14 @@ pub async fn serve() -> Result<()> {
     // Before accepting requests: end the setups an earlier dk serve left, and fail their workspaces.
     crate::instance::Recorded::write(crate::instance::current())?;
     workspaces::sweep_setups().await;
+    if crate::instance::current().dev.is_some() {
+        for dir in crate::instance::abandoned() {
+            if !answers(&dir.join("state/dk.sock")).await {
+                paths::log(&format!("removing {}: its worktree is gone", dir.display()));
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
     let listener = UnixListener::bind(&sock)?;
     paths::log(&format!(
         "dk serve {} listening on {}",
@@ -73,6 +81,7 @@ pub async fn serve() -> Result<()> {
     tokio::spawn(crate::forge::poller());
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut gone = std::pin::pin!(crate::instance::source_gone());
     loop {
         tokio::select! {
             r = listener.accept() => {
@@ -87,6 +96,10 @@ pub async fn serve() -> Result<()> {
                 }
             }
             _ = stop_rx.recv() => break,
+            _ = &mut gone => {
+                paths::log("the worktree of this development docket is gone");
+                break;
+            }
             _ = tokio::signal::ctrl_c() => break,
             _ = term.recv() => break,
         }
@@ -277,6 +290,9 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                     let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(&path));
                     let dir = std::fs::canonicalize(&dir)
                         .map_err(|_| anyhow!("{} is not a workspace", dir.display()))?;
+                    if let Some(why) = space::outside_workspace(&dir) {
+                        bail!(why);
+                    }
                     if let Ok(w) = space::read_workspace(&dir) {
                         let space = space::workspace_at(&dir, &w.project);
                         return rm_space(host.clone(), ctx, space, force).await;
@@ -358,6 +374,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         }
         Request::BotAdd { path } => {
             let dir = paths::absolute(&ctx.cwd, Path::new(&path));
+            crate::instance::check_inside(&dir)?;
             let b = config::load_bot(&dir)?;
             crate::names::check_name("bot name", &b.name)?;
             let cfg = user()?;
@@ -1011,6 +1028,10 @@ fn project_ls() -> Result<Value> {
     let mut out = Vec::new();
     for p in inventory::projects(&cfg) {
         let name = folder_name(&p.path);
+        if let Some(why) = &p.outside {
+            out.push(json!({"name": name, "path": p.path, "status": "unreadable", "reason": why}));
+            continue;
+        }
         if !p.available {
             out.push(json!({"name": name, "path": p.path, "status": "missing", "reason": "no docket.toml"}));
             continue;

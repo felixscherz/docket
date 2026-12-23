@@ -308,6 +308,8 @@ forms are tested with Playwright.
 
 ## Changes
 
+- 2026-12-23, with [instances.md](instances.md): in a development build the defaults of `bots_dir` and `projects_dir` are
+  in its instance.
 - 2026-12-23, implemented. Adaptations and gaps settled while building:
   - A URL or a path given as the name is refused (`the name comes first`). Made into a valid name,
     `dk project new <url>` and the old `dk bot new <path>` would have made something with a name nobody meant.

@@ -84,6 +84,7 @@ pub async fn add(dir: &Path, no_repo: bool) -> Result<Value> {
     if !dir.is_dir() {
         bail!("{} is not a folder", dir.display());
     }
+    crate::instance::check_inside(dir)?;
     let mut said = Vec::new();
     let mut notes = Vec::new();
     let toml = dir.join("docket.toml");
@@ -119,6 +120,7 @@ pub async fn add(dir: &Path, no_repo: bool) -> Result<Value> {
         let ws = toml_edit::value(format!("../{folder}-workspaces"));
         let head = format!("{HEAD}workspaces = {ws}\n");
         let text = with_table(&head, &name, &[("path", "."), ("checkout", ".")])?;
+        config::check_project_text(dir, &text)?;
         std::fs::write(&toml, text)?;
         said.push(format!("wrote docket.toml naming the clone as {name}"));
     } else {
@@ -243,7 +245,9 @@ pub fn new_dir(
         Some(p) => paths::absolute(cwd, &paths::expand_tilde(p)),
         None => cfg.new_in(what)?,
     };
-    Ok(parent.join(name))
+    let dir = parent.join(name);
+    crate::instance::check_inside(&dir)?;
+    Ok(dir)
 }
 
 /// Held while a new bot or project is checked and written, so that two of one name cannot both be made.
@@ -546,6 +550,7 @@ fn with_repo(
 /// A path given as a repository: the root of a clone, or why it is not.
 async fn clone_at(src: &str, cwd: &Path) -> Result<PathBuf> {
     let abs = paths::absolute(cwd, &paths::expand_tilde(src));
+    crate::instance::check_inside(&abs)?;
     if !abs.is_dir() {
         bail!("{} is not a folder", abs.display());
     }

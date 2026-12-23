@@ -6,7 +6,7 @@ const { Docket } = require('./harness');
 
 let d;
 test.beforeEach(async () => {
-  d = new Docket();
+  d = new Docket({ installed: true });
   await d.startServe();
   await d.startWeb();
 });

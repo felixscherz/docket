@@ -430,10 +430,19 @@ enum SessionCmd {
 
 pub fn main() -> i32 {
     let cli = Cli::parse();
-    instance::init(match &cli.cmd {
+    let role = match &cli.cmd {
         Cmd::Serve { action: None, .. } => Role::Daemon,
         _ => Role::Client,
-    });
+    };
+    if let Err(e) = instance::init(role) {
+        eprintln!("dk: {e:#}");
+        return 1;
+    }
+    let internal = std::env::args().nth(1).is_some_and(|a| a.starts_with("__"));
+    if !internal && instance::uses_development_instance() {
+        let name = instance::development_name(instance::current()).unwrap_or_default();
+        eprintln!("dk: development docket {name}");
+    }
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
@@ -622,7 +631,7 @@ fn refuse_inside(action: &str) -> Result<()> {
 fn serve_status(as_json: bool) -> Result<i32> {
     let i = instance::current();
     let mut v = json!({
-        "instance": "installed",
+        "instance": instance::development_name(i).unwrap_or_else(|| "installed".into()),
         "socket": i.socket,
         "chosen_by": i.chosen.as_str(),
         "running": false,
@@ -673,6 +682,7 @@ fn serve(action: Option<String>, as_json: bool) -> Result<i32> {
             if std::env::var_os("DOCKET_SESSION").is_some() {
                 bail!("dk serve refuses to start inside a session (DOCKET_SESSION is set)");
             }
+            instance::make_folder()?;
             instance::prepare_daemon();
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(crate::server::serve())?;
@@ -685,15 +695,31 @@ fn serve(action: Option<String>, as_json: bool) -> Result<i32> {
             Ok(0)
         }
         Some("restart") => {
-            let mut config = crate::paths::config_dir();
+            let i = instance::current();
+            let recorded = Recorded::read(&i.state);
+            let mut binary = std::env::current_exe()?;
+            // An installed dk does not take a development instance over.
+            if let (None, Some(r)) = (&i.dev, &recorded) {
+                if r.target.is_some() {
+                    if !r.binary.is_file() {
+                        bail!(
+                            "the development build {} of this docket is gone; build it again, or stop this docket \
+                             with dk serve stop",
+                            r.binary.display()
+                        );
+                    }
+                    binary = r.binary.clone();
+                }
+            }
+            let mut config = i.config.clone();
             if crate::client::connect().is_ok() {
-                if let Some(r) = Recorded::read(&crate::paths::state_dir()) {
+                if let Some(r) = recorded {
                     config = r.config;
                 }
                 request(Request::Stop)?;
                 wait_gone();
             }
-            spawn_detached(&config)?;
+            spawn_detached(&binary, &config)?;
             println!(
                 "dk serve restarted; it logs to {}",
                 crate::paths::server_log().display()
@@ -714,14 +740,15 @@ fn wait_gone() {
 }
 
 /// Start `dk serve` on this instance, with its configuration folder.
-fn spawn_detached(config: &std::path::Path) -> Result<()> {
+fn spawn_detached(binary: &std::path::Path, config: &std::path::Path) -> Result<()> {
+    instance::make_folder()?;
     use std::os::unix::process::CommandExt;
     std::fs::create_dir_all(crate::paths::state_dir())?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(crate::paths::server_log())?;
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    let mut cmd = std::process::Command::new(binary);
     cmd.arg("serve")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
