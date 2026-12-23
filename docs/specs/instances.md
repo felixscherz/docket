@@ -1,6 +1,6 @@
 # Instances: working on docket in docket
 
-Status: Accepted
+Status: Implemented
 Date: 2026-12-23
 
 How agents that docket hosts can build, run and break a docket of their own, without reaching the one that hosts them.
@@ -267,3 +267,4 @@ None that hold up building. It builds on "Finding `dk`" of messages.md, which mu
   - A development instance's folder and `source` are made when something is first written there, not when it is only
     asked about: `dk serve status` makes nothing.
   - The name of a development instance is shown without its hash.
+  - The bar and the title are in the page `dk-web` serves, not drawn by its script.

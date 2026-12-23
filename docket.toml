@@ -1,0 +1,6 @@
+# docket project. See docs/specs/projects.md.
+workspaces = "../docket-workspaces"
+
+[repos.docket]
+path = "."
+checkout = "."

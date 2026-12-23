@@ -663,3 +663,21 @@ fn cargos_own_build_knows_itself_without_the_tag() {
     let name: String = holds.chars().take(24).collect();
     assert_eq!(out.json()["instance"], name);
 }
+
+#[test]
+fn dockets_own_project_file_is_what_dk_init_writes() {
+    let e = Env::serving();
+    let own = read(Path::new(env!("CARGO_MANIFEST_DIR")).join("docket.toml"));
+    let url = format!("file://{}", e.remote("docket"));
+    let clone = e.root().join("docket");
+    clone_of(&url, &clone);
+    e.dk_in(&clone, &["init"]).ok();
+    assert_eq!(read(clone.join("docket.toml")), own);
+    // A workspace is a worktree of its own, named by its slug, with a target folder of its own.
+    e.dk_in(&clone, &["ws", "new", "feature"]).ok();
+    let ws = e.root().join("docket-workspaces/feature");
+    assert_eq!(
+        git(&ws, &["rev-parse", "--show-toplevel"]).trim(),
+        ws.display().to_string()
+    );
+}

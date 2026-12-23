@@ -121,7 +121,7 @@ fn http(port: u16, method: &str, path: &str, headers: &[(&str, String)], body: &
 }
 
 fn cookie(w: &Web) -> (&'static str, String) {
-    ("Cookie", format!("dk_token={}", w.token))
+    ("Cookie", format!("dk_token_{}={}", w.port, w.token))
 }
 
 fn api(w: &Web, req: Value) -> Resp {
@@ -138,8 +138,10 @@ fn ws_connect(w: &Web, origin: Option<&str>, with_cookie: bool) -> Result<Ws, tu
         req.headers_mut().insert("Origin", o.parse().unwrap());
     }
     if with_cookie {
-        req.headers_mut()
-            .insert("Cookie", format!("dk_token={}", w.token).parse().unwrap());
+        req.headers_mut().insert(
+            "Cookie",
+            format!("dk_token_{}={}", w.port, w.token).parse().unwrap(),
+        );
     }
     let (ws, _) = tungstenite::connect(req)?;
     if let tungstenite::stream::MaybeTlsStream::Plain(s) = ws.get_ref() {
@@ -188,7 +190,7 @@ fn without_the_cookie_every_request_is_refused_with_401() {
         http(w.port, "POST", "/api/op", &[], r#"{"op":"ping"}"#).status,
         401
     );
-    let bad = ("Cookie", "dk_token=0000".to_string());
+    let bad = ("Cookie", format!("dk_token_{}=0000", w.port));
     assert_eq!(http(w.port, "GET", "/", &[bad], "").status, 401);
     assert_eq!(http(w.port, "GET", "/?token=nope", &[], "").status, 401);
     match ws_connect(&w, Some(&own_origin(&w)), false) {
@@ -211,8 +213,8 @@ fn the_token_url_sets_the_cookie_and_redirects() {
     );
     assert!(
         r.head.contains(&format!(
-            "dk_token={}; HttpOnly; SameSite=Strict; Path=/",
-            w.token
+            "dk_token_{}={}; HttpOnly; SameSite=Strict; Path=/",
+            w.port, w.token
         )),
         "{}",
         r.head
@@ -564,4 +566,132 @@ fn the_icon_route_serves_a_bots_image_and_guards_it() {
     assert!(has(&r, "cache-control: no-store") && safe(&r), "{}", r.head);
     e.dk(&["serve", "stop"]).ok();
     assert_eq!(get(&path, &[cookie(&w)]).status, 503);
+}
+
+/// A `dk-web` with these arguments, and its first line.
+fn web_line(mut c: Command, args: &[&str]) -> (Web, String) {
+    let mut child = c
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let (port, token) = line
+        .trim()
+        .strip_prefix("dk-web on http://127.0.0.1:")
+        .and_then(|r| r.split_once("/?token="))
+        .unwrap_or_else(|| panic!("unexpected first line: {line:?}"));
+    let w = Web {
+        port: port.parse().unwrap(),
+        token: token.to_string(),
+        child,
+    };
+    (w, line)
+}
+
+fn page(w: &Web) -> String {
+    http(w.port, "GET", "/", &[cookie(w)], "").body
+}
+
+#[test]
+fn the_cookie_of_another_port_is_not_this_ones() {
+    let e = serving();
+    let w = start_web(&e);
+    for name in ["dk_token".to_string(), format!("dk_token_{}", w.port ^ 1)] {
+        let c = ("Cookie", format!("{name}={}", w.token));
+        assert_eq!(http(w.port, "GET", "/", &[c], "").status, 401, "{name}");
+    }
+}
+
+#[test]
+fn a_development_build_takes_a_free_port_and_names_its_instance() {
+    let e = serving();
+    let (a, _) = web_line(web_cmd(&e), &[]);
+    let (b, _) = web_line(web_cmd(&e), &[]);
+    assert!(a.port != 7766 && b.port != 7766 && a.port != b.port);
+    let name = e.root().file_name().unwrap().to_str().unwrap().to_string();
+    for w in [&a, &b] {
+        let p = page(w);
+        assert!(
+            p.contains(&format!("<title>{name} · development docket</title>")),
+            "{p}"
+        );
+        assert!(
+            p.contains(&format!("development docket <b>{name}</b>")),
+            "{p}"
+        );
+    }
+}
+
+#[test]
+fn an_installed_dk_web_names_only_a_development_instance() {
+    build_dk();
+    let web = |e: &Env, env: &[(&str, &str)]| {
+        let bin = e.installed("dk-web", std::path::Path::new(env!("CARGO_BIN_EXE_dk-web")));
+        let from = web_cmd(e);
+        let mut c = Command::new(bin);
+        for (k, v) in from.get_envs() {
+            match v {
+                Some(v) => c.env(k, v),
+                None => c.env_remove(k),
+            };
+        }
+        c.envs(env.iter().copied());
+        web_line(c, &["--port", "0"]).0
+    };
+    let mine = Env::serving_installed();
+    let w = web(&mine, &[]);
+    let p = page(&w);
+    assert!(
+        p.contains("<title>docket</title>") && !p.contains("development docket"),
+        "{p}"
+    );
+    // The same dk-web shown a development instance.
+    let dev = Env::serving();
+    let sock = dev.root().join("state/dk.sock").display().to_string();
+    let w = web(&mine, &[("DOCKET_SOCKET", &sock)]);
+    let name = dev
+        .root()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(page(&w).contains(&format!("development docket <b>{name}</b>")));
+    // It asks for that daemon.
+    assert_eq!(api(&w, json!({"op": "ping"})).status, 200);
+}
+
+#[test]
+fn dk_web_of_a_development_instance_ends_with_its_worktree() {
+    let tmp = tempfile::Builder::new()
+        .prefix("dk")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let tmp = tmp.path().canonicalize().unwrap();
+    let debug = tmp.join("wt/target/debug");
+    std::fs::create_dir_all(&debug).unwrap();
+    std::fs::write(tmp.join("wt/target/CACHEDIR.TAG"), "# created by cargo\n").unwrap();
+    common::copy_program(
+        std::path::Path::new(env!("CARGO_BIN_EXE_dk-web")),
+        &debug.join("dk-web"),
+    );
+    let mut c = Command::new(debug.join("dk-web"));
+    for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("DOCKET_")) {
+        c.env_remove(k);
+    }
+    c.env("HOME", tmp.join("h"))
+        .env("DOCKET_TIMEOUT_SCALE", "0.05");
+    let (mut w, _) = web_line(c, &[]);
+    assert!(page(&w).contains("development docket <b>wt</b>"));
+    std::fs::remove_dir_all(tmp.join("wt")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while w.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "dk-web still runs");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

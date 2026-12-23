@@ -30,9 +30,9 @@ use tokio::net::UnixStream;
     about = "docket's GUI: a web UI on localhost, a client of dk serve"
 )]
 struct Cli {
-    /// The port on 127.0.0.1 (0 picks a free one).
-    #[arg(long, default_value_t = 7766)]
-    port: u16,
+    /// The port on 127.0.0.1 (0 picks a free one); 7766 unless this is a development build, which takes a free one.
+    #[arg(long)]
+    port: Option<u16>,
     /// Open the URL in the browser.
     #[arg(long)]
     open: bool,
@@ -40,6 +40,8 @@ struct Cli {
 
 struct App {
     token: String,
+    /// The cookie's name: cookies are shared by all ports of a host.
+    cookie: String,
     sock: PathBuf,
     hosts: Vec<String>,
     origins: Vec<String>,
@@ -69,14 +71,17 @@ fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     let token = token(&docket::paths::state_dir())?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", cli.port))
+    let own = docket::instance::current().dev.is_some();
+    let port = cli.port.unwrap_or(if own { 0 } else { 7766 });
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
-        .with_context(|| format!("cannot listen on 127.0.0.1:{}", cli.port))?;
+        .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
     let port = listener.local_addr()?.port();
     let hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")];
     let origins = hosts.iter().map(|h| format!("http://{h}")).collect();
     let app = Arc::new(App {
         token,
+        cookie: format!("dk_token_{port}"),
         sock: docket::paths::socket_path(),
         hosts,
         origins,
@@ -92,7 +97,7 @@ async fn run(cli: Cli) -> Result<()> {
         let _ = std::process::Command::new(opener).arg(&url).spawn();
     }
     let router = Router::new()
-        .route("/", get(|| file("index.html")))
+        .route("/", get(index))
         .route(
             "/{*path}",
             get(|axum::extract::Path(p): axum::extract::Path<String>| file_owned(p)),
@@ -150,14 +155,14 @@ fn same(a: &str, b: &str) -> bool {
             == 0
 }
 
-fn has_cookie(headers: &HeaderMap, token: &str) -> bool {
+fn has_cookie(headers: &HeaderMap, name: &str, token: &str) -> bool {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .filter_map(|kv| kv.trim().strip_prefix("dk_token="))
-        .any(|t| same(t, token))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .any(|(k, t)| k == name && same(t, token))
 }
 
 const UNAUTHORIZED: &str = "<!doctype html><meta charset=utf-8><title>docket</title>\
@@ -187,14 +192,17 @@ async fn guard(State(app): State<Arc<App>>, req: Request, next: Next) -> Respons
                     .header(header::LOCATION, "/")
                     .header(
                         header::SET_COOKIE,
-                        format!("dk_token={}; HttpOnly; SameSite=Strict; Path=/", app.token),
+                        format!(
+                            "{}={}; HttpOnly; SameSite=Strict; Path=/",
+                            app.cookie, app.token
+                        ),
                     )
                     .body(Body::empty())
                     .unwrap();
             }
         }
     }
-    if !has_cookie(req.headers(), &app.token) {
+    if !has_cookie(req.headers(), &app.cookie, &app.token) {
         return (StatusCode::UNAUTHORIZED, Html(UNAUTHORIZED)).into_response();
     }
     next.run(req).await
@@ -244,6 +252,31 @@ fn asset(path: &str) -> Option<(&'static str, &'static str)> {
         ),
         _ => return None,
     })
+}
+
+/// The page. For a development instance its title and a bar at the top name the instance, so that nobody takes it for
+/// the docket they use (docs/specs/instances.md).
+async fn index() -> Response {
+    let mut resp = file("index.html").await;
+    if let Some(name) = docket::instance::development_name(docket::instance::current()) {
+        *resp.body_mut() = Body::from(development_page(include_str!("../web/index.html"), &name));
+    }
+    resp
+}
+
+fn development_page(page: &str, name: &str) -> String {
+    let name = name
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let bar = format!(
+        "<body class=\"development\">\n  <div class=\"instance\" data-testid=\"instance\">development docket <b>{name}</b></div>"
+    );
+    page.replace(
+        "<title>docket</title>",
+        &format!("<title>{name} · development docket</title>"),
+    )
+    .replace("<body>", &bar)
 }
 
 async fn file(path: &str) -> Response {

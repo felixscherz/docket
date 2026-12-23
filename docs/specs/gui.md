@@ -68,7 +68,7 @@ as one client of the core among others.
 - `dk-web` refuses to start in a session of the docket it would show (`dk-web refuses to start inside a session`; see
   [instances.md](instances.md), "Whose session"), and removes the
   same identity variables from its environment as `dk serve` does at start.
-- `dk-web` listens on `127.0.0.1` only, port 7766 unless `--port` says otherwise. It prints its URL, with the token
+- `dk-web` listens on `127.0.0.1` only, port 7766 unless `--port` says otherwise; a development build takes a free port. It prints its URL, with the token
   (see Security), on start. `--open` also opens the URL in the browser.
 - It finds `dk serve` the way `dk` does: `DOCKET_SOCKET`, else `dk.sock` in the state folder, with
   `DOCKET_STATE_DIR` honoured ([instances.md](instances.md)).
@@ -144,7 +144,7 @@ A new streaming operation on the socket, and a CLI command over it.
 
 - A token, 32 random bytes as hex, is kept in `web-token` in the state folder (mode 0600), created on first start and
   reused, so a browser stays logged in when `dk-web` restarts.
-- `GET /?token=<token>` sets the cookie `dk_token` (`HttpOnly`, `SameSite=Strict`, `Path=/`) and redirects to `/`.
+- `GET /?token=<token>` sets the cookie `dk_token_<port>` (`HttpOnly`, `SameSite=Strict`, `Path=/`) and redirects to `/`.
 - Every request needs the cookie with the right token; without it, `dk-web` answers 401 and the page says to open the
   URL `dk-web` printed.
 - Every request whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` is refused with 403.
@@ -345,7 +345,8 @@ None for this build.
 ## Changes
 
 - 2026-12-23, with [instances.md](instances.md): `dk-web` reaches the daemon at `DOCKET_SOCKET`, and is refused only in
-  a session of that docket.
+  a session of that docket. The cookie is named after the port, so two dockets do not log each other out. A development
+  build takes a free port, and the page of a development instance names it in its title and in a bar at the top.
 - 2026-12-23, with [messages.md](messages.md), approved by me and implemented: messages show their sender in the chat;
   "Needs you" lists every waiting session, naming the bot that started it. The office's list of who needs me is the
   same list; its `!` stays yellow only for sessions I started.

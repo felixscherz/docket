@@ -1,5 +1,6 @@
 // The page against dk-web and dk serve with the fake agent (docs/specs/gui.md, "How it is verified").
 const { test, expect } = require('@playwright/test');
+const path = require('node:path');
 const { Docket } = require('./harness');
 
 const NOT_RUNNING = 'dk serve is not running; start it with dk serve';
@@ -121,4 +122,15 @@ test('an operation that fails shows the core error where I clicked', async ({ pa
   await form.getByTestId('harness-other').fill('nosuchharness');
   await form.getByRole('button', { name: 'Start session' }).click();
   await expect(form.locator('.state')).toContainText('nosuchharness');
+});
+
+test('a development docket says so above the page, which still fits the window', async ({ page }) => {
+  await page.goto(d.url);
+  const bar = page.getByTestId('instance');
+  await expect(bar).toHaveText(`development docket ${path.basename(d.root)}`);
+  await expect(page).toHaveTitle(`${path.basename(d.root)} · development docket`);
+  const layout = await page.locator('.layout').boundingBox();
+  const bottom = (await bar.boundingBox()).height;
+  expect(layout.y).toBe(bottom);
+  expect(layout.y + layout.height).toBe(page.viewportSize().height);
 });
