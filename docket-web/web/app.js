@@ -16,6 +16,17 @@ const READ_ONLY = {
 
 // ---------- the bridge ----------
 
+// "Done" ends a session (`session_stop`), so it leaves the sidebar. A running turn or an open request would be
+// lost, so then it asks first. A bot's main session has "Clear" instead. Resolves to an error text, or ''.
+const canFinish = (s) => !!s && !s.main && s.state !== 'ended';
+async function finish(s) {
+  const lost = s.activity === 'working' ? 'is working; its turn will be lost'
+    : s.activity === 'waiting' ? 'is waiting on an answer; the request will be dropped' : '';
+  if (lost && !confirm(`Session ${s.handle} ${lost}. Mark it done?`)) return 'cancelled';
+  const r = await op({ op: 'session_stop', id: s.id });
+  return r.ok ? '' : r.error;
+}
+
 async function op(req) {
   try {
     const r = await fetch('/api/op', {
@@ -88,6 +99,25 @@ function indexSessions(snap) {
   return map;
 }
 
+// Spike (docs/spikes/terminal.md): every terminal in a snapshot, by tab key (`term:<id>`), with a title.
+function indexTerminals(snap) {
+  const map = {};
+  if (!snap) return map;
+  for (const b of snap.bots || []) {
+    for (const t of b.terminals || []) map[`term:${t.id}`] = { ...t, title: `${b.name} · terminal` };
+  }
+  for (const p of snap.projects || []) {
+    for (const w of p.workspaces || []) {
+      for (const t of w.terminals || []) map[`term:${t.id}`] = { ...t, title: `${w.slug} · terminal` };
+    }
+  }
+  return map;
+}
+
+const isTerm = (k) => k && k.startsWith('term:');
+const isProject = (k) => k && k.startsWith('project:');
+const modelName = (m) => (m ? m.name || m.id : '');
+
 function loadTabs() {
   try {
     const v = JSON.parse(localStorage.getItem('dk-tabs') || '{}');
@@ -103,7 +133,7 @@ function App() {
   const [snap, setSnap] = useState(null);
   const [conn, setConn] = useState('connecting'); // connecting | up | down | login
   const [notices, setNotices] = useState([]);
-  const [done, setDone] = useState({}); // session ID -> number of session.done events seen
+  const [done, setDone] = useState({}); // session ID -> {n: session.done events seen, data: the last one's data}
   const initial = useMemo(loadTabs, []);
   const [tabs, setTabs] = useState(initial.tabs);
   const [active, setActive] = useState(initial.active);
@@ -127,7 +157,7 @@ function App() {
               setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, time: ev.time, text: ev.data?.text, from: ev.data?.from, space: ev.space }, ...n]);
             }
             if (ev.event === 'session.done' && ev.session) {
-              setDone((d) => ({ ...d, [ev.session.id]: (d[ev.session.id] || 0) + 1 }));
+              setDone((d) => ({ ...d, [ev.session.id]: { n: (d[ev.session.id]?.n || 0) + 1, data: ev.data || {} } }));
             }
           }
         },
@@ -147,6 +177,7 @@ function App() {
   }, [tabs, active]);
 
   const sessions = useMemo(() => indexSessions(snap), [snap]);
+  const terminals = useMemo(() => indexTerminals(snap), [snap]);
   const needs = Object.values(sessions).filter((s) => s.started_by === 'me' && s.activity === 'waiting');
 
   const open = (key) => {
@@ -166,12 +197,15 @@ function App() {
   return html`
     <div class="layout">
       <div class="banner" data-testid="banner">${banner}</div>
-      <${Sidebar} snap=${snap} active=${active} open=${open} needsCount=${needs.length + notices.length} up=${up} />
+      <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needs.length + notices.length} up=${up} />
       <div class="main">
         <div class="tabs">
           ${tabs.map((k) => html`
             <div class=${`tab ${k === active ? 'active' : ''}`} onClick=${() => setActive(k)} key=${k} data-testid="tab">
-              ${k === 'needs' ? 'Needs you' : html`<${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || k.slice(0, 8)}`}
+              ${k === 'needs' ? 'Needs you'
+                : isTerm(k) ? html`<span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${k.slice(5)}`}`
+                : isProject(k) ? html`<span class="termicon">▤</span> ${k.slice(8).split('/').pop()}`
+                : html`<${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || k.slice(0, 8)}`}
               <span class="x" title="Close" onClick=${(e) => { e.stopPropagation(); close(k); }}>×</span>
             </div>`)}
         </div>
@@ -181,7 +215,11 @@ function App() {
               dismiss=${(key) => setNotices((n) => n.filter((x) => x.key !== key))} />`}
           ${tabs.filter((k) => k !== 'needs').map((k) => html`
             <div key=${k} style=${{ display: k === active ? 'contents' : 'none' }}>
-              <${Chat} id=${k} info=${sessions[k]} up=${up} doneTick=${done[k] || 0} />
+              ${isTerm(k)
+                ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
+                : isProject(k)
+                ? html`<${ProjectView} path=${k.slice(8)} up=${up} visible=${k === active} />`
+                : html`<${Chat} id=${k} info=${sessions[k]} up=${up} close=${() => close(k)} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
             </div>`)}
         </div>
       </div>
@@ -190,7 +228,7 @@ function App() {
 
 // ---------- sidebar ----------
 
-function Sidebar({ snap, active, open, needsCount, up }) {
+function Sidebar({ snap, active, open, close, needsCount, up }) {
   const [form, setForm] = useState(null); // the workspace with an open "New session" form
   if (!snap) return html`<div class="side"><div class="row meta">Connecting…</div></div>`;
   return html`
@@ -201,40 +239,63 @@ function Sidebar({ snap, active, open, needsCount, up }) {
       </div>
       <h3>Bots</h3>
       ${snap.bots.length === 0 && html`<div class="row meta">No bots yet: dk bot new</div>`}
-      ${snap.bots.map((b) => html`<${BotRows} b=${b} active=${active} open=${open} up=${up} key=${b.path} />`)}
+      ${snap.bots.map((b) => html`<${BotRows} b=${b} active=${active} open=${open} up=${up} key=${b.path}
+          formOpen=${form === `bot:${b.name}`} toggleForm=${() => setForm(form === `bot:${b.name}` ? null : `bot:${b.name}`)}
+          closeForm=${() => setForm(null)} close=${close} />`)}
       <h3>Projects</h3>
       ${snap.projects.length === 0 && html`<div class="row meta">No projects yet: dk init</div>`}
       ${snap.projects.map((p) => html`
         <div key=${p.path}>
-          <div class="row l1" title=${p.path}><span class="name">${p.name}</span>${!p.available && html`<span class="meta">unavailable</span>`}</div>
+          <div class=${`row l1 ${active === `project:${p.path}` ? 'active' : ''}`} title=${p.path} data-testid=${`project-${p.name}`}
+              onClick=${() => open(`project:${p.path}`)}>
+            <span class="name">${p.name}</span>
+            ${!p.available && html`<span class="meta">unavailable</span>`}
+            ${p.available && html`<button class="mini" disabled=${!up} title="New workspace" data-testid="new-workspace-button"
+                onClick=${(e) => { e.stopPropagation(); setForm(form === `ws:${p.path}` ? null : `ws:${p.path}`); }}>+</button>`}
+          </div>
+          ${form === `ws:${p.path}` && html`<${NewWorkspace} project=${p.path} up=${up} done=${() => setForm(null)} />`}
           ${p.workspaces.map((w) => html`
             <div key=${w.slug}>
               <div class="row l2" title=${w.title || w.slug} data-testid=${`ws-${w.slug}`}>
                 <${Activity} activity=${busiest(w.sessions)} />
                 <span class="name">${w.slug}</span>
                 ${w.state !== 'active' && html`<span class="meta">${w.state}</span>`}
+                ${w.state === 'active' && html`<${TermButton} req=${{ space: w.slug, project: p.path }} up=${up} open=${open} />`}
                 ${w.state === 'active' && html`<button class="mini" disabled=${!up} title="New session"
                     onClick=${() => setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`)}>+</button>`}
               </div>
+              <${Prs} prs=${w.prs} />
               ${form === `${p.path}/${w.slug}` && html`<${NewSession} project=${p.path} slug=${w.slug} up=${up}
                   done=${(id) => { setForm(null); open(id); }} />`}
-              ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="l3" active=${active} open=${open} key=${s.id} />`)}
+              ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="l3" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
+              ${(w.terminals || []).map((t) => html`<${TermRow} t=${t} cls="l3" active=${active} open=${open} key=${t.id} />`)}
             </div>`)}
         </div>`)}
     </div>`;
 }
 
-function SessionRow({ s, cls, active, open, label }) {
+function SessionRow({ s, cls, active, open, close, up, label }) {
+  const [busy, setBusy] = useState(false);
+  const done = async (e) => {
+    e.stopPropagation();
+    setBusy(true);
+    const err = await finish(s);
+    setBusy(false);
+    if (!err) close(s.id); else if (err !== 'cancelled') alert(err);
+  };
   return html`
-    <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}>
+    <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}
+        title=${`${s.harness}${s.model ? ` · ${modelName(s.model)}` : ''} · started by ${s.started_by}\n${(s.launcher || []).join(' ')}`}>
       <${Activity} activity=${s.activity} />
       <span class="name">${label || s.handle}</span>
       <${StateTag} state=${s.state} />
       <span class="meta">${s.harness} · ${s.started_by}</span>
+      ${canFinish(s) && html`<button class="mini done" disabled=${!up || busy} title="Done: end this session"
+          onClick=${done} data-testid="session-done">✓</button>`}
     </div>`;
 }
 
-function BotRows({ b, active, open, up }) {
+function BotRows({ b, active, open, close, up, formOpen, toggleForm, closeForm }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   if (b.status !== 'ok') {
@@ -255,23 +316,210 @@ function BotRows({ b, active, open, up }) {
         ${!main && html`<button class="mini" disabled=${!up || busy} onClick=${(e) => { e.stopPropagation(); act({ op: 'bot_start', name: b.name }); }}>Start</button>`}
         ${main && html`<button class="mini" disabled=${!up || busy} title="Start a new main session"
             onClick=${(e) => { e.stopPropagation(); act({ op: 'bot_clear', name: b.name }); }}>Clear</button>`}
+        <${TermButton} req=${{ space: `bot:${b.name}` }} up=${up} open=${open} />
+        <button class="mini" disabled=${!up} title="New session with this bot" data-testid="new-bot-session"
+            onClick=${(e) => { e.stopPropagation(); toggleForm(); }}>+</button>
       </div>
       ${err && html`<div class="row l2 state">${err}</div>`}
-      ${b.sessions.filter((s) => !s.main).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} key=${s.id} />`)}
+      ${formOpen && html`<${NewSession} space=${`bot:${b.name}`} main=${main?.id} up=${up}
+          done=${(id) => { closeForm(); open(id); }} />`}
+      ${b.sessions.filter((s) => !s.main).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
+      ${(b.terminals || []).map((t) => html`<${TermRow} t=${t} cls="l2" active=${active} open=${open} key=${t.id} />`)}
     </div>`;
 }
 
-function NewSession({ project, slug, up, done }) {
+// ---------- spikes: PRs (docs/spikes/prs.md) and terminals (docs/spikes/terminal.md) ----------
+
+function Prs({ prs }) {
+  const repos = Object.entries(prs?.repos || {});
+  const items = [];
+  for (const [repo, r] of repos) {
+    if (r.error) {
+      items.push(html`<span class="pr err" title=${r.error} key=${repo}>${repo}: forge error</span>`);
+      continue;
+    }
+    for (const pr of r.prs || []) {
+      const state = pr.draft && pr.state === 'open' ? 'draft' : pr.state;
+      const checks = { pass: '✓', fail: '✗', pending: '…' }[pr.checks] || '';
+      const label = repos.length > 1 ? `${repo}#${pr.number}` : `#${pr.number}`;
+      items.push(html`<a class=${`pr ${state}`} href=${pr.url} target="_blank" rel="noopener"
+          title=${`${pr.title}\n${state}${pr.review ? ` · ${pr.review.replace('_', ' ')}` : ''}${pr.checks ? ` · checks ${pr.checks}` : ''}`}
+          key=${`${repo}-${pr.number}`} data-testid="pr">${label} ${state}${checks && html` <span class=${`checks ${pr.checks}`}>${checks}</span>`}</a>`);
+    }
+  }
+  if (items.length === 0) return null;
+  return html`<div class="prs" title=${prs.checked ? `checked ${new Date(prs.checked).toLocaleTimeString()}` : ''}>${items}</div>`;
+}
+
+function TermButton({ req, up, open }) {
+  const [busy, setBusy] = useState(false);
+  const start = async (e) => {
+    e.stopPropagation();
+    setBusy(true);
+    const r = await op({ op: 'term_new', ...req });
+    setBusy(false);
+    if (r.ok) open(`term:${r.data.id}`); else alert(r.error);
+  };
+  return html`<button class="mini" disabled=${!up || busy} title="New terminal" onClick=${start} data-testid="new-terminal">${'>_'}</button>`;
+}
+
+function TermRow({ t, cls, active, open }) {
+  const key = `term:${t.id}`;
+  return html`
+    <div class=${`row ${cls} ${active === key ? 'active' : ''}`} onClick=${() => open(key)} data-testid=${`terminal-${t.id}`}>
+      <span class="termicon">${'>_'}</span>
+      <span class="name">terminal</span>
+      <span class="meta">${t.id}</span>
+    </div>`;
+}
+
+let ghostty = null;
+function loadGhostty() {
+  if (!ghostty) ghostty = import('/vendor/ghostty-web.js').then(async (m) => { await m.init(); return m; });
+  return ghostty;
+}
+
+// ghostty-web draws each row's background at whole CSS pixels, scaled by the device pixel ratio it reads when the
+// terminal opens. At a fractional ratio (browser zoom, scaled displays) row edges fall between device pixels and
+// leave faint lines between rows. So the terminal opens at the next whole ratio, and the browser scales the
+// finished canvas down evenly.
+function openAtWholePixelRatio(t, el) {
+  const real = window.devicePixelRatio || 1;
+  if (Number.isInteger(real)) return t.open(el);
+  const own = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => Math.ceil(real) });
+  try {
+    return t.open(el);
+  } finally {
+    if (own) Object.defineProperty(window, 'devicePixelRatio', own);
+    else delete window.devicePixelRatio;
+  }
+}
+
+function bytesOf(b64) {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+function TerminalView({ id, visible, up, close }) {
+  const box = useRef(null);
+  const term = useRef(null);
+  const fit = useRef(null);
+  const ws = useRef(null);
+  const [status, setStatus] = useState('connecting'); // connecting | up | down | exited | gone
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    let done = false; // the terminal is over: no reconnects
+    let timer;
+    const send = (v) => { const w = ws.current; if (w && w.readyState === 1) w.send(JSON.stringify(v)); };
+    const sendSize = () => term.current && send({ type: 'resize', cols: term.current.cols, rows: term.current.rows });
+    (async () => {
+      let g;
+      try { g = await loadGhostty(); } catch (e) { setStatus('gone'); setMsg(`cannot load the terminal: ${e}`); return; }
+      if (!alive) return;
+      const t = new g.Terminal({
+        fontSize: 13,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        cursorBlink: true,
+        scrollback: 10000,
+        theme: { background: '#161616', foreground: '#e6e6e6', cursor: '#e6e6e6' },
+      });
+      const f = new g.FitAddon();
+      t.loadAddon(f);
+      openAtWholePixelRatio(t, box.current);
+      term.current = t; fit.current = f;
+      try { f.fit(); } catch {}
+      f.observeResize();
+      t.onData((d) => send({ type: 'input', data: d }));
+      t.onResize(() => sendSize());
+      const connect = () => {
+        if (!alive || done) return;
+        setStatus('connecting');
+        ws.current = stream(
+          { op: 'term_attach', id },
+          (m) => {
+            if (m.type === 'attached') { t.reset(); setStatus('up'); setMsg(''); sendSize(); }
+            else if (m.type === 'output') t.write(bytesOf(m.data));
+            else if (m.type === 'reset') t.reset();
+            else if (m.type === 'exit') { done = true; setStatus('exited'); setMsg(`The shell exited${m.code != null ? ` with ${m.code}` : ''}.`); }
+            else if (m.type === 'fatal' && m.message !== NOT_RUNNING) { done = true; setStatus('gone'); setMsg(m.message); }
+          },
+          () => {
+            if (!alive || done) return;
+            setStatus('down');
+            timer = setTimeout(connect, RETRY_MS);
+          },
+        );
+      };
+      connect();
+    })();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      ws.current && ws.current.close();
+      fit.current && fit.current.dispose();
+      term.current && term.current.dispose();
+    };
+  }, [id]);
+
+  useEffect(() => {
+    if (!visible || !term.current) return;
+    requestAnimationFrame(() => { try { fit.current.fit(); } catch {} term.current.focus(); });
+  }, [visible, status]);
+
+  const kill = async () => { await op({ op: 'term_kill', id }); };
+  return html`
+    <div class="termwrap" data-testid="terminal">
+      <div class="termbar">
+        <span class=${`termstatus ${status}`} data-testid="terminal-status">${status}</span>
+        <span class="meta">${msg}</span>
+        <span class="spacer"></span>
+        ${(status === 'exited' || status === 'gone')
+          ? html`<button class="mini" onClick=${close}>Close tab</button>`
+          : html`<button class="mini" disabled=${!up} onClick=${kill} title="End the shell">Kill</button>`}
+      </div>
+      <div class="term" ref=${box} onClick=${() => term.current && term.current.focus()}></div>
+    </div>`;
+}
+
+// The harnesses a space can use (`harness_ls`), for the new session form and the project view.
+function useHarnesses(req, up) {
+  const [h, setH] = useState(null);
+  const key = JSON.stringify(req);
+  useEffect(() => {
+    if (!up) return;
+    let alive = true;
+    op({ op: 'harness_ls', ...req }).then((r) => { if (alive) setH(r.ok ? r.data : { error: r.error }); });
+    return () => { alive = false; };
+  }, [key, up]);
+  return h;
+}
+
+const OTHER = '\u0000other';
+
+function NewSession({ project, slug, space, main, up, done }) {
+  const where = space ? { space } : { space: slug, project };
+  const hs = useHarnesses(where, up);
   const [prompt, setPrompt] = useState('');
-  const [harness, setHarness] = useState('');
+  const [choice, setChoice] = useState(''); // '' is the default harness
+  const [other, setOther] = useState('');
+  const [fork, setFork] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const list = hs?.harnesses || [];
+  const shown = choice === '' ? list.find((h) => h.default) : list.find((h) => h.name === choice);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
-    const req = { op: 'session_new', space: slug, project };
+    const req = { op: 'session_new', ...where };
     if (prompt.trim()) req.prompt = prompt;
-    if (harness.trim()) req.harness = harness.trim();
+    if (fork && main) req.fork = main;
+    else if (choice === OTHER) { if (other.trim()) req.harness = other.trim(); }
+    else if (choice) req.harness = choice;
     const r = await op(req);
     setBusy(false);
     if (r.ok) done(r.data); else setErr(r.error);
@@ -279,10 +527,102 @@ function NewSession({ project, slug, up, done }) {
   return html`
     <form onSubmit=${submit} data-testid="new-session">
       <textarea rows="3" placeholder="Prompt (optional)" value=${prompt} onInput=${(e) => setPrompt(e.target.value)}></textarea>
-      <input placeholder="Harness (optional)" value=${harness} onInput=${(e) => setHarness(e.target.value)} />
+      ${main && html`<label class="check"><input type="checkbox" checked=${fork} onChange=${(e) => setFork(e.target.checked)} data-testid="fork-main" />
+        Fork the main session</label>`}
+      ${!(fork && main) && html`
+        <select value=${choice} onChange=${(e) => setChoice(e.target.value)} data-testid="harness">
+          <option value="">${hs?.default ? `Default: ${hs.default}` : 'Default harness'}</option>
+          ${list.map((h) => html`<option value=${h.name} key=${h.name}>${h.name} (${h.source})</option>`)}
+          <option value=${OTHER}>Other…</option>
+        </select>
+        ${choice === OTHER && html`<input placeholder="Harness name" value=${other} onInput=${(e) => setOther(e.target.value)} data-testid="harness-other" />`}
+        ${choice !== OTHER && shown && html`<div class="launcher" data-testid="launcher">${shown.acp ? shown.acp.join(' ') : shown.error}</div>`}
+        ${hs?.error && html`<div class="state">${hs.error}</div>`}`}
       <button class="primary" disabled=${!up || busy}>Start session</button>
       ${err && html`<div class="state">${err}</div>`}
     </form>`;
+}
+
+function NewWorkspace({ project, up, done }) {
+  const [info, setInfo] = useState(null);
+  const [slug, setSlug] = useState('');
+  const [title, setTitle] = useState('');
+  const [repos, setRepos] = useState([]);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    op({ op: 'project_show', project }).then((r) => {
+      if (!r.ok) { setErr(r.error); return; }
+      setInfo(r.data);
+      if (r.data.repos.length === 1) setRepos([r.data.repos[0].name]);
+    });
+  }, [project]);
+  const toggle = (n) => setRepos((rs) => (rs.includes(n) ? rs.filter((x) => x !== n) : [...rs, n]));
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    const req = { op: 'ws_new', project, slug: slug.trim(), repos };
+    if (title.trim()) req.title = title.trim();
+    const r = await op(req);
+    setBusy(false);
+    if (r.ok) done(); else setErr(r.error);
+  };
+  return html`
+    <form onSubmit=${submit} data-testid="new-workspace">
+      <input placeholder="Slug (also the branch name)" value=${slug} onInput=${(e) => setSlug(e.target.value)} data-testid="ws-slug" />
+      <input placeholder="Title (optional)" value=${title} onInput=${(e) => setTitle(e.target.value)} />
+      ${info && info.repos.length === 0 && html`<div class="meta">No repositories yet: dk repo add</div>`}
+      ${info && info.repos.map((r) => html`
+        <label class="check" key=${r.name}><input type="checkbox" checked=${repos.includes(r.name)} onChange=${() => toggle(r.name)} />
+          ${r.name}</label>`)}
+      <button class="primary" disabled=${!up || busy || !slug.trim() || repos.length === 0}>
+        ${busy ? 'Creating… (fetching repositories)' : 'Create workspace'}</button>
+      ${err && html`<div class="state">${err}</div>`}
+    </form>`;
+}
+
+// ---------- project details ----------
+
+function ProjectView({ path, up, visible }) {
+  const [info, setInfo] = useState(null);
+  const [err, setErr] = useState('');
+  const load = async () => {
+    const r = await op({ op: 'project_show', project: path });
+    if (r.ok) { setInfo(r.data); setErr(''); } else setErr(r.error);
+  };
+  // Configuration is re-read on every use, so show it fresh each time the tab is shown.
+  useEffect(() => { if (visible && up) load(); }, [path, visible, up]);
+  if (err) return html`<div class="empty state">${err}</div>`;
+  if (!info) return html`<div class="empty">Loading…</div>`;
+  const hs = info.harnesses;
+  return html`
+    <div class="details" data-testid="project-view">
+      <h2>${info.name} <button class="mini" onClick=${load} title="Read the configuration again">Reload</button></h2>
+      <table>
+        <tr><th>Folder</th><td><code>${info.path}</code></td></tr>
+        <tr><th>Configured in</th><td><code data-testid="project-config">${info.config}</code></td></tr>
+        <tr><th>Inventory</th><td>${info.inventory.length ? info.inventory.map((e) => html`<code>${e}</code> `) : '—'} in <code>${info.user_config}</code></td></tr>
+        <tr><th>Repositories</th><td><code>${info.repositories}</code></td></tr>
+        <tr><th>Workspaces</th><td>${info.workspaces}</td></tr>
+        <tr><th>Default harness</th><td data-testid="project-harness">${hs.default}</td></tr>
+      </table>
+      <h3>Harnesses</h3>
+      <table class="list">
+        <tr><th>Name</th><th>From</th><th>Launcher</th></tr>
+        ${hs.harnesses.map((h) => html`<tr key=${h.name} class=${h.default ? 'default' : ''}>
+          <td>${h.name}${h.default ? ' (default)' : ''}</td>
+          <td title=${h.file || ''}>${h.source}</td>
+          <td>${h.acp ? html`<code>${h.acp.join(' ')}</code>` : html`<span class="state">${h.error}</span>`}</td></tr>`)}
+      </table>
+      <h3>Repositories</h3>
+      <table class="list">
+        <tr><th>Name</th><th>Remote</th><th>Base</th><th>Forge</th></tr>
+        ${info.repos.map((r) => html`<tr key=${r.name}>
+          <td>${r.name}</td><td><code>${r.remote || '—'}</code></td><td>${r.base || 'default branch'}</td><td>${r.forge || '—'}</td></tr>`)}
+      </table>
+      <h3>docket.toml</h3>
+      <pre>${info.config_text}</pre>
+    </div>`;
 }
 
 // ---------- needs you ----------
@@ -311,6 +651,105 @@ function Needs({ needs, notices, open, dismiss }) {
 
 let nextPid = 1;
 
+// An ACP tool call with a tool_call, tool_call_update or a permission request's toolCall over it: a field that is
+// present replaces the old one. The chat keeps the tool call as its item's `tool`, apart from the item's own fields,
+// so ACP's fields (its `kind` among them) never overwrite the chat's.
+function mergeTool(tool, u) {
+  const out = { ...tool };
+  for (const [k, v] of Object.entries(u)) {
+    if (k !== 'sessionUpdate' && v !== undefined && v !== null) out[k] = v;
+  }
+  return out;
+}
+
+// What a turn's stop reason says, or nothing for an ordinary end.
+const STOP_REASONS = {
+  cancelled: 'Turn cancelled.',
+  max_tokens: 'Turn stopped: the agent reached its token limit.',
+  max_turn_requests: 'Turn stopped: the agent reached its limit of requests in one turn.',
+  refusal: 'The agent refused to continue.',
+};
+const stopNote = (reason) => (!reason || reason === 'end_turn' ? '' : STOP_REASONS[reason] || `Turn stopped: ${reason}.`);
+
+// A line diff of two texts, as [kind, line] with kind ' ', '-' or '+'.
+function diffLines(oldText, newText) {
+  const a = oldText ? oldText.replace(/\n$/, '').split('\n') : [];
+  const b = newText ? newText.replace(/\n$/, '').split('\n') : [];
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  const x = a.slice(pre, a.length - suf);
+  const y = b.slice(pre, b.length - suf);
+  let mid;
+  if (x.length * y.length > 4_000_000) {
+    mid = [...x.map((l) => ['-', l]), ...y.map((l) => ['+', l])];
+  } else {
+    // The longest common subsequence, then a walk along it.
+    const n = x.length, m = y.length;
+    const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+      L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    }
+    mid = [];
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && x[i] === y[j]) { mid.push([' ', x[i]]); i++; j++; }
+      else if (i < n && (j === m || L[i + 1][j] >= L[i][j + 1])) { mid.push(['-', x[i]]); i++; }
+      else { mid.push(['+', y[j]]); j++; }
+    }
+  }
+  return [...a.slice(0, pre).map((l) => [' ', l]), ...mid, ...a.slice(a.length - suf).map((l) => [' ', l])];
+}
+
+// A run of unchanged lines longer than CONTEXT on each side of a change is folded to one line.
+const CONTEXT = 3;
+function foldContext(lines) {
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i][0] !== ' ') { out.push(lines[i++]); continue; }
+    let j = i;
+    while (j < lines.length && lines[j][0] === ' ') j++;
+    const head = i === 0 ? 0 : CONTEXT;
+    const tail = j === lines.length ? 0 : CONTEXT;
+    if (j - i > head + tail + 1) {
+      out.push(...lines.slice(i, i + head), ['…', `${j - i - head - tail} unchanged lines`], ...lines.slice(j - tail, j));
+    } else out.push(...lines.slice(i, j));
+    i = j;
+  }
+  return out;
+}
+
+function Diff({ d }) {
+  const lines = foldContext(diffLines(d.oldText, d.newText));
+  return html`<div class="diff" data-testid="diff">
+    <div class="path">${d.oldText == null ? 'new file ' : ''}${d.path}</div>
+    <pre>${lines.map(([k, l]) => html`<div class=${k === '+' ? 'add' : k === '-' ? 'del' : k === '…' ? 'fold' : ''}>${k === '…' ? `⋯ ${l}` : `${k} ${l}`}</div>`)}</pre>
+  </div>`;
+}
+
+const hasInput = (t) => t.rawInput !== undefined && !(typeof t.rawInput === 'object' && t.rawInput && !Object.keys(t.rawInput).length);
+const hasDetails = (t) => (t.content && t.content.length) || (t.locations && t.locations.length) || hasInput(t);
+
+// A tool call's locations, its content and, when it has no content, its raw input.
+function ToolDetails({ t }) {
+  return html`<div class="tool-details" data-testid="tool-details">
+    ${(t.locations || []).length > 0 && html`<div class="locs">${t.locations.map((l) => html`<code>${l.path}${l.line ? `:${l.line}` : ''}</code> `)}</div>`}
+    ${(t.content || []).map((c) => (c.type === 'diff'
+    ? html`<${Diff} d=${c} />`
+    : c.type === 'terminal'
+      ? html`<div class="note">Terminal ${c.terminalId} (not shown)</div>`
+      : html`<pre class="out">${c.content?.type === 'text' ? c.content.text : `[${c.content?.type || c.type}]`}</pre>`))}
+    ${!(t.content || []).length && hasInput(t) && html`<pre class="out">${JSON.stringify(t.rawInput, null, 2)}</pre>`}
+  </div>`;
+}
+
+function changes(t) {
+  const n = (t.content || []).filter((c) => c.type === 'diff').length;
+  return n ? `${n} ${n === 1 ? 'file' : 'files'}` : '';
+}
+
 // Fold one ACP session/update into the chat's items.
 function applyUpdate(items, u) {
   const last = items[items.length - 1];
@@ -326,10 +765,9 @@ function applyUpdate(items, u) {
       return [...items, { kind, text }];
     }
     case 'tool_call':
-      return [...items, { kind: 'tool', id: u.toolCallId, title: u.title || 'tool call', status: u.status || 'pending' }];
+      return [...items, { kind: 'tool', id: u.toolCallId, tool: mergeTool({ title: 'tool call', status: 'pending' }, u) }];
     case 'tool_call_update':
-      return items.map((it) => (it.kind === 'tool' && it.id === u.toolCallId
-        ? { ...it, title: u.title || it.title, status: u.status || it.status } : it));
+      return items.map((it) => (it.kind === 'tool' && it.id === u.toolCallId ? { ...it, tool: mergeTool(it.tool, u) } : it));
     case 'plan':
       if (last?.kind === 'plan') return [...items.slice(0, -1), { kind: 'plan', entries: u.entries || [] }];
       return [...items, { kind: 'plan', entries: u.entries || [] }];
@@ -343,8 +781,11 @@ function Markdown({ text }) {
   return html`<div class="msg agent" dangerouslySetInnerHTML=${{ __html: h }}></div>`;
 }
 
-function Chat({ id, info, up, doneTick }) {
+function Chat({ id, info, up, close, doneTick, doneData }) {
   const [items, setItems] = useState([]);
+  const [commands, setCommands] = useState([]);
+  const [pick, setPick] = useState(0);
+  const [menuOff, setMenuOff] = useState(false);
   const [state, setState] = useState(null);
   const [conn, setConn] = useState('connecting');
   const [text, setText] = useState('');
@@ -365,12 +806,16 @@ function Chat({ id, info, up, doneTick }) {
     const connect = () => {
       setConn('connecting');
       setItems([]);
+      setCommands([]);
       pending.current = [];
       ws.current = stream(
         { op: 'attach', id },
         (m) => {
           switch (m.type) {
-            case 'update': setItems((its) => applyUpdate(its, m.update)); break;
+            case 'update':
+              if (m.update.sessionUpdate === 'available_commands_update') setCommands(m.update.availableCommands || []);
+              else setItems((its) => applyUpdate(its, m.update));
+              break;
             case 'user': setItems((its) => [...its, { kind: 'user', text: blocksText(m.blocks), other: true }]); break;
             case 'attached': setState(m.state); setConn('up'); break;
             case 'state': setState(m.state); break;
@@ -405,8 +850,17 @@ function Chat({ id, info, up, doneTick }) {
     return () => { alive = false; clearTimeout(timer); ws.current && ws.current.close(); };
   }, [id]);
 
-  // A turn ended somewhere (another client's, or ours before its end arrives): the next of ours runs.
-  useEffect(() => { if (doneTick) unqueueFirst(); }, [doneTick]);
+  // A turn ended somewhere (another client's, or ours before its end arrives): the next of ours runs,
+  // and a turn that did not end normally says why. Turns that ended before the tab opened are not shown.
+  const seenTick = useRef(doneTick);
+  useEffect(() => {
+    if (!doneTick) return;
+    unqueueFirst();
+    if (doneTick === seenTick.current) return;
+    seenTick.current = doneTick;
+    const note = stopNote(doneData?.stopReason);
+    if (note) setItems((its) => [...its, { kind: 'stop', text: note }]);
+  }, [doneTick]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -418,8 +872,28 @@ function Chat({ id, info, up, doneTick }) {
   const canSend = up && conn === 'up' && !READ_ONLY[st];
   const working = info?.activity === 'working';
 
+  // The slash command menu: while the text is `/` and the start of a name.
+  const slash = /^\/(\S*)$/.exec(text);
+  const matches = slash && !menuOff ? commands.filter((c) => c.name.startsWith(slash[1])) : [];
+  const sel = Math.min(pick, matches.length - 1);
+  const complete = (c) => { setText(`/${c.name} `); setPick(0); };
+  const onKey = (e) => {
+    if (matches.length) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setPick((sel + 1) % matches.length); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setPick((sel + matches.length - 1) % matches.length); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setMenuOff(true); return; }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); complete(matches[sel]); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  };
+  const chosen = commands.find((c) => text.startsWith(`/${c.name} `));
+
+  const box = useRef(null);
   const send = () => {
+    // From the box itself: what was typed last may not be rendered yet.
+    const text = box.current.value;
     if (!text.trim() || !canSend) return;
+    box.current.value = '';
     const pid = nextPid++;
     const queued = working || pending.current.length > 0;
     pending.current = [...pending.current, pid];
@@ -428,45 +902,75 @@ function Chat({ id, info, up, doneTick }) {
     setText('');
   };
 
+  const [finishing, setFinishing] = useState(false);
+  const markDone = async () => {
+    setFinishing(true);
+    const err = await finish(info);
+    setFinishing(false);
+    if (!err) close(); else if (err !== 'cancelled') setItems((its) => [...its, { kind: 'error', text: err }]);
+  };
+
   if (fatal) return html`<div class="empty state">${fatal}</div>`;
   return html`
     <div class="chat" ref=${scroller} data-testid="chat">
       ${items.length === 0 && conn === 'up' && html`<div class="msg note">No messages yet.</div>`}
-      ${items.map((it, n) => html`<${Item} it=${it} key=${n} sessionId=${id} up=${up}
+      ${items.map((it, n) => html`<${Item} it=${it} key=${n} sessionId=${id} up=${up} tools=${items}
           patch=${(f) => patch((x) => x === it || (x.kind === 'req' && x.rid === it.rid), f)} />`)}
     </div>
     <div class="compose">
       ${readOnly && html`<div class="info" data-testid="read-only">${readOnly}</div>`}
+      ${matches.length > 0 && html`<div class="commands" data-testid="commands">${matches.map((c, n) => html`
+        <div class=${`cmd${n === sel ? ' on' : ''}`} key=${c.name} data-testid="command"
+          onMouseDown=${(e) => { e.preventDefault(); complete(c); }}>
+          <b>/${c.name}</b> <span>${c.description || ''}</span>
+        </div>`)}</div>`}
+      ${chosen?.input?.hint && html`<div class="info" data-testid="command-hint">/${chosen.name} takes: ${chosen.input.hint}</div>`}
       <div class="box">
-        <textarea data-testid="prompt" placeholder=${canSend ? 'Message' : READ_ONLY[st] ? '' : 'Not connected'}
+        <textarea ref=${box} data-testid="prompt" placeholder=${canSend ? (commands.length ? 'Message, or / for commands' : 'Message') : READ_ONLY[st] ? '' : 'Not connected'}
           value=${text} disabled=${!!READ_ONLY[st]}
-          onInput=${(e) => setText(e.target.value)}
-          onKeyDown=${(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}></textarea>
+          onInput=${(e) => { setText(e.target.value); setMenuOff(false); setPick(0); }}
+          onKeyDown=${onKey}></textarea>
         ${working
           ? html`<button disabled=${!canSend} onClick=${() => ws.current.send(JSON.stringify({ op: 'cancel' }))} data-testid="stop">Stop</button>`
           : null}
         <button class="primary" disabled=${!canSend || !text.trim()} onClick=${send} data-testid="send">Send</button>
       </div>
-      <div class="info">${info ? `${info.harness} · started by ${info.started_by} · ${st}` : st || ''}</div>
+      <div class="info" data-testid="chat-info" title=${(info?.launcher || []).join(' ')}>${info
+        ? html`<b>${info.harness}</b>${info.model ? html` · <b data-testid="chat-model">${modelName(info.model)}</b>` : ''} · started by ${info.started_by} · ${st}`
+        : st || ''}
+        ${canFinish(info) && html`<button class="mini done" disabled=${!up || finishing} title="End this session; it leaves the sidebar"
+            onClick=${markDone} data-testid="done">Done</button>`}</div>
     </div>`;
 }
 
-function Item({ it, sessionId, up, patch }) {
+function Item({ it, sessionId, up, patch, tools }) {
   switch (it.kind) {
     case 'user':
       return html`<div class="msg user" data-testid="user-msg">${it.text}${it.queued && html`<span class="tag" data-testid="queued">queued</span>`}${it.other && html`<span class="tag">another client</span>`}</div>`;
     case 'agent': return html`<${Markdown} text=${it.text} />`;
     case 'thought': return html`<details class="msg thought"><summary>Thinking</summary>${it.text}</details>`;
-    case 'tool': return html`<div class="msg tool">⚙ ${it.title} <span class=${`st ${it.status}`}>${it.status}</span></div>`;
+    case 'tool': {
+      const t = it.tool;
+      const line = html`⚙ ${t.title} <span class=${`st ${t.status}`}>${t.status}</span>${changes(t) && html` <span class="chg">${changes(t)}</span>`}`;
+      if (!hasDetails(t)) return html`<div class="msg tool" data-testid="tool">${line}</div>`;
+      return html`<details class="msg tool" data-testid="tool"><summary>${line}</summary><${ToolDetails} t=${t} /></details>`;
+    }
+    case 'stop': return html`<div class="msg note stop" data-testid="stop-reason">${it.text}</div>`;
     case 'plan':
       return html`<div class="msg plan">${it.entries.map((e) => html`<div class=${e.status}>• ${e.content}</div>`)}</div>`;
     case 'error': return html`<div class="msg error">${it.text}</div>`;
-    case 'req': return html`<${RequestCard} it=${it} sessionId=${sessionId} up=${up} patch=${patch} />`;
+    case 'req': {
+      // A permission request's tool call: the one already in the chat, with what the request says over it.
+      const call = it.params?.toolCall;
+      const known = call && tools.find((t) => t.kind === 'tool' && t.id === call.toolCallId);
+      const tool = call ? mergeTool(known?.tool || {}, call) : null;
+      return html`<${RequestCard} it=${it} tool=${tool} sessionId=${sessionId} up=${up} patch=${patch} />`;
+    }
     default: return null;
   }
 }
 
-function RequestCard({ it, sessionId, up, patch }) {
+function RequestCard({ it, tool, sessionId, up, patch }) {
   const [fields, setFields] = useState({});
   const isPermission = it.method === 'session/request_permission';
   const answer = async (text) => {
@@ -483,9 +987,11 @@ function RequestCard({ it, sessionId, up, patch }) {
   const disabled = !up || it.sending;
   if (isPermission) {
     return html`<div class="card" data-testid="request">
-      <div class="title">Permission: ${it.params?.toolCall?.title || 'a tool call'}</div>
+      <div class="title">Permission: ${tool?.title || 'a tool call'}</div>
+      ${tool && hasDetails(tool) && html`<${ToolDetails} t=${tool} />`}
       <div class="opts">${(it.params?.options || []).map((o) => html`
-        <button disabled=${disabled} onClick=${() => answer(o.optionId)} data-testid="option">${o.name}</button>`)}</div>
+        <button class=${(o.kind || '').startsWith('allow') ? 'allow' : (o.kind || '').startsWith('reject') ? 'reject' : ''}
+          disabled=${disabled} onClick=${() => answer(o.optionId)} data-testid="option">${o.name}</button>`)}</div>
       ${it.err && html`<div class="err" data-testid="request-error">${it.err}</div>`}
     </div>`;
   }

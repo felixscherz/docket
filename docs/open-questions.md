@@ -75,11 +75,62 @@ on the same machines and bots, or is it personal by design?
   how often I must open a session to understand what a bot did.
 - **Absorption check**: harnesses are moving towards long-lived agents and remote control. Re-check which parts they absorb.
 
+## 9. From the spikes for the test drive
+
+PR tracking and a terminal in the GUI were built as spikes on 2026-12-19, to make docket usable enough for a real
+test drive (see [decisions.md](decisions.md)). Each spike note lists the design questions to revisit once the
+test drive has given feedback:
+
+- [spikes/prs.md](spikes/prs.md): which PRs belong to a workspace, polling against events, what state to show,
+  whether merged means done, forge configuration and credentials, event names.
+- [spikes/terminal.md](spikes/terminal.md): the terminal inside the sandbox, terminals that outlive `dk serve`,
+  whether a terminal is a file, who is in it, its environment, `dk term attach`, session TUIs in GUI terminals,
+  layout, libghostty on the server.
+
+The first feedback items ([feedback.md](feedback.md)) were also built on 2026-12-19, outside a spec: the model an
+agent reports and the launcher of each session, a list of harnesses with their launchers (`dk harness ls`),
+project details (`dk project show` and a project tab), creating workspaces from the GUI, and more sessions with a
+bot (new, or forked from its main session). Questions they raise:
+
+- **Changing the model.** docket now shows the model from ACP config options (`session/new`, `session/load`,
+  `config_option_update`) but cannot change it. ACP's `session/set_config_option` would allow it; the feedback left
+  open whether the GUI should, and a shared session would then change for every client.
+- **Where the model is kept.** It is in memory, and read back from the session log after a restart. Should the
+  session record carry it, so it is in a file like the rest of a session?
+- **Harness choice.** The list is every launcher a space can resolve plus the built-in ones. Should a project be
+  able to restrict it (only `acme` for the ACME project), so a wrong profile cannot be picked?
+- **Progress.** Creating a workspace from the GUI gives no progress while repositories are fetched. (The GUI spec
+  was brought up to date in its revision 2, with a table of which operations the GUI exposes.)
+- **Bot sessions.** A bot can now have sessions I start, besides those it starts. Do they need a name or a purpose,
+  so I can tell them apart from its main session and from each other?
+
+## 10. From Orca's features
+
+What Orca does that docket may take up later ([research/orca-features.md](research/orca-features.md)); decided
+on 2026-12-19 in [decisions.md](decisions.md).
+
+- **Links and tags on workspaces** (next to design). URLs attached to a workspace and found by reverse lookup, so a
+  PR link finds the workspace that works on it. How are URLs matched (a PR's URL against its branch, normalised
+  forms, GitHub Enterprise hosts)? Are tags the general form, with URLs a kind of tag, and how are they searched?
+  Who attaches them: `dk ws new --ref`, bots, the PR poller? Does `ref` in `workspace.toml` become a list?
+- **Telling agents they run in docket.** An agent in a workspace does not know docket started it, so it cannot
+  report a status line or use `dk` unprompted. This comes before a status line per workspace.
+- **What is "in flight".** A view of all work in flight (`dk ps`) needs a definition first: open sessions, open PRs,
+  workspaces not deleted?
+- **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers
+  would implement a search interface of their own; it could become a bridge that onboards outside sessions into
+  docket (see 5).
+- **Workspaces from existing branches or PRs.** Which branches a workspace may check out, and that deleting it
+  never deletes a branch it did not create.
+- **Schedules** go with triggers.
+
 ## Next steps
 
 1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
 2. Decide the topology of machines (2).
 3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
-   [GUI spec](specs/gui.md), built on one machine. Next is test-driving it.
+   [GUI spec](specs/gui.md), built on one machine. A first try showed it is not yet enough for serious work, so
+   PR tracking and a GUI terminal were added as spikes (9). Next is test-driving it with them, then revisiting
+   the design.
 4. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
    gets recorded.

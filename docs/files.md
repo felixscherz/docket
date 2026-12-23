@@ -49,3 +49,4 @@ For a bot, `space.record` is `bot.toml` as JSON, `space.main_session` the main s
 - `<workspace>/.docket/removing`: written by `dk ws rm` before it removes worktrees, so a rerun after a failed
   removal goes on from there instead of stopping sessions, exporting and running hooks again.
 - `$DOCKET_STATE_DIR/dk.sock` and `serve.log`: the socket of `dk serve` and its log.
+- `<workspace>/.docket/prs.json`: the last poll of the workspace's PRs (a spike, see [spikes/prs.md](spikes/prs.md)).

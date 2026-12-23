@@ -13,6 +13,8 @@ repos:
       - id: check-yaml
       - id: check-toml
       - id: check-added-large-files
+        # Vendored libraries are copied unmodified; ghostty-web.js inlines its WASM.
+        exclude: ^docket-web/web/vendor/
 
   - repo: local
     hooks:

@@ -1,7 +1,7 @@
 # The GUI: `dk-web`
 
-Status: Implemented
-Date: 2026-12-19
+Status: Accepted (revision 3; revision 1 and the chat additions of revision 3 are implemented)
+Date: 2026-12-19, revised the same day after the first test drive (see Changes)
 
 A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
 chats with sessions in tabs, and what needs me in one place.
@@ -32,6 +32,11 @@ as one client of the core among others.
   down, and the GUI keeps no state of its own that could be lost.
 - **The same protocol, passed through.** The page sends the core's own requests, so "everything the UI can do,
   the CLI can" holds by construction, and the GUI needs no second API kept in step with the first.
+- **Operations come to the CLI first; the GUI exposes them where they make sense.** A new operation is a core
+  request and a `dk` command before it is anything in the page, so bots get it too. The GUI then offers it where
+  I would reach for it while looking at the page: next to the thing it acts on, for things I do often or need to
+  check. Operations meant for agents and scripts (waiting, reading, exporting, notifying) stay in the CLI.
+  The table under "Operations in the GUI" says which operation is where.
 - **One stream for the overview.** The sidebar needs live state across every session; the core gets one read-only
   operation that streams it, which the CLI and bots can use too.
 - **Small and dependency-light.** A sidebar, tabs, a chat and a few forms do not need a frontend build;
@@ -95,7 +100,11 @@ A new streaming operation on the socket, and a CLI command over it.
   ```
 
   `SESSION` is the object the `session_ls` operation gives for a session (`id`, `handle`, `harness`, `started_by`,
-  `state`, `activity`, `space`, `main`), plus `request`: the open request as `{"rid", "method", "params"}`, or `null`.
+  `state`, `activity`, `space`, `main`, `model`, `launcher`), plus `request`: the open request as
+  `{"rid", "method", "params"}`, or `null`. `model` is the model the session's agent last reported, as
+  `{"id", "name"}`, or `null` (see "Harness and model"); `launcher` is the `acp` command the session was started with.
+  The spikes add `prs` to a workspace ([`docs/spikes/prs.md`](../spikes/prs.md)) and `terminals` to a workspace and
+  a bot ([`docs/spikes/terminal.md`](../spikes/terminal.md)); they are not part of this spec.
   Sessions in `ended` are left out. A project whose folder is missing has `available` `false` and no workspaces. A bot that is unavailable or in conflict has `status` `unavailable` or `conflict`,
   a `reason`, and no sessions. A workspace whose `workspace.toml` cannot be read has `state` `unreadable`.
   `activity` is `working` (a turn running or queued), `waiting` (an open request) or `idle`.
@@ -114,7 +123,7 @@ A new streaming operation on the socket, and a CLI command over it.
   When `dk serve` is not reachable, it returns status 503 with
   `{"ok": false, "error": "dk serve is not running; start it with dk serve"}`.
 - `GET /api/stream` (a WebSocket): the page's first message is a streaming core request without `ctx`
-  (`{"op": "watch"}` or `{"op": "attach", "id": "…"}`); `dk-web` adds `ctx` as above and opens a socket connection for it.
+  (`{"op": "watch"}`, `{"op": "attach", "id": "…"}`, or the terminal spike's `term_attach`); `dk-web` adds `ctx` as above and opens a socket connection for it.
   From then on each line from `dk serve` is one text message to the page, and each text message from the page is one
   line to `dk serve`. When `dk serve` closes the connection, `dk-web` closes the WebSocket; when the page closes the
   WebSocket, `dk-web` closes the connection. When `dk serve` is not reachable, `dk-web` sends
@@ -137,16 +146,33 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
 
 - **Sidebar.** Bots first: each bot with its main session and its other sessions.
   Then each project with its workspaces, and under each workspace its sessions.
-  A session is shown by its handle, harness and who started it.
+  A session is shown by its handle, harness and who started it; hovering it shows its model and launcher.
 - NORMATIVE. **Activity.** A session shows a spinning circle while its `activity` is `working`, a "waiting" mark while
   it is `waiting`, and nothing when `idle`. A bot or workspace shows the busiest of its sessions (waiting over working
   over idle), so I can see where work is happening without opening anything.
   A session in `interrupted`, `error` or `handed_over` shows its state as text.
-- **Tabs.** The middle holds tabs, each a chat on one session; clicking a session opens or focuses its tab,
-  clicking a bot opens its main session. Open tabs are remembered in the browser's local storage.
+- **Tabs.** The middle holds tabs: a chat on one session, a project's details, or a workspace's details.
+  Clicking a session opens or focuses its tab, clicking a bot opens its main session, clicking a project or
+  workspace opens its details. Open tabs are remembered in the browser's local storage.
 - **Chat.** A tab attaches with `attach` and draws the replay and then the live updates:
   my prompts and other clients' prompts, the agent's text as Markdown (sanitized), tool calls folded to one line with
   their title and status, and plans. A text box at the bottom sends a prompt; Stop cancels the running turn.
+- **Tool calls.** A tool call's line also counts the files its diffs change. When the call has content, locations
+  or raw input, clicking the line expands it: the locations as paths (with their line), each `diff` as a line diff
+  of its path (a new file when `oldText` is null; unchanged runs folded to three lines of context), each `content`
+  block as text, and, when there is no content, the raw input as JSON. `terminal` content is named, not shown,
+  since docket does not offer ACP terminals. A field of a `tool_call_update` replaces the same field of the call.
+- **Permission requests show what they ask for.** A permission card shows the tool call's details, expanded: the
+  call in the chat with the same ID, with the request's own `toolCall` fields over it. Options of kind `allow_*`
+  and `reject_*` are marked apart.
+- **Stop reasons.** A turn that ends with a stop reason other than `end_turn` (`cancelled`, `max_tokens`,
+  `max_turn_requests`, `refusal`) says so in the chat, whoever sent its prompt: the page takes the reason from
+  the `session.done` event. It is shown only live: replay does not carry stop reasons, so turns that ended before
+  the tab attached show none.
+- **Slash commands.** The chat keeps the agent's last `available_commands_update` (live or from the replay).
+  While the text box holds `/` and the start of a name, a menu lists the matching commands with their
+  descriptions; arrows move, Tab, Enter or a click completes `/<name> `, Escape closes it. A command that takes
+  input shows its hint under the box. The command is sent as an ordinary text prompt, as ACP has it.
 - NORMATIVE. **Requests in the chat.** An open permission request shows its options as buttons; a question shows a
   form with a field per property of its schema. Answering sends `session_answer` through `/api/op` with the request's
   `rid` and the option's ID or the answer as JSON (`session_answer` takes an optional `rid` and refuses with
@@ -157,9 +183,60 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   Clicking an entry opens its tab; a `notify` entry can be dismissed. Sessions a bot started appear only in the
   sidebar. `notify` events are held in the page only, so those sent while no page is open reach me only through the
   notification handlers.
-- **Starting.** A workspace has "New session" (a prompt and, optionally, a harness), which sends `session_new`;
-  a bot has "Start" (`bot_start`) when it has no main session, and "Clear" (`bot_clear`).
-  Creating workspaces and bots stays in the CLI.
+- **Harness and model.** The chat's footer shows the session's harness and model; hovering it shows the launcher.
+  The model is what the agent reports in ACP config options of category `model` (in the responses to
+  `session/new` and `session/load`, and in `config_option_update`), or in the unstable `models` field; the core
+  keeps the last one per session, and after a restart reads it from the session log. Changing the model from the
+  GUI is not in this spec.
+- **New session.** A workspace and a bot each have "New session": a prompt and a harness chosen from a list,
+  which sends `session_new`. The list comes from `harness_ls`: every harness the space can resolve (its bot's or
+  project's launchers, the user's, the built-in ones), with where each comes from; the default is preselected, the
+  chosen harness's launcher command is shown, and "Other…" takes a name. A bot's form can instead fork its main
+  session (`session_new` with `fork`).
+- **Done.** A session I am finished with is marked done: "Done" in the chat's footer, and a ✓ on its row in the
+  sidebar on hover, send `session_stop`, so the session becomes `ended`, leaves the sidebar, and its tab closes.
+  When its `activity` is `working` or `waiting`, the page asks first, since the turn or the request is lost.
+  A bot's main session has no "Done"; "Clear" replaces it. A failure shows the core's error where I clicked.
+- **Bots.** "Start" (`bot_start`) when it has no main session, and "Clear" (`bot_clear`).
+- **Project details.** A tab with what `project_show` gives: the folder, `docket.toml` (its path and text), the
+  inventory entry and the user configuration it is in, the repositories folder and each repository with its remote,
+  base and forge, the number of workspaces, and the harnesses with their launchers. It is read again each time the
+  tab is shown, since configuration is re-read on every use. A project has "New workspace": a slug, a title and the
+  repositories to include, which sends `ws_new`.
+
+### Operations in the GUI
+
+Every operation of the core, and where it is in the GUI. "Proposed" marks what this revision adds and is not
+built yet; the rest is built.
+
+| Operation | `dk` command | In the GUI |
+| --- | --- | --- |
+| `watch` | `dk watch` | the sidebar and the "Needs you" view |
+| `attach` | `dk acp` | the chat |
+| `session_new` | `dk session new` | "New session" on a workspace or bot, with a harness or a fork of the bot's main session |
+| `session_answer` | `dk session answer` | request cards in the chat |
+| `session_stop` | `dk session stop` | "Done" in the chat's footer and on a session's row in the sidebar (see "Done") |
+| `session_ls`, `session_read`, `session_wait`, `session_send` | `dk session ls/read/wait/send` | not as such: the sidebar and the chat show and send the same |
+| `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
+| `session_export` | `dk session export` | no: an export is a file for scripts |
+| `bot_start`, `bot_clear` | `dk bot start/clear` | "Start" and "Clear" on a bot |
+| `bot_new` | `dk bot new` | Proposed: "New bot" under Bots: a name, a folder, a project and a harness (optional) |
+| `bot_add`, `bot_rm`, `bot_ls` | `dk bot add/rm/ls` | no: rare, and `bot_rm` is better done where its folder is |
+| `project_ls` | `dk project ls` | the sidebar (from `watch`) |
+| `project_show` | `dk project show` | the project tab |
+| `init` | `dk init` | no: it starts from a folder on disk |
+| `repo_add` | `dk repo add` | Proposed: "Add repository" in the project tab: a URL |
+| `harness_ls` | `dk harness ls` | the harness list in "New session" and the project tab |
+| `ws_new` | `dk ws new` | "New workspace" on a project |
+| `ws_ls` | `dk ws ls` | the sidebar (from `watch`) |
+| `ws_add` | `dk ws add` | Proposed: "Add repositories" in the workspace tab |
+| `ws_rm` | `dk ws rm` | Proposed: "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
+| `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
+| `acp_*`, `ping`, `stop` | `dk acp`, `dk serve stop` | no |
+
+Proposed with them: a **workspace tab**, opened by clicking a workspace: its slug, title, folder, who created it,
+its repositories with their branch and base, its sessions, and the operations above. The spikes' operations
+(`pr_ls`, `term_*`) are in the GUI as their notes describe, outside this table.
 
 ### Failures (NORMATIVE)
 
@@ -171,8 +248,8 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
 - A prompt to an `interrupted` session resumes it, as `dk session send` does; any error the core returns is shown in
   the tab, and the session stays as the core left it.
 - A tab on a `handed_over`, `ended` or `error` session is read-only and says why.
-- When an operation started from the page fails (`session_new`, `bot_start`, `bot_clear`, `session_answer`), the
-  core's error text is shown where I clicked. Nothing is retried.
+- When an operation started from the page fails (any operation in the table above, such as `session_new`,
+  `ws_new` or `session_answer`), the core's error text is shown where I clicked. Nothing is retried.
 - When `dk-web` stops or the browser tab closes, nothing changes in the core.
 
 ### How it is verified
@@ -186,19 +263,48 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   is down, and a WebSocket `attach` relays replay and live updates.
 - The page: Playwright tests against `dk-web` and `dk serve` with the fake agent, in their own CI job:
   the spinner while working, answering a permission request in place, "answered by" when the CLI answers first,
-  a queued prompt, the banner when `dk serve` is killed and the reconnect when it comes back.
-  Node is needed only for these.
+  a queued prompt, the banner when `dk serve` is killed and the reconnect when it comes back;
+  the model and harness in the chat, the harness list and its launcher, the project tab, creating a workspace, and
+  a new and a forked bot session (`docket-web/e2e/tests/test-drive.spec.js`); "Done" on an idle, a waiting and a
+  working session, and none on a bot's main session (`docket-web/e2e/tests/done.spec.js`); and, once built, each proposed
+  operation in the table. Node is needed only for these.
+- The chat's tool call details, permission diffs, stop reasons and slash commands: Playwright tests
+  (`docket-web/e2e/tests/chat-acp.spec.js`) with the fake agent, which reports two commands on `session/new` and
+  has the prompts `edit`, `permission edit` and `stop <reason>`.
+- The model, `harness_ls` and `project_show`: Rust tests with the fake agent, which reports a model in
+  `session/new` and changes it on the prompt `model <id>` (`tests/test_drive.rs`).
 
 ### Not in this spec
 
-A terminal in a workspace, creating workspaces and bots from the GUI, search, a file tree, forge PR status,
-desktop notifications from the browser, forks and handover from the GUI, and reaching the GUI from another machine.
+Search, a file tree, desktop notifications from the browser, the handover from the GUI, changing a session's model,
+and reaching the GUI from another machine. A terminal in a workspace and forge PR status are spikes
+([`docs/spikes/terminal.md`](../spikes/terminal.md), [`docs/spikes/prs.md`](../spikes/prs.md)), to be designed
+after the test drive.
 
 ## Open questions
 
 None for this build.
 
 ## Changes
+
+- 2026-12-19, approved by me: "End session" is built as "Done", after Orca's way of closing sessions so they
+  leave the sidebar: in the chat's footer and on a session's row, asking first only when a turn or a request would
+  be lost, closing the tab, and not on a bot's main session. Implemented.
+- 2026-12-19, revision 3, approved by me: more of ACP in the chat, built in the page alone: tool call details
+  (diffs, output, locations), the tool call's details on permission cards, stop reasons other than `end_turn`,
+  and a menu of the agent's slash commands. Stop reasons come from `session.done` events and are live only;
+  showing them in replay would change the attach stream, which `dk acp` clients share. Implemented.
+- 2026-12-19, revision 2, after the first test drive ([`docs/feedback.md`](../feedback.md)), approved by me:
+  - Added the rule that operations come to the CLI first and the GUI exposes them where they make sense, and the
+    table of operations in the GUI.
+  - Recorded what was built from the feedback ahead of this revision: `model` and `launcher` in `SESSION`, the
+    harness list (`harness_ls`, `dk harness ls`), the project tab (`project_show`, `dk project show`), "New
+    workspace" (`ws_new`), and "New session" on a bot, new or forked. This reverses "creating workspaces stays in
+    the CLI" and takes forks off "Not in this spec".
+  - Proposed, not built: "End session", "New bot", "Add repository", a workspace tab with "Add repositories" and
+    "Delete workspace".
+  - Noted the spikes' additions to the snapshot and the bridge (`prs`, `terminals`, `term_attach`) as outside this
+    spec.
 
 - 2026-12-19, implemented: `session_answer` takes an optional `rid`, so an answer from the page never lands on a
   later request; the snapshot gives each project `available`; `/api/op` answers 400 to a request that is not JSON

@@ -5,6 +5,7 @@ use crate::events;
 use crate::host::{self, Answer, Host, PromptEnd, Push};
 use crate::inventory::{self, BotStatus};
 use crate::paths;
+use crate::protocol::{AttachMsg, Ctx, Request, TermMsg};
 use crate::space::{self, Kind, Space};
 use crate::workspaces;
 use anyhow::{anyhow, bail, Result};
@@ -18,29 +19,6 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
-
-/// Who asked, and from where.
-struct Ctx {
-    cwd: PathBuf,
-    caller: String,
-    session: Option<String>,
-    dir: Option<PathBuf>,
-}
-
-impl Ctx {
-    fn from(v: &Value) -> Ctx {
-        Ctx {
-            cwd: PathBuf::from(v["cwd"].as_str().unwrap_or("/")),
-            caller: v["caller"].as_str().unwrap_or("me").to_string(),
-            session: v["session"].as_str().map(str::to_string),
-            dir: v["dir"].as_str().map(PathBuf::from),
-        }
-    }
-}
-
-fn s(v: &Value, k: &str) -> Option<String> {
-    v[k].as_str().map(str::to_string)
-}
 
 /// Run `dk serve` in the foreground.
 pub async fn serve() -> Result<()> {
@@ -66,6 +44,8 @@ pub async fn serve() -> Result<()> {
     ));
     let host = Arc::new(Host::new());
     host.sweep();
+    // Spike (docs/spikes/prs.md): poll the forge for every workspace's PRs.
+    tokio::spawn(crate::forge::poller());
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
@@ -87,6 +67,7 @@ pub async fn serve() -> Result<()> {
         }
     }
     host.shutdown().await;
+    crate::terminal::kill_all();
     let _ = std::fs::remove_file(&sock);
     paths::log("dk serve stopped");
     Ok(())
@@ -106,21 +87,36 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
     let Some(first) = lines.next_line().await? else {
         return Ok(());
     };
-    let req: Value = serde_json::from_str(&first)?;
-    let ctx = Ctx::from(&req["ctx"]);
-    let op = req["op"].as_str().unwrap_or("").to_string();
-    if op == "attach" {
-        return attach(host, req, lines, w).await;
-    }
-    if op == "watch" {
-        return watch(host, lines, w).await;
-    }
-    if op == "stop" {
-        write_line(&mut w, &json!({"ok": true, "data": "stopping"})).await?;
-        let _ = stop_tx.send(()).await;
-        return Ok(());
-    }
-    let resp = match handle(&host, &op, &req, &ctx).await {
+    let parsed = serde_json::from_str::<Value>(&first)
+        .map_err(|e| anyhow!("not JSON: {e}"))
+        .and_then(Request::parse);
+    let (ctx, req) = match parsed {
+        Ok(x) => x,
+        Err(e) => {
+            return write_line(&mut w, &json!({"ok": false, "error": format!("{e:#}")})).await
+        }
+    };
+    let req = match req {
+        Request::Attach {
+            id,
+            replay,
+            check_space,
+            target,
+            project,
+        } => {
+            let check = check_space.then_some((target, project));
+            return attach(host, &ctx, &id, replay, check, lines, w).await;
+        }
+        Request::Watch => return watch(host, lines, w).await,
+        Request::TermAttach { id } => return term_attach(&id, lines, w).await,
+        Request::Stop => {
+            write_line(&mut w, &json!({"ok": true, "data": "stopping"})).await?;
+            let _ = stop_tx.send(()).await;
+            return Ok(());
+        }
+        other => other,
+    };
+    let resp = match handle(&host, req, &ctx).await {
         Ok(Reply::Data(d)) => json!({"ok": true, "data": d}),
         Ok(Reply::Exit(d, code)) => json!({"ok": true, "data": d, "exit": code}),
         Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
@@ -141,37 +137,41 @@ fn user() -> Result<UserConfig> {
     config::load_user()
 }
 
-async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Reply> {
-    match op {
-        "ping" => data("pong"),
-        "init" => data(workspaces::init(&paths::absolute(&ctx.cwd, Path::new("."))).await?),
-        "repo_add" => {
-            let p = inventory::resolve_project(&user()?, s(req, "project").as_deref(), &ctx.cwd)?;
-            data(workspaces::repo_add(&p, req["url"].as_str().unwrap_or("")).await?)
+async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
+    match req {
+        Request::Ping => data("pong"),
+        Request::Init => data(workspaces::init(&paths::absolute(&ctx.cwd, Path::new("."))).await?),
+        Request::RepoAdd { url, project } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            data(workspaces::repo_add(&p, &url).await?)
         }
-        "ws_new" => {
-            let p = inventory::resolve_project(&user()?, s(req, "project").as_deref(), &ctx.cwd)?;
-            let repos: Vec<String> =
-                serde_json::from_value(req["repos"].clone()).unwrap_or_default();
-            let slug = s(req, "slug").unwrap_or_default();
-            let (title, r, caller) = (s(req, "title"), s(req, "ref"), ctx.caller.clone());
+        Request::WsNew {
+            slug,
+            repos,
+            project,
+            title,
+            r#ref,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            let caller = ctx.caller.clone();
             // Creation runs in dk serve: it completes even when the caller goes away.
             let task = tokio::spawn(async move {
-                workspaces::ws_new(&p, &slug, &repos, title, r, &caller).await
+                workspaces::ws_new(&p, &slug, &repos, title, r#ref, &caller).await
             });
             data(task.await??)
         }
-        "ws_add" => {
-            let p = inventory::resolve_project(&user()?, s(req, "project").as_deref(), &ctx.cwd)?;
-            let repos: Vec<String> =
-                serde_json::from_value(req["repos"].clone()).unwrap_or_default();
-            let slug = s(req, "slug").unwrap_or_default();
+        Request::WsAdd {
+            slug,
+            repos,
+            project,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
             let task = tokio::spawn(async move { workspaces::ws_add(&p, &slug, &repos).await });
             data(task.await??)
         }
-        "ws_ls" => {
+        Request::WsLs { project } => {
             let cfg = user()?;
-            let projects = match s(req, "project") {
+            let projects = match project {
                 Some(p) => vec![inventory::resolve_project(&cfg, Some(&p), &ctx.cwd)?],
                 None => match inventory::resolve_project(&cfg, None, &ctx.cwd) {
                     Ok(p) => vec![p],
@@ -184,10 +184,12 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
             };
             data(workspaces::ws_ls(&projects))
         }
-        "ws_rm" => {
-            let p = inventory::resolve_project(&user()?, s(req, "project").as_deref(), &ctx.cwd)?;
-            let slug = s(req, "slug").unwrap_or_default();
-            let force = req["force"].as_bool().unwrap_or(false);
+        Request::WsRm {
+            slug,
+            project,
+            force,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
             let space = space::workspace_space(&p, &slug);
             let own = ctx
                 .session
@@ -221,9 +223,14 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
                 data(task.await??)
             }
         }
-        "bot_new" => data(bot_new(req, ctx).await?),
-        "bot_add" => {
-            let dir = paths::absolute(&ctx.cwd, Path::new(req["path"].as_str().unwrap_or(".")));
+        Request::BotNew {
+            path,
+            name,
+            project,
+            harness,
+        } => data(bot_new(&path, &name, project, harness, ctx).await?),
+        Request::BotAdd { path } => {
+            let dir = paths::absolute(&ctx.cwd, Path::new(&path));
             let b = config::load_bot(&dir)?;
             crate::names::check_name("bot name", &b.name)?;
             let cfg = user()?;
@@ -235,28 +242,33 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
             events::emit("bot.added", Some(&space), None, json!({"by": ctx.caller}));
             data(format!("added bot {} ({})", b.name, dir.display()))
         }
-        "bot_ls" => data(bot_ls(host)?),
-        "project_ls" => data(project_ls()?),
-        "bot_rm" => bot_rm(host, req, ctx).await,
-        "bot_start" => {
-            let bot = space::find_bot_space(&user()?, req["name"].as_str().unwrap_or(""))?;
-            data(host.bot_start(&bot, &ctx.caller, s(req, "prompt")).await?)
+        Request::BotLs => data(bot_ls(host)?),
+        Request::ProjectLs => data(project_ls()?),
+        Request::BotRm {
+            name,
+            delete,
+            force,
+        } => bot_rm(host, name, delete, force, ctx).await,
+        Request::BotStart { name, prompt } => {
+            let bot = space::find_bot_space(&user()?, &name)?;
+            data(host.bot_start(&bot, &ctx.caller, prompt).await?)
         }
-        "bot_clear" => {
-            let bot = space::find_bot_space(&user()?, req["name"].as_str().unwrap_or(""))?;
+        Request::BotClear { name } => {
+            let bot = space::find_bot_space(&user()?, &name)?;
             data(host.bot_clear(&bot, &ctx.caller).await?)
         }
-        "session_new" => {
+        Request::SessionNew {
+            space,
+            project,
+            harness,
+            fork,
+            prompt,
+        } => {
             let cfg = user()?;
-            let sp = space::parse_space(
-                &cfg,
-                req["space"].as_str().unwrap_or(""),
-                s(req, "project").as_deref(),
-                &ctx.cwd,
-            )?;
-            match s(req, "fork") {
+            let sp = space::parse_space(&cfg, &space, project.as_deref(), &ctx.cwd)?;
+            match fork {
                 Some(f) => {
-                    if req["harness"].is_string() {
+                    if harness.is_some() {
                         bail!(
                             "--harness does not go with --fork: a fork keeps the source's harness"
                         );
@@ -265,47 +277,39 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
                     if fs.dir != sp.dir {
                         bail!("session {f} is not in {}", sp.label());
                     }
-                    data(
-                        host.fork(&sp, &fr.id, &ctx.caller, s(req, "prompt"))
-                            .await?,
-                    )
+                    data(host.fork(&sp, &fr.id, &ctx.caller, prompt).await?)
                 }
                 None => data(
-                    host.start_new(
-                        &sp,
-                        s(req, "harness").as_deref(),
-                        &ctx.caller,
-                        s(req, "prompt"),
-                    )
-                    .await?,
+                    host.start_new(&sp, harness.as_deref(), &ctx.caller, prompt)
+                        .await?,
                 ),
             }
         }
-        "session_ls" => data(session_ls(host, req, ctx)?),
-        "session_read" => {
-            let (sp, r) = space::find_session(&user()?, req["id"].as_str().unwrap_or(""))?;
-            let mut text = host::render_log(
-                &host::read_log(&sp.log_path(&r.id)),
-                req["all"].as_bool().unwrap_or(false),
-            );
+        Request::SessionLs {
+            space,
+            project,
+            all,
+        } => data(session_ls(host, space, project, all, ctx)?),
+        Request::SessionRead { id, all } => {
+            let (sp, r) = space::find_session(&user()?, &id)?;
+            let mut text = host::render_log(&host::read_log(&sp.log_path(&r.id)), all);
             let sess = host.sess(&sp, &r.id)?;
             if let Some((_, m, p)) = sess.open_request().await {
                 text.push_str(&host::render_request(&m, &p));
             }
             data(text)
         }
-        "session_send" => {
-            let (sp, r) = space::find_session(&user()?, req["id"].as_str().unwrap_or(""))?;
+        Request::SessionSend { id, text } => {
+            let (sp, r) = space::find_session(&user()?, &id)?;
             let sess = host.sess(&sp, &r.id)?;
-            let text = req["text"].as_str().unwrap_or("").to_string();
             host.send(&sess, json!([{"type": "text", "text": text}]), None, None)
                 .await?;
             data("sent")
         }
-        "session_wait" => {
-            let (sp, r) = space::find_session(&user()?, req["id"].as_str().unwrap_or(""))?;
+        Request::SessionWait { id, timeout } => {
+            let (sp, r) = space::find_session(&user()?, &id)?;
             let sess = host.sess(&sp, &r.id)?;
-            let code = host.wait(&sess, req["timeout"].as_f64()).await;
+            let code = host.wait(&sess, timeout).await;
             let what = match code {
                 0 => "turn ended",
                 2 => "waiting for an answer",
@@ -314,32 +318,27 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
             };
             Ok(Reply::Exit(json!(what), code))
         }
-        "session_answer" => {
-            let (sp, r) = space::find_session(&user()?, req["id"].as_str().unwrap_or(""))?;
+        Request::SessionAnswer { id, rid, answer } => {
+            let (sp, r) = space::find_session(&user()?, &id)?;
             let sess = host.sess(&sp, &r.id)?;
-            host.answer(
-                &sess,
-                &ctx.caller,
-                req["rid"].as_u64(),
-                Answer::Text(req["answer"].as_str().unwrap_or("").into()),
-            )
-            .await?;
+            host.answer(&sess, &ctx.caller, rid, Answer::Text(answer))
+                .await?;
             data("answered")
         }
-        "session_stop" => {
-            let (sp, r) = space::find_session(&user()?, req["id"].as_str().unwrap_or(""))?;
+        Request::SessionStop { id } => {
+            let (sp, r) = space::find_session(&user()?, &id)?;
             host.stop(&sp, &r.id).await?;
             data(format!("stopped {}", host::handle_of(&r.id)))
         }
-        "session_open" => {
-            let (sp, r) = space::find_session(&user()?, req["id"].as_str().unwrap_or(""))?;
+        Request::SessionOpen { id } => {
+            let (sp, r) = space::find_session(&user()?, &id)?;
             data(host.handover(&sp, &r.id).await?)
         }
-        "session_export" => {
-            let (sp, r) = space::find_session(&user()?, req["id"].as_str().unwrap_or(""))?;
+        Request::SessionExport { id } => {
+            let (sp, r) = space::find_session(&user()?, &id)?;
             data(host.export(&sp, &r.id).await?)
         }
-        "notify" => {
+        Request::Notify { text } => {
             let cfg = user()?;
             let sp = ctx.dir.as_ref().and_then(|d| space::space_at(&cfg, d).ok());
             let rec = match (&sp, &ctx.session) {
@@ -350,13 +349,71 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
                 "notify",
                 sp.as_ref(),
                 rec.as_ref(),
-                json!({"text": req["text"], "from": ctx.caller}),
+                json!({"text": text, "from": ctx.caller}),
             );
             data("notified")
         }
-        "acp_new" => acp_new(host, req, ctx).await,
-        "acp_list" => {
-            let sp = acp_space(req, ctx)?;
+        // From the test drive (docs/feedback.md).
+        Request::HarnessLs { space, project } => {
+            let cfg = user()?;
+            let sp = match space {
+                Some(sp) => space::parse_space(&cfg, &sp, project.as_deref(), &ctx.cwd)?,
+                None => project_as_space(&inventory::resolve_project(
+                    &cfg,
+                    project.as_deref(),
+                    &ctx.cwd,
+                )?),
+            };
+            data(harness_ls(&sp)?)
+        }
+        Request::ProjectShow { project } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            data(project_show(&p).await?)
+        }
+        // Spike (docs/spikes/prs.md).
+        Request::PrLs {
+            workspace,
+            project,
+            refresh,
+        } => {
+            let cfg = user()?;
+            let spaces = match workspace {
+                Some(w) => vec![space::parse_space(&cfg, &w, project.as_deref(), &ctx.cwd)?],
+                None => crate::forge::all_workspaces(),
+            };
+            if spaces.iter().any(|sp| sp.kind != Kind::Workspace) {
+                bail!("PRs are tracked for workspaces only");
+            }
+            data(crate::forge::pr_ls(spaces, refresh).await?)
+        }
+        // Spike (docs/spikes/terminal.md).
+        Request::TermNew {
+            space,
+            project,
+            cols,
+            rows,
+        } => {
+            let cfg = user()?;
+            let sp = space::parse_space(&cfg, &space, project.as_deref(), &ctx.cwd)?;
+            if sp.kind == Kind::Workspace && sp.state() != "active" {
+                bail!("workspace {} is {}", sp.name, sp.state());
+            }
+            let t =
+                crate::terminal::start(&sp, &ctx.caller, cols.unwrap_or(80), rows.unwrap_or(24))?;
+            data(t.json())
+        }
+        Request::TermLs => data(json!(crate::terminal::list(None)
+            .iter()
+            .map(|t| t.json())
+            .collect::<Vec<_>>())),
+        Request::TermKill { id } => {
+            let t = crate::terminal::get(&id).ok_or_else(|| anyhow!("no terminal {id}"))?;
+            t.kill();
+            data(format!("killed terminal {id}"))
+        }
+        Request::AcpNew { target, project } => acp_new(host, target, project, ctx).await,
+        Request::AcpList { target, project } => {
+            let sp = acp_space(target.as_deref(), project.as_deref(), ctx)?;
             let mut list = Vec::new();
             for r in sp.records() {
                 if r.state != "ended" {
@@ -365,39 +422,46 @@ async fn handle(host: &Arc<Host>, op: &str, req: &Value, ctx: &Ctx) -> Result<Re
             }
             data(json!(list))
         }
-        "acp_check" => {
-            acp_space(req, ctx)?;
+        Request::AcpCheck { target, project } => {
+            acp_space(target.as_deref(), project.as_deref(), ctx)?;
             data("ok")
         }
-        other => Err(anyhow!("unknown request {other}")),
+        Request::Stop | Request::Attach { .. } | Request::Watch | Request::TermAttach { .. } => {
+            unreachable!("connection handles the streaming requests and stop")
+        }
     }
 }
 
 /// The space a `dk acp` target names, or the one around the client's folder.
-fn acp_space(req: &Value, ctx: &Ctx) -> Result<Space> {
+fn acp_space(target: Option<&str>, project: Option<&str>, ctx: &Ctx) -> Result<Space> {
     let cfg = user()?;
-    match s(req, "target") {
-        Some(t) if t.starts_with("bot:") => space::parse_space(&cfg, &t, None, &ctx.cwd),
-        Some(t) => match space::find_session(&cfg, &t) {
+    match target {
+        Some(t) if t.starts_with("bot:") => space::parse_space(&cfg, t, None, &ctx.cwd),
+        Some(t) => match space::find_session(&cfg, t) {
             Ok((sp, _)) => Ok(sp),
-            Err(_) => space::parse_space(&cfg, &t, s(req, "project").as_deref(), &ctx.cwd),
+            Err(_) => space::parse_space(&cfg, t, project, &ctx.cwd),
         },
         None => space::space_at(&cfg, &ctx.cwd),
     }
 }
 
 /// `session/new` from `dk acp`: the target session, the bot's main session, or a new session.
-async fn acp_new(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Reply> {
+async fn acp_new(
+    host: &Arc<Host>,
+    target: Option<String>,
+    project: Option<String>,
+    ctx: &Ctx,
+) -> Result<Reply> {
     let cfg = user()?;
-    if let Some(t) = s(req, "target") {
+    if let Some(t) = &target {
         if !t.starts_with("bot:") {
-            if let Ok((_, r)) = space::find_session(&cfg, &t) {
+            if let Ok((_, r)) = space::find_session(&cfg, t) {
                 return data(json!({"id": r.id, "attach": true}));
             }
         }
     }
-    let sp = acp_space(req, ctx)?;
-    if sp.kind == Kind::Bot && s(req, "target").is_some() {
+    let sp = acp_space(target.as_deref(), project.as_deref(), ctx)?;
+    if sp.kind == Kind::Bot && target.is_some() {
         let id = host.ensure_main(&sp, &ctx.caller).await?;
         return data(json!({"id": id, "attach": true}));
     }
@@ -405,9 +469,15 @@ async fn acp_new(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Reply> {
     data(json!({"id": id, "attach": false}))
 }
 
-async fn bot_new(req: &Value, ctx: &Ctx) -> Result<String> {
-    let dir = paths::absolute(&ctx.cwd, Path::new(req["path"].as_str().unwrap_or("")));
-    let name = req["name"].as_str().unwrap_or("").to_string();
+async fn bot_new(
+    path: &str,
+    name: &str,
+    project: Option<String>,
+    harness: Option<String>,
+    ctx: &Ctx,
+) -> Result<String> {
+    let dir = paths::absolute(&ctx.cwd, Path::new(path));
+    let name = name.to_string();
     crate::names::check_name("bot name", &name)?;
     let existed = dir.exists();
     if existed && std::fs::read_dir(&dir)?.next().is_some() {
@@ -420,10 +490,10 @@ async fn bot_new(req: &Value, ctx: &Ctx) -> Result<String> {
     let result: Result<()> = (|| {
         std::fs::create_dir_all(dir.join("memory"))?;
         let mut toml = format!("name = {:?}\n", name);
-        if let Some(p) = req["project"].as_str() {
+        if let Some(p) = &project {
             toml.push_str(&format!("project = {:?}\n", p));
         }
-        if let Some(h) = req["harness"].as_str() {
+        if let Some(h) = &harness {
             toml.push_str(&format!("harness = {:?}\n", h));
         }
         std::fs::write(dir.join("bot.toml"), toml)?;
@@ -549,11 +619,14 @@ fn bot_ls(host: &Arc<Host>) -> Result<Value> {
     Ok(json!(out))
 }
 
-async fn bot_rm(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Reply> {
+async fn bot_rm(
+    host: &Arc<Host>,
+    name: String,
+    delete: bool,
+    force: bool,
+    ctx: &Ctx,
+) -> Result<Reply> {
     let cfg = user()?;
-    let name = req["name"].as_str().unwrap_or("").to_string();
-    let delete = req["delete"].as_bool().unwrap_or(false);
-    let force = req["force"].as_bool().unwrap_or(false);
     let (dir, _) = inventory::find_bot(&cfg, &name)?;
     let by_path = inventory::matched_by_path(&cfg.bots, &dir);
     if !by_path && !delete {
@@ -613,16 +686,16 @@ async fn bot_rm(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Reply> {
     }
 }
 
-fn session_ls(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Value> {
+fn session_ls(
+    host: &Arc<Host>,
+    space: Option<String>,
+    project: Option<String>,
+    all: bool,
+    ctx: &Ctx,
+) -> Result<Value> {
     let cfg = user()?;
-    let all = req["all"].as_bool().unwrap_or(false);
-    let spaces = match req["space"].as_str() {
-        Some(sp) => vec![space::parse_space(
-            &cfg,
-            sp,
-            s(req, "project").as_deref(),
-            &ctx.cwd,
-        )?],
+    let spaces = match space {
+        Some(sp) => vec![space::parse_space(&cfg, &sp, project.as_deref(), &ctx.cwd)?],
         None => space::all_spaces(&cfg),
     };
     let ids = space::all_session_ids(&cfg);
@@ -633,12 +706,14 @@ fn session_ls(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Value> {
             .iter()
             .filter(|r| all || r.state != "ended")
             .map(|r| {
-                host::session_summary(
+                let mut v = host::session_summary(
                     &sp,
                     r,
                     &host.activity(&r.id),
                     &crate::names::handle(&r.id, &ids),
-                )
+                );
+                with_model(host, &sp, r, &mut v);
+                v
             })
             .collect();
         if !list.is_empty() {
@@ -646,6 +721,130 @@ fn session_ls(host: &Arc<Host>, req: &Value, ctx: &Ctx) -> Result<Value> {
         }
     }
     Ok(json!(out))
+}
+
+/// A session's model (as its agent reports it) and launcher command, from the test drive (docs/feedback.md).
+fn with_model(host: &Arc<Host>, sp: &Space, r: &space::SessionRecord, v: &mut Value) {
+    v["model"] = host.model(sp, &r.id);
+    v["launcher"] = json!(r.launcher.acp);
+}
+
+/// A project as a space, to resolve its harness and launchers the way its workspaces do.
+fn project_as_space(project: &Path) -> Space {
+    Space {
+        kind: Kind::Workspace,
+        name: String::new(),
+        dir: project.to_path_buf(),
+        project: Some(project.to_path_buf()),
+    }
+}
+
+/// `harness_ls`: the harnesses a new session in a space can use, where each launcher comes from, and the default.
+fn harness_ls(sp: &Space) -> Result<Value> {
+    let cfg = user()?;
+    let default = host::resolve_harness(sp, None)?;
+    let (own, own_kind, own_file) = match sp.kind {
+        Kind::Bot => (
+            config::load_bot(&sp.dir)?.launchers,
+            "bot",
+            sp.dir.join("bot.toml"),
+        ),
+        Kind::Workspace => match &sp.project {
+            Some(p) => (
+                config::load_project(p)?.launchers,
+                "project",
+                p.join("docket.toml"),
+            ),
+            None => (Default::default(), "project", PathBuf::new()),
+        },
+    };
+    let mut names: Vec<String> = own.keys().cloned().collect();
+    names.extend(cfg.launchers.keys().cloned());
+    names.extend(["claude".to_string(), "opencode".to_string()]);
+    names.push(default.clone());
+    names.sort();
+    names.dedup();
+    let mut list = Vec::new();
+    for n in names {
+        let (source, file) = if own.contains_key(&n) {
+            (own_kind, Some(own_file.clone()))
+        } else if cfg.launchers.contains_key(&n) {
+            ("user", Some(paths::user_config()))
+        } else {
+            ("builtin", None)
+        };
+        match host::resolve_launcher(sp, &n) {
+            Ok(l) => list.push(
+                json!({"name": n, "source": source, "file": file, "acp": l.acp, "tui": l.tui,
+                "default": n == default}),
+            ),
+            Err(e) => list.push(
+                json!({"name": n, "source": "missing", "error": format!("{e:#}"),
+                "default": n == default}),
+            ),
+        }
+    }
+    Ok(json!({"space": sp.label(), "default": default, "harnesses": list}))
+}
+
+/// `project_show`: where a project is configured and what it uses.
+async fn project_show(project: &Path) -> Result<Value> {
+    let cfg = user()?;
+    let pc = config::load_project(project)?;
+    let toml_path = project.join("docket.toml");
+    let entries: Vec<&String> = cfg
+        .projects
+        .iter()
+        .filter(|e| inventory::matches_any(std::slice::from_ref(*e), project))
+        .collect();
+    let dir = pc.repositories_dir(project);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    n.strip_suffix(".git").map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let mut repos = Vec::new();
+    for n in names {
+        let bare = dir.join(format!("{n}.git"));
+        let remote = crate::git::git(&bare, &["remote", "get-url", "origin"])
+            .await
+            .ok();
+        let rc = pc.repos.get(&n);
+        let forge = rc
+            .and_then(|r| r.forge.clone())
+            .or_else(|| pc.forge.clone())
+            .or_else(|| {
+                remote
+                    .as_deref()
+                    .and_then(crate::forge::detect)
+                    .map(|f| format!("{f} (from the remote)"))
+            });
+        repos.push(json!({"name": n, "path": bare, "remote": remote,
+            "base": rc.and_then(|r| r.base.clone()), "forge": forge}));
+    }
+    let name = project
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok(json!({
+        "name": name,
+        "path": project,
+        "config": toml_path,
+        "config_text": std::fs::read_to_string(&toml_path).unwrap_or_default(),
+        "user_config": paths::user_config(),
+        "inventory": entries,
+        "repositories": dir,
+        "repos": repos,
+        "forge": pc.forge,
+        "workspaces": space::project_workspaces(project).len(),
+        "harnesses": harness_ls(&project_as_space(project))?,
+    }))
 }
 
 /// The replay of a session log, as `session/update` contents.
@@ -727,9 +926,84 @@ async fn space_sessions(host: &Arc<Host>, sp: &space::Space, ids: &[String]) -> 
             &crate::names::handle(&r.id, ids),
         );
         v["request"] = host.request_of(&r.id).await;
+        with_model(host, sp, r, &mut v);
         out.push(v);
     }
     out
+}
+
+/// Spike (docs/spikes/terminal.md): a space's terminals for the snapshot.
+fn terminals_of(sp: &Space) -> Vec<Value> {
+    crate::terminal::list(Some(&sp.dir))
+        .iter()
+        .map(|t| json!({"id": t.id, "created": t.created, "by": t.by}))
+        .collect()
+}
+
+/// Spike (docs/spikes/terminal.md): a client attached to a terminal. It gets `attached`, the recent output and
+/// live output as `output` (base64), `reset` when it fell behind (the recent output follows), and `exit`; it sends `input` (text) and `resize`.
+async fn term_attach(
+    id: &str,
+    mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    mut w: tokio::net::unix::OwnedWriteHalf,
+) -> Result<()> {
+    use base64::Engine;
+    use tokio::sync::broadcast::error::RecvError;
+    let b64 = |d: &[u8]| base64::engine::general_purpose::STANDARD.encode(d);
+    let Some(t) = crate::terminal::get(id) else {
+        let msg = format!("no terminal {id}; it ended, or dk serve restarted");
+        return write_line(&mut w, &json!({"type": "fatal", "message": msg})).await;
+    };
+    let (backlog, mut rx, exited) = t.subscribe();
+    write_line(&mut w, &json!({"type": "attached", "terminal": t.json()})).await?;
+    if !backlog.is_empty() {
+        write_line(&mut w, &json!({"type": "output", "data": b64(&backlog)})).await?;
+    }
+    if let Some(code) = exited {
+        return write_line(&mut w, &json!({"type": "exit", "code": code})).await;
+    }
+    loop {
+        tokio::select! {
+            c = rx.recv() => match c {
+                Ok(crate::terminal::Chunk::Data(d)) => {
+                    if write_line(&mut w, &json!({"type": "output", "data": b64(&d)})).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(crate::terminal::Chunk::Exit(code)) => {
+                    let _ = write_line(&mut w, &json!({"type": "exit", "code": code})).await;
+                    break;
+                }
+                // The client fell behind and missed output: start its screen again from the recent output.
+                Err(RecvError::Lagged(_)) => {
+                    let (backlog, again, _) = t.subscribe();
+                    rx = again;
+                    if write_line(&mut w, &json!({"type": "reset"})).await.is_err()
+                        || write_line(&mut w, &json!({"type": "output", "data": b64(&backlog)})).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            },
+            l = lines.next_line() => match l {
+                Ok(Some(l)) => match serde_json::from_str::<TermMsg>(&l) {
+                    Ok(TermMsg::Input { data }) => {
+                        let t = t.clone();
+                        let _ = tokio::task::spawn_blocking(move || t.write(data.as_bytes())).await;
+                    }
+                    Ok(TermMsg::Resize { cols, rows }) => {
+                        if cols > 0 && rows > 0 {
+                            t.resize(cols, rows);
+                        }
+                    }
+                    Err(e) => paths::log(&format!("terminal {id}: ignored a message: {e}")),
+                },
+                _ => break,
+            },
+        }
+    }
+    Ok(())
 }
 
 /// What `watch` sends: every bot and every project with its workspaces, each with its sessions.
@@ -745,7 +1019,8 @@ async fn snapshot(host: &Arc<Host>) -> Value {
             BotStatus::Ok(c) => {
                 let sp = space::bot_space(&cfg, &b.path, &c);
                 json!({"name": c.name, "path": b.path, "project": c.project, "main": sp.main_session(),
-                    "status": "ok", "sessions": space_sessions(host, &sp, &ids).await})
+                    "status": "ok", "sessions": space_sessions(host, &sp, &ids).await,
+                    "terminals": terminals_of(&sp)})
             }
             BotStatus::Unavailable(why) => {
                 json!({"path": b.path, "status": "unavailable", "reason": why, "sessions": []})
@@ -770,7 +1045,9 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                 list.push(match s.workspace_toml() {
                     Ok(w) => json!({"slug": w.slug, "title": w.title, "state": w.state,
                         "created_by": w.created_by, "repos": w.repos.keys().collect::<Vec<_>>(),
-                        "sessions": sessions}),
+                        "sessions": sessions,
+                        // Spikes: docs/spikes/prs.md and docs/spikes/terminal.md.
+                        "prs": crate::forge::read(&s), "terminals": terminals_of(&s)}),
                     Err(_) => json!({"slug": s.name, "state": "unreadable", "sessions": sessions}),
                 });
             }
@@ -785,12 +1062,15 @@ async fn snapshot(host: &Arc<Host>) -> Value {
 /// A `dk acp` client attached to one session: replay, then live pushes; prompts, answers and cancel back.
 async fn attach(
     host: Arc<Host>,
-    req: Value,
+    ctx: &Ctx,
+    id: &str,
+    replay_log: bool,
+    check_space: Option<(Option<String>, Option<String>)>,
     mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
     mut w: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
     let cfg = user()?;
-    let (sp, r) = match space::find_session(&cfg, req["id"].as_str().unwrap_or("")) {
+    let (sp, r) = match space::find_session(&cfg, id) {
         Ok(x) => x,
         Err(e) => {
             write_line(
@@ -801,9 +1081,8 @@ async fn attach(
             return Ok(());
         }
     };
-    if req["check_space"].as_bool().unwrap_or(false) {
-        let ctx = Ctx::from(&req["ctx"]);
-        match acp_space(&req, &ctx) {
+    if let Some((target, project)) = check_space {
+        match acp_space(target.as_deref(), project.as_deref(), ctx) {
             Ok(t) if t.dir == sp.dir => {}
             _ => {
                 write_line(&mut w, &json!({"type": "fatal", "message": format!("session {} is not in the target space", r.id)})).await?;
@@ -814,7 +1093,7 @@ async fn attach(
     let sess = host.sess(&sp, &r.id)?;
     let me = NEXT_CLIENT.fetch_add(1, Ordering::SeqCst);
     let mut rx = sess.bcast.subscribe();
-    if req["replay"].as_bool().unwrap_or(true) {
+    if replay_log {
         for u in replay(&sp.log_path(&r.id)) {
             write_line(&mut w, &json!({"type": "update", "update": u})).await?;
         }
@@ -856,13 +1135,18 @@ async fn attach(
             }
             line = lines.next_line() => {
                 let Ok(Some(line)) = line else { break };
-                let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
-                match m["op"].as_str() {
-                    Some("prompt") => {
-                        let pid = m["pid"].clone();
+                let m = match serde_json::from_str::<AttachMsg>(&line) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        paths::log(&format!("session {}: ignored a message: {e}", r.id));
+                        continue;
+                    }
+                };
+                match m {
+                    AttachMsg::Prompt { pid, blocks } => {
                         let (dtx, drx) = tokio::sync::oneshot::channel();
                         let tx = tx.clone();
-                        match host.send(&sess, m["blocks"].clone(), Some(me), Some(dtx)).await {
+                        match host.send(&sess, blocks, Some(me), Some(dtx)).await {
                             Ok(()) => {
                                 tokio::spawn(async move {
                                     let v = match drx.await {
@@ -876,12 +1160,11 @@ async fn attach(
                             Err(e) => { let _ = tx.send(json!({"type": "end", "pid": pid, "error": format!("{e:#}")})); }
                         }
                     }
-                    Some("answer") => {
-                        let by = m["by"].as_str().unwrap_or("an ACP client").to_string();
-                        let _ = host.answer(&sess, &by, m["rid"].as_u64(), Answer::Raw(m["result"].clone())).await;
+                    AttachMsg::Answer { rid, result, by } => {
+                        let by = by.unwrap_or_else(|| "an ACP client".into());
+                        let _ = host.answer(&sess, &by, rid, Answer::Raw(result)).await;
                     }
-                    Some("cancel") => host.cancel(&sess, Some(me)).await,
-                    _ => {}
+                    AttachMsg::Cancel => host.cancel(&sess, Some(me)).await,
                 }
             }
         }

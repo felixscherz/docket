@@ -139,3 +139,50 @@ A decision is revised by a later dated entry, not silently edited.
   is unchanged; the GUI (`dk-web`, a separate crate and process, a web UI on localhost) is one client of the core
   among others, with bots and projects in a sidebar, chats in tabs, and a "needs you" view.
   The design is docket's `docs/specs/gui.md`.
+
+## 2026-12-19, before the test drive
+
+- **Spike features before designing further.** A first try showed docket is not yet useful enough for serious
+  work. PR tracking and a terminal in the GUI are built as spikes, without specs, so a real test drive can give
+  feedback; their design is revisited afterwards ([spikes/prs.md](spikes/prs.md),
+  [spikes/terminal.md](spikes/terminal.md)). Triggers and messaging, several machines, discovery adapters and
+  per-bot credentials wait until after the test drive.
+- **The sandbox is the workspace.** A sandbox, when there is one, outlives sessions; terminals and sessions run
+  in it. This leans open question 1 towards a container per workspace.
+- **PRs are polled through `gh` and `glab`** for now, from the branches of a workspace's worktrees.
+- **The GUI's terminal is libghostty in the browser** (ghostty-web, its VT parser as WASM), with the shell on a
+  pseudo-terminal hosted by `dk serve`, so terminals outlive the page like sessions do.
+
+## 2026-12-19, after the first test drive
+
+- **Operations come to the CLI first; the GUI exposes them where they make sense.** Every operation is a core
+  request and a `dk` command before it is in the page, so bots can use it; the GUI offers those I reach for while
+  looking at it, next to what they act on. Operations for agents and scripts stay in the CLI. The GUI spec keeps
+  the list ([specs/gui.md](specs/gui.md), "Operations in the GUI").
+
+## 2026-12-19, Orca's features
+
+From [research/orca-features.md](research/orca-features.md).
+
+- **Done closes a session.** As in Orca, a session I am finished with is marked done in the GUI and leaves the
+  sidebar; it is `dk session stop`, so the session is `ended` ([specs/gui.md](specs/gui.md), "Done").
+- **Links on workspaces are worth designing next among Orca's ideas:** URLs attached to a workspace, matched first
+  class so a PR link finds the workspace working on it, perhaps with tags and a search over them
+  ([open-questions.md](open-questions.md), 10).
+- **Schedules and timed wake-ups are triggers**, designed with them, after the test drive.
+- **Deferred:** a status line per workspace (agents must first know `dk` runs them), a view of work in flight
+  (needs a definition of in flight), search across harness transcripts (needs a search interface for launchers,
+  since ACP has none), and workspaces from existing branches or PRs (needs design of workspaces).
+- **Orca's orchestration runs and tasks, fixed workspace statuses, driving agents through TUI terminals,
+  integrations with outside services, account management, harness-specific modes, plugins and artifact publishing
+  stay out**, as the vision's non-goals say. The embedded browser and diff tabs stay out while the GUI is a page,
+  and may be revisited once docket is a GUI app.
+
+## 2026-12-19, the core's requests
+
+- **Requests to `dk serve` are typed, and a request with a field its operation does not have is refused.** Each
+  operation's fields are defined once, in `src/protocol.rs`, and `dk`, `dk acp`, `dk serve` and `dk-web` build and
+  read requests through it. Before, each wrote the JSON out by hand, and a misspelled or missing field was read as
+  `""`, `false` or a default, so the mistake surfaced far from its cause or not at all. The page cannot share the
+  types; a test checks that it sends only operations the core defines, and its Playwright tests catch a wrong field,
+  since `dk serve` now refuses it. Replies stay untyped for now.

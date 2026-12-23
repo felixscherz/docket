@@ -189,6 +189,10 @@ fn snapshots_come_at_most_every_100_ms() {
                 .map(|a| a.len() == 5)
                 .unwrap_or(false)
     });
+    // A snapshot can show the last workspace before its event comes.
+    while w.seen.iter().filter(|v| v["type"] == "event").count() < 5 {
+        w.wait_for("the last events", |v| v["type"] == "event");
+    }
     // Timestamps are not in the stream; count snapshots against events instead: with five events in quick
     // succession, there are snapshots, but never more than one per event.
     let events = w.seen.iter().filter(|v| v["type"] == "event").count();

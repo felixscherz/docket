@@ -516,7 +516,8 @@ pub async fn ws_rm(
     if ws.state != "creating" && !removing.exists() {
         ws.state = "deleting".into();
         space::write_workspace(&space.dir, &ws)?;
-        // 2. Stop every session.
+        // 2. Stop every session, and (spike, docs/spikes/terminal.md) every terminal.
+        crate::terminal::kill_space(&space.dir);
         let records = space.records();
         let mut stops = Vec::new();
         for r in &records {

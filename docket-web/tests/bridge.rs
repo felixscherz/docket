@@ -319,6 +319,10 @@ fn api_op_passes_requests_through_as_me() {
     assert_eq!(err.status, 200);
     assert_eq!(err.json()["ok"], false);
     assert!(err.json()["error"].is_string());
+    // A field the operation does not have is refused, not read as a default.
+    let typo = api(&w, json!({"op": "session_ls", "space": "w", "projet": p})).json();
+    assert_eq!(typo["ok"], false, "{typo}");
+    assert!(typo["error"].as_str().unwrap().contains("projet"), "{typo}");
 
     let bad = http(w.port, "POST", "/api/op", &[cookie(&w)], "not json");
     assert_eq!(bad.status, 400);
