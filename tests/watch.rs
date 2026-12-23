@@ -59,6 +59,7 @@ fn session_in(snap: &Value, id: &str) -> Option<Value> {
         all.extend(b["sessions"].as_array().unwrap().iter().cloned());
     }
     for p in snap["projects"].as_array().unwrap() {
+        all.extend(p["sessions"].as_array().unwrap().iter().cloned());
         for w in p["workspaces"].as_array().unwrap() {
             all.extend(w["sessions"].as_array().unwrap().iter().cloned());
         }
@@ -235,4 +236,36 @@ fn dk_watch_without_dk_serve_fails_like_every_command() {
         "{}",
         out.stderr
     );
+}
+
+/// docs/specs/project-sessions.md, "The GUI": each available project's own sessions; none for an unavailable one.
+#[test]
+fn the_snapshot_gives_each_available_project_its_sessions() {
+    let e = Env::serving();
+    let p = e.project("proj", &[]);
+    let gone = e.project("gone", &[]);
+    let id = Env::id(&e.dk(&["session", "new", "project:proj"]));
+    let mut w = Watch::start(&e);
+    let snap = w.wait_for("the project's session", |v| {
+        v["type"] == "snapshot" && v["snapshot"]["projects"][0]["sessions"][0]["id"] == id.as_str()
+    });
+    let pr = &snap["snapshot"]["projects"][0];
+    assert_eq!(pr["path"], p.display().to_string());
+    let s = &pr["sessions"][0];
+    assert_eq!(s["space"], "project:proj");
+    assert_eq!(s["harness"], "fake");
+    assert_eq!(s["started_by"], "me");
+    assert!(s.get("request").is_some() && s.get("activity").is_some());
+    // An unavailable project has none, even with a session still running there.
+    let gid = Env::id(&e.dk(&["session", "new", "project:gone"]));
+    std::fs::remove_file(gone.join("docket.toml")).unwrap();
+    e.dk(&["session", "send", &gid, "hi"]).ok();
+    let snap = w.wait_for("gone unavailable", |v| {
+        v["type"] == "snapshot" && v["snapshot"]["projects"][1]["available"] == false
+    });
+    assert_eq!(
+        snap["snapshot"]["projects"][1]["sessions"],
+        serde_json::json!([])
+    );
+    let _ = w.child.kill();
 }

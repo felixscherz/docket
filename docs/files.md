@@ -40,7 +40,10 @@ requests and docket's answers. A handover adds `{"time", "dir": "out", "note": "
 ```
 
 For a bot, `space.record` is `bot.toml` as JSON, `space.main_session` the main session's ID, and there is no
-`repos`. The same `space` object is what `before_delete` hooks get on stdin.
+`repos`. For a project session, `space.kind` is `project`, `space.record` is `docket.toml` as JSON (`null` when it
+is missing or the project is unreadable), and there is no `repos`
+([specs/project-sessions.md](specs/project-sessions.md)). The same `space` object is what `before_delete` hooks get
+on stdin.
 
 ## Project: `<project>/docket.toml` and `<project>/.docket/`
 
@@ -51,6 +54,9 @@ unreadable.
 
 - `<project>/.docket/workspace-folders`: every folder the project's workspaces have been made in, one absolute,
   canonical path per line; the project's workspaces are the folders in them whose `workspace.toml` names it.
+- `<project>/.docket/sessions/`: the project's own sessions, laid out as in any space: `<id>.toml`, `<id>.jsonl`
+  and `<id>/export.json` ([specs/project-sessions.md](specs/project-sessions.md)). When the project folder is the
+  root of a git working tree, starting a session adds `/.docket/` to its `info/exclude`.
 
 ## Workspace: `<workspace>/.docket/`
 

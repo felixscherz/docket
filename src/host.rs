@@ -193,7 +193,17 @@ pub fn model_of(v: &Value) -> Option<Value> {
     None
 }
 
+/// The space folder of a session's log, `<space>/.docket/sessions/<id>.jsonl`, when it is gone: nothing is written.
+fn space_gone(log: &Path) -> bool {
+    log.ancestors()
+        .nth(3)
+        .is_some_and(|d| !d.as_os_str().is_empty() && space::gone(d))
+}
+
 fn log_entry(path: &Path, dir: &str, message: &Value) {
+    if space_gone(path) {
+        return;
+    }
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -208,6 +218,9 @@ fn log_entry(path: &Path, dir: &str, message: &Value) {
 }
 
 fn log_note(path: &Path, note: &str) {
+    if space_gone(path) {
+        return;
+    }
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -244,9 +257,25 @@ fn cap(caps: &Value, path: &[&str]) -> bool {
 
 pub fn handle_of(id: &str) -> String {
     let all = config::load_user()
-        .map(|c| space::all_session_ids(&c))
+        .map(|c| session_ids(&c))
         .unwrap_or_default();
     crate::names::handle(id, &all)
+}
+
+/// The IDs of every session this `dk serve` holds, whatever its space has become.
+fn held_ids() -> &'static StdMutex<std::collections::HashSet<String>> {
+    static HELD: std::sync::OnceLock<StdMutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Every session ID handles are counted among: those of every available space, and those `dk serve` holds.
+pub fn session_ids(cfg: &config::UserConfig) -> Vec<String> {
+    let mut ids = space::all_session_ids(cfg);
+    ids.extend(held_ids().lock().unwrap().iter().cloned());
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 /// The launcher for a harness in a space: the bot's, the project's, the user's, then the built-in one.
@@ -261,7 +290,7 @@ pub fn resolve_launcher(space: &Space, harness: &str) -> Result<Launcher> {
                 }
             }
         }
-        Kind::Workspace => {
+        Kind::Workspace | Kind::Project => {
             if let Some(p) = &space.project {
                 match config::load_project(p) {
                     Ok(pc) => {
@@ -298,7 +327,7 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
     }
     let own = match space.kind {
         Kind::Bot => config::load_bot(&space.dir)?.harness,
-        Kind::Workspace => match &space.project {
+        Kind::Workspace | Kind::Project => match &space.project {
             // An unreadable project's harness is ignored.
             Some(p) => config::load_project(p).ok().and_then(|pc| pc.harness),
             None => None,
@@ -315,6 +344,9 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
 /// Take a space's lock to start a session. A workspace's lock file is never made again, and its record is read
 /// again after the lock is taken: a missing record or another `id` means it was deleted meanwhile.
 async fn lock_space(space: &Space) -> Result<crate::space::Lock> {
+    if space.kind == Kind::Project {
+        return lock_project(space).await;
+    }
     if space.kind != Kind::Workspace {
         return lock(&space.lock_path(), "the space").await;
     }
@@ -341,20 +373,96 @@ async fn lock_space(space: &Space) -> Result<crate::space::Lock> {
     }
 }
 
+/// Take a project's lock, making `.docket/` when it is missing but never the project folder itself
+/// (docs/specs/project-sessions.md, "Starting and running").
+async fn lock_project(space: &Space) -> Result<crate::space::Lock> {
+    let gone = || {
+        anyhow!(
+            "project {} is unavailable: {} does not exist",
+            space.name,
+            space.dir.display()
+        )
+    };
+    if !space.dir.is_dir() {
+        return Err(gone());
+    }
+    match std::fs::create_dir(space.docket_dir()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(gone()),
+        Err(e) => return Err(e.into()),
+    }
+    // The lock file is made without its folders, so a folder removed meanwhile is not made again.
+    if let Err(e) = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(space.lock_path())
+    {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Err(gone());
+        }
+        return Err(e.into());
+    }
+    let first = crate::space::lock_with(&space.lock_path(), false, crate::space::Wait::Never).await;
+    let res = match first {
+        Err(crate::space::LockError::Held) => {
+            // For tests only: say that this start passed its first check and waits for the lock.
+            if let Some(f) = std::env::var_os("DOCKET_TEST_LOCK_WAITING") {
+                let _ = std::fs::write(f, "");
+            }
+            crate::space::lock_with(&space.lock_path(), false, crate::space::Wait::Ten).await
+        }
+        other => other,
+    };
+    match res {
+        Ok(l) => Ok(l),
+        Err(crate::space::LockError::Missing) => Err(gone()),
+        Err(crate::space::LockError::Held) => {
+            bail!("another command is changing the project; try again")
+        }
+        Err(crate::space::LockError::Other(e)) => Err(e),
+    }
+}
+
 /// The workspace states in which sessions and terminals start (docs/specs/projects.md, "States").
 pub fn starts_in(state: &str) -> bool {
     matches!(state, "active" | "setup_failed")
 }
 
 /// Refuse to start a session (a new one, a resume or a fork) in a workspace whose state does not allow it.
+/// In a project, refuse unless the project is available (docs/specs/project-sessions.md).
 pub fn check_sessions_start(space: &Space) -> Result<()> {
-    if space.kind == Kind::Workspace {
-        let st = space.state();
-        if !starts_in(&st) {
-            bail!("workspace {} is {st}", space.name);
+    match space.kind {
+        Kind::Workspace => {
+            let st = space.state();
+            if !starts_in(&st) {
+                bail!("workspace {} is {st}", space.name);
+            }
         }
+        Kind::Project => space::check_project_available(&config::load_user()?, &space.dir)?,
+        Kind::Bot => {}
     }
     Ok(())
+}
+
+/// In a project folder that is the root of a git working tree, keep `.docket/` out of `git status`.
+async fn exclude_docket(space: &Space) {
+    if space.kind != Kind::Project || !space.dir.join(".git").exists() {
+        return;
+    }
+    let res = async {
+        let exclude = crate::project::info_exclude(&space.dir).await?;
+        crate::project::add_line(&exclude, "/.docket/")?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = res {
+        paths::log(&format!(
+            "warning: could not exclude /.docket/ in {}: {e:#}",
+            space.dir.display()
+        ));
+    }
 }
 
 /// The per-session launcher variables.
@@ -463,7 +571,45 @@ impl Host {
             stderr_tail: Arc::default(),
         });
         map.insert(id.to_string(), s.clone());
+        held_ids().lock().unwrap().insert(id.to_string());
         Ok(s)
+    }
+
+    /// The sessions `dk serve` holds that are not among `found` (the ones read from disk): until it restarts, it
+    /// finds every session it holds, whatever became of its space (docs/specs/project-sessions.md, "When the
+    /// project becomes unavailable").
+    pub async fn held_missing(
+        &self,
+        found: &std::collections::HashSet<String>,
+    ) -> Vec<(Space, SessionRecord)> {
+        let list: Vec<Arc<Sess>> = self.sessions.lock().unwrap().values().cloned().collect();
+        let mut out = Vec::new();
+        for s in list {
+            if !found.contains(&s.id) {
+                out.push((s.space.clone(), s.record().await));
+            }
+        }
+        out.sort_by(|a, b| a.1.created.cmp(&b.1.created).then(a.1.id.cmp(&b.1.id)));
+        out
+    }
+
+    /// A session by ID or handle: in every available space, and among the sessions `dk serve` holds that the disk
+    /// does not show.
+    pub async fn find_session(
+        &self,
+        cfg: &config::UserConfig,
+        id: &str,
+    ) -> Result<(Space, SessionRecord)> {
+        let found: std::collections::HashSet<String> =
+            space::all_session_ids(cfg).into_iter().collect();
+        let mut hits = space::session_hits(cfg, id);
+        hits.extend(
+            self.held_missing(&found)
+                .await
+                .into_iter()
+                .filter(|(_, r)| r.id.starts_with(id)),
+        );
+        space::pick_session(hits, id)
     }
 
     /// The open request of a session as `{rid, method, params}`, or null, without making a runtime for it.
@@ -730,8 +876,13 @@ impl Host {
         caller: &str,
         forked_from: Option<String>,
     ) -> Result<SessionRecord> {
+        if space.kind == Kind::Project {
+            // Checked before the lock too, so a start in an unavailable project makes nothing.
+            check_sessions_start(space)?;
+        }
         let _l = lock_space(space).await?;
         check_sessions_start(space)?;
+        exclude_docket(space).await;
         let r = SessionRecord {
             id: crate::names::new_id(),
             harness: harness.to_string(),
@@ -1780,5 +1931,23 @@ mod lock_tests {
         // With its lock file, the same workspace is locked.
         std::fs::write(dir.join(".docket/lock"), "").unwrap();
         assert!(lock_space(&space).await.is_ok());
+    }
+
+    /// A project's lock never makes the project folder: a missing folder is unavailable; an existing one gets
+    /// `.docket/` and its lock file.
+    #[tokio::test]
+    async fn lock_project_never_makes_the_project_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("proj");
+        let space = crate::space::project_space(&dir);
+        let err = lock_space(&space).await.err().expect("refused");
+        assert!(
+            format!("{err:#}").contains("project proj is unavailable"),
+            "{err:#}"
+        );
+        assert!(!dir.exists(), "the project folder was made");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(lock_space(&space).await.is_ok());
+        assert!(dir.join(".docket/lock").is_file());
     }
 }

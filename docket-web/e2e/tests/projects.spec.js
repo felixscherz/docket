@@ -68,3 +68,51 @@ test('the project tab lists its repositories, and an unreadable project says why
   await view.getByRole('button', { name: 'Reload' }).click();
   await expect(view.getByTestId('project-unreadable')).toContainText('frobnicate');
 });
+
+// docs/specs/project-sessions.md, "The GUI".
+test('New session from the project tab starts a session in the project folder', async ({ page }) => {
+  await page.goto(d.url);
+  await page.getByTestId('project-proj').click();
+  const view = page.getByTestId('project-view');
+  await view.getByTestId('new-project-session').click();
+  const form = view.getByTestId('new-session');
+  await expect(form.getByTestId('harness')).toContainText('Default: fake');
+  await form.getByPlaceholder('Prompt (optional)').fill('hello there');
+  await form.getByRole('button', { name: 'Start session' }).click();
+  await expect(page.getByTestId('chat')).toContainText('echo: hello there');
+  const records = fs.readdirSync(path.join(d.project, '.docket/sessions')).filter((f) => f.endsWith('.toml'));
+  expect(records).toHaveLength(1);
+});
+
+test('a project session sits under its project, above the workspaces, and in Needs you', async ({ page }) => {
+  const id = d.dk(['session', 'new', 'project:proj']);
+  await page.goto(d.url);
+  const row = page.getByTestId(`session-${id}`);
+  await expect(row).toBeVisible();
+  // Above the project's workspaces.
+  const rowBox = await row.boundingBox();
+  const wsBox = await page.getByTestId('ws-w').boundingBox();
+  expect(rowBox.y).toBeLessThan(wsBox.y);
+  const project = page.getByTestId('project-proj');
+  await expect(project.locator('.act')).not.toHaveClass(/waiting|working/);
+  d.dk(['session', 'send', id, 'permission']);
+  // The project's row shows its session waiting.
+  await expect(project.locator('.act.waiting')).toHaveCount(1);
+  await page.getByTestId('needs-row').click();
+  const entry = page.getByTestId('needs-entry');
+  await expect(entry).toContainText('proj · ');
+  await expect(entry).toContainText('Permission: Run rm -rf build');
+  await entry.click();
+  await expect(page.getByTestId('request')).toContainText('Run rm -rf build');
+});
+
+test('the project row ranks a working session above an idle one', async ({ page }) => {
+  d.dk(['session', 'new', 'project:proj']);
+  const busy = d.dk(['session', 'new', 'project:proj']);
+  await page.goto(d.url);
+  const project = page.getByTestId('project-proj');
+  await expect(project.locator('.act')).not.toHaveClass(/waiting|working/);
+  d.dk(['session', 'send', busy, 'sleep 3']);
+  await expect(project.locator('.act.working')).toHaveCount(1);
+  await expect(project.locator('.act')).not.toHaveClass(/working/, { timeout: 10000 });
+});
