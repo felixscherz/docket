@@ -149,7 +149,7 @@ pub fn next_seq() -> u64 {
         .unwrap_or_default()
         .as_micros() as u64;
     let last = LAST
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |l| Some(now.max(l + 1)))
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |l| Some(now.max(l + 1)))
         .unwrap_or(0);
     now.max(last + 1)
 }
