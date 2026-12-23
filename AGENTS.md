@@ -16,7 +16,11 @@ it is inspiration, not something to keep or migrate.
   [project-sessions.md](docs/specs/project-sessions.md) for sessions in a project folder,
   [icons.md](docs/specs/icons.md) for icons of bots and projects,
   [onboarding.md](docs/specs/onboarding.md) for making bots and projects in one step,
-  [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab.
+  [messages.md](docs/specs/messages.md) for messages between sessions (accepted, not built yet),
+  [awareness.md](docs/specs/awareness.md) for how agents know about docket (accepted, not built yet),
+  [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
+  [app.md](docs/specs/app.md) for the Mac app,
+  [instances.md](docs/specs/instances.md) for working on docket in docket (accepted, not built yet).
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
@@ -80,4 +84,14 @@ All of docket's design lives in this repository:
 - **Bot**: a folder with `bot.toml`, a role in `AGENTS.md` and its own memory; a long-lived agent with a main session.
 - **Space**: a workspace or a bot; the folder sessions run in.
 - **Session**: one ACP session in a space.
+- **Message**: text one session, or I, send to an address (a session or `bot:<name>`) with `dk send`; it says who sent
+  it and where to reply.
+- **Note**: the fixed text docket adds to a bot's system prompt, saying that it runs in docket and has `dk`.
 - **Launcher**: the command that starts an ACP agent for a session; a harness is a launcher's name.
+- **Daemon**: the running `dk serve`, which hosts the sessions; `dk`, `dk-web` and the app are its clients.
+  Older specs call it the host.
+- **Instance**: what one daemon owns: its state and configuration folders, and the bots, projects and sessions it knows.
+  `DOCKET_SOCKET` says which daemon a client talks to.
+- **Development build**, **development instance**: a `dk` run from Cargo's target folder, and the instance of its own it
+  uses, one per worktree.
+- **App**: docket's Mac app, which shows the GUI in a window of its own; one client of `dk serve` among others.

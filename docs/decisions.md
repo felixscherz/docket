@@ -224,3 +224,65 @@ From [specs/onboarding.md](specs/onboarding.md), accepted today.
 - **A clone that fails after the access check keeps the project** and the other clones; `dk repo clone` finishes it.
 - **A project made from one URL holds the clone**, and its workspaces are the repository, so a second repository can
   be added later. The project folder is the repository only when I give docket a clone I already have.
+
+## 2026-12-23, messages
+
+From [specs/messages.md](specs/messages.md), accepted today.
+
+- **Messaging is designed now, before the rest of the test drive.** This revises 2026-12-19 ("before the test
+  drive"): without agents that report back, a test drive cannot show whether bots work. Triggers come after it.
+- **A message says who sent it and where to reply**, in a line docket puts before its text. This narrows "docket adds
+  nothing to a session's context" of 2026-12-18. What I type into a chat stays as I typed it.
+- **The sender decides where the reply goes**; without a choice, it comes back to the sender's own conversation.
+- **`dk send` replaces `dk session send`**, for sessions and for bots.
+- **docket does nothing for an agent that is blocked**: it does not reply, and I resolve it. "Needs you" therefore
+  lists every waiting session, also those bots started, without notifying me of them.
+- **A message is delivered at most once, and a failure pauses its queue.** docket does not retry, except once when
+  `dk serve` starts.
+- **The `dk` skill lives in this repository**, versioned with the CLI.
+- **Group chats are a direction, not designed yet**: a session per bot and group, bots waking each other with
+  `@name`, and the skill, not docket, keeping them from going on forever ([open-questions.md](open-questions.md), 11).
+
+## 2026-12-23, the app
+
+From [specs/app.md](specs/app.md), accepted today, after the [spike](spikes/app.md).
+
+- **docket gets a Mac app, with Tauri, around the page we have.** This revises "a web UI for now" in the GUI spec's
+  alternatives. `dk-web` in the browser stays. It is for me only for now, and a phone app is not part of it.
+- **The app starts `dk serve` when none runs, and leaves it running when it quits.** This revises "`dk serve` starts
+  only by hand or as a login service" of 2026-12-18. Still, no command starts it and nothing inside a session does.
+- **The handlers still decide what notifies me.** `dk __notify` hands the event to the app, whose notifications lead to
+  the session.
+- **After I quit the app, notifications lead nowhere again**, as today; an event does not bring the app back. The app
+  opens at login, hidden, so this is rare.
+- **⌘ is the app's, also in a terminal**; every other key reaches the shell. No global shortcut for now.
+
+## 2026-12-23, awareness
+
+From [specs/awareness.md](specs/awareness.md), accepted today.
+
+- **docket tells bots that they run in docket**, with a short fixed note in their system prompt over ACP. This revises
+  "docket adds nothing to a session's context" of 2026-12-18, which the header of messages had already narrowed.
+- **It only ever appends** to a harness's system prompt, and never replaces it.
+- **Only bots get the note, to start with.** Agents in workspaces and project folders have the `dk` skill, and a message
+  from docket makes them aware of it.
+- **A harness that takes no system prompt over ACP gets the note as a file**, named in `DOCKET_NOTE`, which its launcher
+  passes on. The built-in opencode launcher does.
+- **`dk skill` prints the `dk` skill** from the binary, so that a bot can read it where it is not installed.
+
+## 2026-12-23, instances
+
+From [specs/instances.md](specs/instances.md), accepted today.
+
+- **I develop docket in docket.** A `dk` that is installed is my docket; a `dk` run from Cargo's target folder gets an
+  instance of its own, one per worktree, and works only with projects and bots inside it.
+- **The running `dk serve` is called the daemon**, and stays `dk serve`: no separate `docketd`, which would be one more
+  binary to keep at the same version.
+- **`DOCKET_SOCKET` says which daemon a client talks to**, as `DOCKER_HOST` does. Sessions get it instead of the state
+  and configuration folders. A development build follows it only to a daemon of its own build.
+- **`dk serve` may start inside a session of another instance.** This narrows "never inside a session" of 2026-12-18.
+- **`dk serve stop` and `restart` are refused inside the docket they would end**, for bots and terminals too, so only
+  I update my docket, from outside it.
+- **Development instances use the fake agent** unless a real harness is chosen.
+- **It prevents mistakes, not harm**: `cargo install`, `pkill` and copied builds are forbidden in `AGENTS.md` only.
+- **docket's own `docket.toml` is committed**, with generic names only, since this repository is public.

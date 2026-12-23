@@ -113,16 +113,30 @@ on 2026-12-19 in [decisions.md](decisions.md).
   PR link finds the workspace that works on it. How are URLs matched (a PR's URL against its branch, normalised
   forms, GitHub Enterprise hosts)? Are tags the general form, with URLs a kind of tag, and how are they searched?
   Who attaches them: `dk ws new --ref`, bots, the PR poller? Does `ref` in `workspace.toml` become a list?
-- **Telling agents they run in docket.** An agent in a workspace does not know docket started it, so it cannot
-  report a status line or use `dk` unprompted. This comes before a status line per workspace.
-  `dk session show` tells an agent that asks which session it runs in; still open is what makes it ask. A skill is
-  the plan, and how the skill, or a hint, reaches a session is to be worked out.
+- **Telling agents they run in docket**: settled in the [awareness spec](specs/awareness.md). Bots are told in their
+  system prompt; agents elsewhere have the `dk` skill. A status line per workspace is still open, and an agent in a
+  workspace would not report one unprompted.
 - **What is "in flight".** A view of all work in flight (`dk ps`) needs a definition first: open sessions, open PRs,
   workspaces not deleted?
 - **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers
   would implement a search interface of their own; it could become a bridge that onboards outside sessions into
   docket (see 5).
 - **Schedules** go with triggers.
+
+## 11. Group chats
+
+I want a chat with several bots, for example of different projects for a cross-project task, where I choose whether a
+message goes to one bot or to all, and they reply into the chat. Orca has this. It would build on
+[specs/messages.md](specs/messages.md), as an address `group:<name>`. Open:
+
+- **Directions so far** (2026-12-23, not yet designed): a bot takes part with a separate session per group. A bot wakes
+  another by tagging it in its reply, `@other-bot`, as in Slack or Teams; a reply without a tag wakes nobody.
+- **No limit in docket on bots waking each other.** The skill tells bots to tag another only when they need an answer
+  from it or need it to act. To revisit if bots still keep each other going.
+- What does a tagged bot get: only the reply that tags it, or everything in the chat since it was last woken?
+- Does a bot's session for a group start empty, with the bot's role and memory, or as a fork of its main session?
+- What counts as a tag: only names of members, and not in code (`@property`)? Does `@all` exist for bots?
+- Where does a group live, as a file, and can a bot create one?
 
 ## Next steps
 

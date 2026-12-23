@@ -1,0 +1,200 @@
+# The app: docket on the Mac
+
+Status: Accepted
+Date: 2026-12-23
+
+A Mac app that shows docket's GUI in a window of its own, brings me to what needs me from a notification, and
+can be used from the keyboard. It builds on [gui.md](gui.md) and [spaces.md](spaces.md).
+The spike behind it is [spikes/app.md](../spikes/app.md).
+
+## Background
+
+The GUI is a page in the browser, served by `dk-web`. Three things get in the way of using it all day:
+
+- **A notification leads nowhere.** `dk __notify` shows it through `osascript`, so clicking it cannot open the
+  session that waits. I have to find the browser tab, then the session.
+- **The browser owns the keyboard.** ⌘W, ⌘T and ⌘1 to ⌘9 act on the browser's tabs, not docket's.
+- **Starting takes two processes and a URL.** `dk serve` and `dk-web` each need a terminal.
+
+## Goals and non-goals
+
+Goals:
+
+- From a notification, one click brings me to the session that needs me.
+- I can switch, open and close things without the mouse.
+- Opening the app is all it takes to use docket; it uses a `dk serve` that already runs.
+
+Non-goals:
+
+- **A phone app**, other platforms, and connecting to a `dk serve` on another machine.
+- **Distribution to others**: signing with a developer account, notarizing, automatic updates.
+- **A second GUI.** The page stays one codebase, and `dk-web` in the browser stays.
+- An embedded browser and diff tabs. [decisions.md](../decisions.md) lets them be revisited once there is an app;
+  they are not part of it.
+- Answering a request from the notification itself.
+
+## Success criteria
+
+- With the window closed, a permission request of a session I started shows a notification; clicking it shows that
+  session's chat with the request.
+- After a request is answered anywhere, the app's notification for it is gone.
+- After a login, opening the app gives a working GUI, and a session started in it finds the same harnesses as one
+  started from a terminal.
+- Quitting the app does not interrupt a session.
+- I can get from any tab to any session, and answer what waits, with the keyboard only.
+
+## Reasoning
+
+- **Tauri around the page we have.** It is Rust like the rest, uses the system's WebKit, and needs no second UI.
+- **The handlers still decide what notifies me.** Notifications are `[[on]]` handlers in my configuration, filtered by
+  `started_by`. An app that chose its own events would be a second rule beside them, and notify twice. So the app is
+  a better way for `dk __notify` to show an event, and nothing else.
+- **`dk serve` stays a process of its own.** Sessions must survive a crash, an update or quitting of the app.
+- **The page gets no access to the Mac.** It shows text written by agents, so the app calls the page, and what the page
+  can ask of the app is a fixed, harmless list.
+- **After I quit the app, a notification is only a text again.** Quitting is deliberate, so an event does not bring the
+  app back. Opening at login keeps that case rare.
+
+## Alternatives considered
+
+- **Safari's "Add to Dock".** Almost no work, but it cannot start `dk serve` and gives no shortcuts of docket's own.
+- **Electron.** One engine everywhere and a strong embedded browser, but it adds Node and its own Chromium to a Rust
+  project. Worth another look if the embedded browser becomes the point.
+- **SwiftUI or a Rust-native UI.** The page, the chat and the office would be written and kept a second time.
+- **Tauri's notification plugin.** It reports clicks, but cannot withdraw a notification on macOS.
+- **The app watches events and notifies by itself.** Simpler, but a second rule beside the handlers.
+- **`dk serve` as a login service only.** It would run before the app is opened, but needs setting up, and the app
+  must cope without it anyway.
+- **`dk __notify` opens the app when it is not running.** Every notification would lead somewhere, but the app would
+  come back each time I quit it.
+- **An installed Chromium web app with web notifications.** Little native code, but something must still start
+  `dk serve`, and its shortcuts were not tested.
+- **`dk serve` inside the app's process.** One process less, but quitting the app would end every session.
+
+## Design
+
+### The primitives
+
+- **The app** (new): the Mac application `docket`, a client of `dk serve` that shows the page. The crate is
+  `docket-app`, which depends on `docket` and `docket-web`; neither depends on it.
+- Everything else keeps its name and meaning. The app adds no operation to the core.
+
+### `dk serve` and the app (NORMATIVE)
+
+- When it opens, the app connects to the `dk serve` that answers on `dk.sock`. When none does, it starts one, with the
+  environment of my login shell and detached from the app.
+- Quitting the app leaves `dk serve` running, whoever started it. The menu has "Quit and Stop dk serve", which names
+  the sessions that are working or waiting and asks first.
+- When `dk serve` stops while the app is open, the app does not start it again by itself. The page's banner says that
+  it stopped, and has a "Start" button in the app.
+- When `dk serve` does not start, the window says so, with the end of `serve.log` and "Try again".
+- The app refuses to start when `DOCKET_SESSION` is set, as `dk serve` and `dk-web` do.
+- This revises "`dk serve` starts only by hand or as a login service" (decisions.md, 2026-12-18). It still holds
+  that no command starts it, and nothing inside a session does.
+
+- When the running `dk serve` is of another build than the app, the app says so and offers to restart it, naming the
+  sessions that are working or waiting. It goes on working with it as far as it can.
+
+Guidance: the environment is read once per start from `$SHELL -l -i`, with a time limit, after which `dk serve` is
+started with the app's own environment and the window says so. The app carries the `dk` it was built with.
+The "Start" button is a link the app catches (see "The window and the page"). To compare builds, `dk serve` says its own in
+the answer to `ping`; one that does not say it is another build.
+
+### Notifications (NORMATIVE)
+
+- `dk __notify` offers its event to the app over a socket in the state folder, `app.sock` (mode 0600). The app answers
+  `handled` when it showed the event or left it out by a rule below, and `dk __notify` is done. When there is no app,
+  no answer within a second, or no permission, `dk __notify` shows the event through `osascript`, as today. The app
+  shows nothing for an offer whose sender has gone. So a handler needs no change, once the `dk` it names is current.
+- A notification names the space and what happened. For `session.waiting` it says what is asked.
+- Clicking it brings the window to the front, also when it was closed, and opens the session's chat. Clicking one
+  that is left from before the app quit opens the app and does the same. An event without a session opens
+  "Needs you". When the session is gone, "Needs you" opens and says so.
+- A session has at most one notification for `session.waiting` and `session.done` together; a new one replaces it.
+  - One for `session.waiting` is not shown when the session no longer waits, and is withdrawn once it does not.
+  - One for `session.done` is withdrawn when the session starts another turn.
+  - Both are withdrawn when I look at the session's chat, and when the session ends.
+  - When the app opens, it withdraws those that no longer hold.
+- A `notify` event has a notification of its own, withdrawn when I click it or dismiss it in "Needs you".
+- No notification is shown for the session whose chat is in the active tab of the focused window.
+- The number on the icon in the Dock is the number on "Needs you". What "Needs you" lists is not decided here
+  ([gui.md](gui.md), [messages.md](messages.md)).
+- The app asks for permission the first time it opens. While it has none, "Needs you" says that notifications are
+  off, with a button to the system's settings.
+- The app opens at login, hidden, unless I turn that off in its menu.
+
+### Keyboard
+
+NORMATIVE. Every shortcut is an item in the app's menu, uses ⌘, and works while a terminal or a text box has the
+focus, so keys without ⌘ always reach the shell.
+
+| Shortcut | What it does |
+| --- | --- |
+| ⌘K | Go to: type part of a name, choose a bot, project, workspace, session or terminal |
+| ⌘J | Go to the next entry of "Needs you" |
+| ⌘1 to ⌘8, ⌘9 | the tab at that place, the last tab |
+| ⌘⇧[ and ⌘⇧] | the tab to the left, to the right |
+| ⌘W, ⌘⇧W | close the tab (the window, when no tab is open), close the window |
+| ⌘T | New session in the space of the current tab |
+| ⌘⇧T | New terminal in the space of the current tab |
+| ⌘0 | "Needs you" |
+
+- NORMATIVE. An open request can be answered with the keyboard alone. It takes the focus when I come to its chat by
+  ⌘J or a notification, and ⌘J in a chat that waits focuses its request. For options, the arrow keys choose and Enter
+  answers; nothing is chosen beforehand, so a stray Enter answers nothing. In a form, Tab reaches every field and
+  button, also in WebKit, where it skips buttons by default.
+- Guidance: the terminal library takes ⌘ keys for itself today. A listener in front of it keeps all but ⌘C and ⌘V from
+  it, without preventing them ([spikes/app.md](../spikes/app.md)).
+- The page has one function per command, which the menu calls. In the browser, "Go to" also opens with ⌘K.
+
+### The window and the page
+
+- NORMATIVE. Closing the window hides it; the app stays in the Dock, and clicking it there shows the window again.
+- NORMATIVE. The window shows only docket's page. A link to anywhere else opens in my browser.
+- NORMATIVE. The page has no access to the app's native functions. It can ask for two things, through links the app
+  catches: start `dk serve`, and open the notification settings. The same links in an agent's text do nothing.
+- Guidance: `docket-web` becomes a library with the `dk-web` binary on top, and the app runs that bridge in its own
+  process, with the security of gui.md unchanged. It uses a fixed port other than 7766, since the page's open tabs
+  are stored per address, and any free port when that one is taken.
+
+### Building and installing
+
+- NORMATIVE. One command in the repository builds the app and installs it in `~/Applications`, signed ad hoc. macOS
+  gives no notifications to an app in a temporary folder. It installs the `dk` of the same build too.
+- NORMATIVE. `cargo build --workspace` and `cargo install` for `dk` and `dk-web` need nothing new. The app is built
+  and tested apart, on macOS.
+
+- Once [instances.md](instances.md) is built: an app run from a target folder uses its development instance, with a
+  bundle identifier of its own, so it never takes over my docket or its notifications.
+
+### What this changes in other specs
+
+These change when the part is built:
+
+- spaces.md, "The host": the app too may start `dk serve`.
+- gui.md: `docket-web` is a library with the `dk-web` binary; the shortcuts and the keys of a request; WebKit as a
+  second browser in the page's tests.
+- files.md: `app.sock`.
+- `AGENTS.md`: the crate, and how the app is built and tested.
+
+### How it is verified
+
+- `dk serve`, `app.sock` and the choice of `osascript`: Rust tests, with a stub in place of macOS's notifications and
+  `osascript`.
+- The commands and the request card's keys: Playwright tests of the page, in Chromium and in WebKit.
+- By hand, since macOS offers no other way: the permission, a banner, a click with the window open, closed and the
+  app not running, and every shortcut with a terminal focused. The list is kept with the app.
+
+## Revisit when
+
+- I still get `osascript` notifications often, or miss some, or get them twice.
+- WebKit keeps breaking what works in Chromium, or the terminal is worse than in the browser.
+- I want an embedded browser: Tauri's support for several webviews in a window is still marked unstable.
+- Others are to install it, or `dk serve` runs on another machine.
+- I often find `dk serve` stopped after a login, which argues for a login service.
+
+## Open questions
+
+- **Does the permission survive a rebuild?** An ad-hoc signature changes with each build. If it does not, the
+  install command signs with a certificate made once on this Mac.
+- **Why does a click in the office sometimes miss in WebKit?** Holds up nothing; found and fixed while building.

@@ -1,0 +1,3 @@
+{ "productName": "docket-spike", "version": "0.0.0", "identifier": "dev.docket.spike",
+  "build": { "frontendDist": "dist" }, "app": { "windows": [], "security": { "csp": null } },
+  "bundle": { "active": false, "icon": ["icons/icon.png"] } }
