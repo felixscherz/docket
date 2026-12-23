@@ -260,7 +260,7 @@ fn notify_and_handler_failures_and_timeouts() {
 #[test]
 #[cfg(target_os = "macos")]
 fn default_handlers_are_written_with_a_new_config() {
-    let e = Env::serving();
+    let e = Env::serving_installed();
     std::fs::remove_file(e.config_path()).unwrap();
     let p = e.root().join("proj");
     std::fs::create_dir_all(&p).unwrap();

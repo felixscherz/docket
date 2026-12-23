@@ -260,3 +260,10 @@ None that hold up building. It builds on "Finding `dk`" of messages.md, which mu
   starter configuration and default folders also when the folder variables are set; containment for
   `.docket/workspace-folders` and `workspace.toml`, and what one repository outside does to its project; the bar in an
   installed `dk-web`. The spec was silent or unclear on each.
+- 2026-12-23, while building. Adaptations, none of which changes the design:
+  - `instance.toml` also has `target`, the target folder of a development build, so that an installed `dk` knows a
+    development instance without looking at the build.
+  - `dk ws rm <path>` takes any workspace's folder, so a development build checks it like an added one.
+  - A development instance's folder and `source` are made when something is first written there, not when it is only
+    asked about: `dk serve status` makes nothing.
+  - The name of a development instance is shown without its hash.

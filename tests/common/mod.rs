@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 pub struct Env {
     pub tmp: tempfile::TempDir,
     pub serve: Option<Child>,
+    /// The `dk` to run: Cargo's, which is a development build, or an installed one.
+    pub bin: PathBuf,
 }
 
 pub struct Out {
@@ -70,6 +72,16 @@ fn answers(sock: &Path) -> bool {
         && BufReader::new(s).read_line(&mut line).is_ok_and(|n| n > 0)
 }
 
+/// A program at another path. It runs once here, since macOS checks each new copy when it first runs, which can take
+/// longer than the tests' short timeouts.
+pub fn copy_program(from: &Path, to: &Path) {
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to).unwrap();
+    }
+    let o = Command::new(to).arg("--version").output().unwrap();
+    assert!(o.status.success());
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git")
         .args(args)
@@ -115,12 +127,45 @@ impl Env {
         std::fs::write(&p, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Env { tmp, serve: None }
+        Env {
+            tmp,
+            serve: None,
+            bin: dk_bin(),
+        }
+    }
+
+    /// Run a `dk` outside Cargo's target folder, as an installed one.
+    pub fn use_installed(&mut self) {
+        self.bin = self.installed("dk", &dk_bin());
+    }
+
+    pub fn installed(&self, name: &str, from: &Path) -> PathBuf {
+        let dir = self.root().join("installed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join(name);
+        copy_program(from, &to);
+        to
     }
 
     /// A fresh environment with `dk serve` running and the fake launcher as the default harness `fake`.
     pub fn serving() -> Env {
+        Env::new().serve_fake()
+    }
+
+    /// `new` with an installed `dk`.
+    pub fn new_installed() -> Env {
         let mut e = Env::new();
+        e.use_installed();
+        e
+    }
+
+    /// `serving` with an installed `dk`, whose defaults are not a development instance's.
+    pub fn serving_installed() -> Env {
+        Env::new_installed().serve_fake()
+    }
+
+    fn serve_fake(self) -> Env {
+        let mut e = self;
         e.write_config(&format!(
             "bots = []\nprojects = []\nharness = \"fake\"\n[launchers]\nfake = {{ acp = [\"{l}\"], tui = [\"{l}-tui\"] }}\n",
             l = e.launcher().display()
@@ -160,7 +205,7 @@ impl Env {
     }
 
     fn base_cmd(&self, cwd: &Path) -> Command {
-        let mut c = Command::new(dk_bin());
+        let mut c = Command::new(&self.bin);
         let root = self.root();
         c.current_dir(cwd)
             .env("HOME", root.join("home"))
@@ -233,9 +278,10 @@ impl Env {
         self.wait_for_serve();
     }
 
+    // Long, since macOS checks each new copy of a program when it first runs.
     fn wait_for_serve(&self) {
         let sock = self.root().join("state/dk.sock");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             if answers(&sock) {
                 return;

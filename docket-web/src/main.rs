@@ -47,7 +47,12 @@ struct App {
 
 fn main() {
     let cli = Cli::parse();
-    docket::instance::init(docket::instance::Role::Client);
+    if let Err(e) = docket::instance::init(docket::instance::Role::Client)
+        .and_then(|_| docket::instance::make_folder())
+    {
+        eprintln!("dk-web: {e:#}");
+        std::process::exit(1);
+    }
     if std::env::var("DOCKET_SESSION").is_ok_and(|s| !s.is_empty()) {
         eprintln!("dk-web: dk-web refuses to start inside a session");
         std::process::exit(1);
@@ -103,6 +108,8 @@ async fn run(cli: Cli) -> Result<()> {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             _ = term.recv() => {}
+            // Open pages would hold a graceful stop up.
+            _ = docket::instance::source_gone() => std::process::exit(0),
         }
     };
     axum::serve(listener, router)

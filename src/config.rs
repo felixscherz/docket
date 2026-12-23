@@ -309,6 +309,9 @@ fn check_project(
         .map(|n| (n.clone(), pc.checkout(n)))
         .collect();
     check_checkouts(&pairs)?;
+    if let Some(why) = outside_in(dir, pc) {
+        return Err(why);
+    }
     for name in pc.repos.keys() {
         let p = pc.repo_path(dir, name);
         if p.exists() && !is_missing_or_empty(&p) && !(p.is_dir() && is_clone(&p)) {
@@ -353,6 +356,10 @@ impl UserConfig {
             NewIn::Bots => ("bots_dir", &self.bots_dir, BOTS_DIR),
             NewIn::Projects => ("projects_dir", &self.projects_dir, PROJECTS_DIR),
         };
+        let instance = crate::instance::current();
+        if let (None, Some(dev)) = (set, &instance.dev) {
+            return Ok(dev.folder.join(key.trim_end_matches("_dir")));
+        }
         let s = set.as_deref().unwrap_or(default);
         let p = crate::paths::expand_tilde(s);
         if !p.is_absolute() {
@@ -377,6 +384,10 @@ fn read_toml<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T> {
 }
 
 pub fn load_user() -> Result<UserConfig> {
+    // A development build never runs on the defaults of an installed docket.
+    if crate::instance::current().dev.is_some() && !crate::paths::user_config().exists() {
+        edit_user_config(|_| Ok(()))?;
+    }
     read_toml(&crate::paths::user_config())
 }
 
@@ -423,8 +434,45 @@ pub fn builtin_launcher(harness: &str) -> Option<Launcher> {
     }
 }
 
+/// Why a development build leaves a project alone: a clone or workspace folder its `docket.toml` names is outside the
+/// instance.
+pub fn outside_in_project(dir: &Path) -> Option<String> {
+    crate::instance::current().dev.as_ref()?;
+    let s = std::fs::read_to_string(dir.join("docket.toml")).ok()?;
+    outside_in(dir, &toml::from_str(&s).ok()?)
+}
+
+fn outside_in(dir: &Path, pc: &ProjectConfig) -> Option<String> {
+    pc.repos
+        .keys()
+        .map(|n| (format!("repos.{n}"), pc.repo_path(dir, n)))
+        .chain(std::iter::once((
+            "workspaces".into(),
+            pc.workspaces_dir(dir),
+        )))
+        .find_map(|(key, p)| Some(format!("{key}: {}", crate::instance::outside(&p)?)))
+}
+
+/// The user configuration of a development instance (docs/specs/instances.md): the fake agent, no notifications, and
+/// everything in the instance.
+fn development_config(dev: &crate::instance::Dev) -> String {
+    let folder = |n: &str| toml_edit::value(dev.folder.join(n).display().to_string());
+    format!(
+        "# The configuration of a development docket. See docs/specs/instances.md.\n\
+         bots = []\nprojects = []\n\n\
+         bots_dir = {}\nprojects_dir = {}\n\n\
+         # The fake agent of docket's tests; claude and opencode are there too.\n\
+         harness = \"fake\"\n\n[launchers]\nfake = [\"dk\", \"__fake-agent\"]\n",
+        folder("bots"),
+        folder("projects")
+    )
+}
+
 /// The text of a new user configuration. On macOS it holds the default notification handlers.
 pub fn default_user_config() -> String {
+    if let Some(dev) = &crate::instance::current().dev {
+        return development_config(dev);
+    }
     let mut s = String::from(
         "# docket's user configuration. See docs/specs/spaces.md.\n\
          bots = []\nprojects = []\n\n",
@@ -485,6 +533,7 @@ fn edit_user_config(f: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>) -
     static EDITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = EDITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::paths::user_config();
+    crate::instance::make_folder()?;
     let text = match std::fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => default_user_config(),
