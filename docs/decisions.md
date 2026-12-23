@@ -1,0 +1,141 @@
+# Decisions
+
+Decisions about the problem space, with the reasoning behind each.
+A decision is revised by a later dated entry, not silently edited.
+
+## 2026-12-18
+
+- **Bots are the main way I work with the ADE.**
+  Using Orca, I mostly talked to bots while they orchestrated agents in the background.
+  That kept my attention on what matters and hid the underlying tasks from me.
+  This experience outweighs the lessons from Persistent Agents, beehive and Brigade.
+  Those lessons now shape how bots are designed (see [bots.md](research/bots.md#lessons-from-my-earlier-tools)),
+  not whether they exist.
+
+- **No goal primitive.**
+  The workspace is the unit of isolated work, made from a project. What a piece of work is for, and when it is done,
+  is recorded by another mechanism, still open.
+  docket's `GOAL.md` was weak because it is really a brief for agents, not a record for me.
+  What docket does well, and what carries over, is creating workspaces from a project.
+
+- **Agents are hosted over ACP only.**
+  Claude Code needs an adapter, and that is accepted.
+  Per-harness interfaces will stop being a differentiator: ACP covers most agents, and Microsoft's
+  Agent Host Protocol (AHP) is working on several clients sharing one agent session.
+
+- **Per-harness adapters are allowed for discovery only.**
+  When I drop into a workspace and start a harness's TUI there, a harness-specific adapter may let the ADE learn about
+  that session (that it exists, its state, its transcript). Hosting and driving sessions stays ACP.
+
+- **Cards are inspiration, not a feature.**
+  Infinitary's cards show that agents can reach me through something richer than chat messages.
+  The question kept is how agents communicate with me beyond chat; building a card system is not a goal.
+
+- **Absorption is a filter for every responsibility.**
+  Before building a part, ask whether a harness or model will do it soon.
+  What lasts: the view across harnesses and projects, my attention, multi-repo workspaces from a shared definition,
+  configuration I own as files, and workspace lifecycle (create and tear down).
+
+## 2026-12-18, from the bots conversation ([bots.md](research/bots.md))
+
+- **Bots orchestrate fully.** A bot creates a workspace, briefs agents and starts them, and follows the work.
+  The bot that created a workspace, together with the ticket, is the record of why it exists.
+- **Every session has a counterpart**, a bot or me, and the agent's questions and permission requests go to it.
+  A bot answers them or escalates to me. (First said per workspace; see the typical-day entry below.)
+- **Authority is per bot and widens over time**: acting as me elsewhere, creating workspaces, starting agents, merging.
+- **Merge policy is by risk and belongs to the project**, not the bot.
+- **Bots start on their own** through triggers: schedules, external events, messages from other bots, and me.
+- **Bots use my credentials by default, their own where possible**, with optional disclosure that a bot wrote something.
+- **Bots and agents coordinate through messages over a CLI**, with large messages passed as pointers to files.
+  This revises "agents should talk through tasks, not messages": I bet on models getting better at coordinating.
+- **A bot is a folder with a main session and threads.** The main chat is compacted in the background,
+  can be compacted or cleared by hand, and the bot's written memory carries it across.
+- **Mechanisms in the ADE, behaviour in skills.** Catching up, summaries and briefing are skills on top.
+- **Notifications are built in** (a bot needs me, an agent finished or is blocked), worked through as a stack.
+- **Bots may tear down workspaces**, including ones I created.
+- **Notifications can be turned off per session** (first said per workspace, revised the same day once a workspace
+  could be shared by me and a bot). A bot's sessions have them off; the bot hears from its agents through messages.
+- **Teardown deletes, even with unpushed or untracked work.** Revises docket's "refuse while work could be lost".
+- **Where a trigger lands is configured per trigger**: a new thread, or an existing conversation (for chat messages).
+
+## 2026-12-18, from the typical day ([days.md](research/days.md))
+
+- **Agents run on machines other than my laptop**, so long-running work survives the laptop closing,
+  and I can talk to bots from my phone.
+- **Bots are many and cheap, and need no project.**
+- **The counterpart is per session.** I and a bot can work in one workspace at once.
+- **Handoff is telling a bot to drive work in a workspace**: it may drive existing sessions or start new ones.
+- **My laptop hosts workspaces too.** The first experiments run on one machine,
+  but the design assumes several machines from the start.
+- **A bot without a project is just a bot.** The ADE does not treat non-code bots (the lunch-spot example) differently;
+  a bot's reach comes from its own configuration, not from a project.
+
+## 2026-12-18, from the vision ([vision.md](vision.md))
+
+- **For me first, with nothing ruling out a team later.**
+- **No rebuilt editor, diff viewer or file browser.**
+- **Outside events come in through the ADE's CLI** (later a webhook) and fire a configured trigger.
+  Outgoing integrations are a bot's MCP servers and CLI tools, not part of the ADE.
+- **The forge is the one built-in integration**: PRs created and merged, with links, through `gh` or `glab`,
+  with forge and host set per project.
+- **Configuring harnesses is a non-goal.** The ADE copies configuration into workspaces and launches agents as a project says;
+  logging in to providers and harness setup stay with the harness.
+- **Trust over micromanagement.** A bot filters what reaches me.
+- **Build on AHP or something like it**, extending or implementing it ourselves if needed. The protocol is not where the ADE differs.
+- **Bots act fully, whatever woke them.** A bot with an outside trigger is scoped by whoever creates it.
+  Revises the open question on the "lethal trifecta" in [open-questions.md](open-questions.md).
+- **Sandboxing belongs to the workspace** *(direction, needs design)*: how a project creates workspaces decides whether
+  a workspace is a sandbox and how its agent is launched inside it.
+- **An overview of work in flight, organized by project**: each project lists its workspaces with their state.
+- **A bot is fully described by files**, so bots can set up other bots.
+
+## 2026-12-18, from the AHP spike ([spikes/ahp.md](spikes/ahp.md))
+
+- **A bot's threads are separate sessions**, one of them marked by the ADE as the main session. No multiple chats per session needed.
+- **A bot thread may start empty or as a fork of the main session** (ACP `session/fork`, works with opencode and Claude Code).
+
+## 2026-12-18, from the spaces design (docket branch `ade`, `docs/specs/spaces.md`)
+
+- **The ADE is docket's next version**, on the branch `ade`, taking over the repository; `dk` stays the command.
+- **Workspaces and bots share one mechanism** (a space: a folder with sessions and a launcher).
+- **Bots live anywhere and are found through an inventory** of paths and globs; projects too.
+- **A bot's role is its `AGENTS.md`**; memory is not guarded against concurrent edits.
+- **Harness per session**, with a project default; one harness per project is dropped.
+- **Launchers are commands run with `DOCKET_*` environment variables**, not placeholders.
+- **Deleting exports every session and runs `before_delete` hooks**; a failure stops the delete until `--force`.
+- **`dk bot rm` keeps the bot's folder** unless `--delete`.
+- **Clean break from docket's goals**; no migration.
+
+## 2026-12-18, from reviewing the spaces spec
+
+- **Counterparts are dropped.** A session records who started it (`started_by`, inherited through `DOCKET_STARTED_BY`);
+  agents decide whom to ask, and docket has no routing rule.
+- **Notifications are only event handlers**, filterable by `started_by`, plus explicit `dk notify`.
+  Defaults on macOS use `osascript`.
+- **The `ade` branch starts from nothing but the spec and vision**; the goal-based docket stays on `main`.
+- **`dk serve` starts only by hand or as a login service**, never from a command and never inside a session,
+  and clears identity variables at start. Creation and deletion run in it, so an agent can delete its own workspace.
+- **Sessions are logged by docket as JSONL** (all ACP messages, replay on load skipped); the log is the conversation
+  in exports.
+- **After a crash, sessions are `interrupted` and resume on the next send**; a bot's ended or failed main session
+  is replaced on the next start or message.
+- **A project exists only through the inventory**; a bot never picks a default project.
+- **Forks get a process of their own** (fork, close, load elsewhere), confirmed by a spike on both harnesses.
+- **docket adds nothing to a session's context**: no system prompt, instructions or MCP servers; skills come later.
+- **Configuration is re-read on every use**, so edits (later from a GUI) apply at once; a setting that needs a restart
+  says so.
+
+## 2026-12-18, from the chat and TUI spikes
+
+- **No built-in chat.** `dk acp` lets ACP clients (Toad, CodeCompanion, Zed) attach to hosted sessions; it passes
+  nothing from the client through, and does not support mode, model or config changes on shared sessions.
+- **Handing a session to its harness's TUI is a one-way escape hatch.** docket releases the session for good and
+  never takes it back; work taken into a TUI is finished there. Notification hooks for TUIs live in launcher scripts,
+  not in docket.
+
+## 2026-12-19, the GUI
+
+- **The GUI includes chat**, reversing "No built-in chat" for the GUI. The core (`dk serve`, the CLI, `dk acp`)
+  is unchanged; the GUI (`dk-web`, a separate crate and process, a web UI on localhost) is one client of the core
+  among others, with bots and projects in a sidebar, chats in tabs, and a "needs you" view.
+  The design is docket's `docs/specs/gui.md`.

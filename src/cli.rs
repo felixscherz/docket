@@ -25,6 +25,11 @@ enum Cmd {
     },
     /// Make this folder a project and add it to the inventory.
     Init,
+    /// Projects.
+    Project {
+        #[command(subcommand)]
+        cmd: ProjectCmd,
+    },
     /// Repositories of a project.
     Repo {
         #[command(subcommand)]
@@ -47,6 +52,8 @@ enum Cmd {
     },
     /// Send a notification (a `notify` event) from the caller.
     Notify { text: Vec<String> },
+    /// Stream snapshots of every bot, workspace and session, and every event, as JSON lines.
+    Watch,
     /// An ACP agent on stdio that attaches to sessions hosted by dk serve.
     Acp {
         /// A session ID or handle, bot:<name>, or a workspace slug.
@@ -58,6 +65,12 @@ enum Cmd {
     FakeAgent,
     #[command(name = "__notify", hide = true)]
     NotifyMac,
+}
+
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// List every project with its repositories, workspaces and live sessions.
+    Ls,
 }
 
 #[derive(Subcommand)]
@@ -213,6 +226,23 @@ fn print_data(v: &Value) {
     }
 }
 
+/// `dk watch`: print the stream until `dk serve` stops.
+fn watch() -> Result<i32> {
+    use std::io::{BufRead, Write};
+    let mut stream = crate::client::connect()?;
+    let mut line = serde_json::to_vec(&json!({"op": "watch", "ctx": crate::client::ctx()}))?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    let mut out = std::io::stdout().lock();
+    for l in std::io::BufReader::new(stream).lines() {
+        let Ok(l) = l else { break };
+        if writeln!(out, "{l}").and_then(|_| out.flush()).is_err() {
+            break;
+        }
+    }
+    Ok(0)
+}
+
 fn simple(req: Value) -> Result<i32> {
     print_data(&request(req)?);
     Ok(0)
@@ -226,9 +256,11 @@ fn run(cli: Cli) -> Result<i32> {
             cmd: RepoCmd::Add { url, project },
         } => simple(json!({"op": "repo_add", "url": url, "project": project})),
         Cmd::Ws { cmd } => ws(cmd),
+        Cmd::Project { cmd } => project(cmd),
         Cmd::Bot { cmd } => bot(cmd),
         Cmd::Session { cmd } => session(cmd),
         Cmd::Notify { text } => simple(json!({"op": "notify", "text": text.join(" ")})),
+        Cmd::Watch => watch(),
         Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
         Cmd::FakeAgent => Ok(crate::fake_agent::run()),
         Cmd::NotifyMac => Ok(crate::events::notify_mac()),
@@ -369,6 +401,43 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             project,
             force,
         } => simple(json!({"op": "ws_rm", "slug": slug, "project": project, "force": force})),
+    }
+}
+
+fn project(cmd: ProjectCmd) -> Result<i32> {
+    match cmd {
+        ProjectCmd::Ls => {
+            let v = request(json!({"op": "project_ls"}))?;
+            for p in v.as_array().cloned().unwrap_or_default() {
+                let name = p["name"].as_str().unwrap_or("?");
+                let path = p["path"].as_str().unwrap_or("");
+                match p["status"].as_str() {
+                    Some("ok") => {
+                        let repos: Vec<&str> = p["repos"]
+                            .as_array()
+                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default();
+                        let repos = if repos.is_empty() {
+                            "-".to_string()
+                        } else {
+                            repos.join(",")
+                        };
+                        println!(
+                            "{name:<16} {path}  repos {repos}  workspaces {}  sessions {}  harness {}",
+                            p["workspaces"],
+                            p["sessions"],
+                            p["harness"].as_str().unwrap_or("-")
+                        );
+                    }
+                    st => println!(
+                        "{name:<16} {path}  {}: {}",
+                        st.unwrap_or("?"),
+                        p["reason"].as_str().unwrap_or("")
+                    ),
+                }
+            }
+            Ok(0)
+        }
     }
 }
 

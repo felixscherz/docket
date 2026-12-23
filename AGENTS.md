@@ -11,9 +11,25 @@ it is inspiration, not something to keep or migrate.
 
 - [docs/vision.md](docs/vision.md): what docket is for, where it is going, and what it will not do.
   Read it before designing a feature and whenever a task raises a question of scope.
-- [docs/specs/](docs/specs/): the designs to build, starting with [spaces.md](docs/specs/spaces.md).
-- The research and decisions behind the vision are in `~/workspaces/personal/what-are-ades/docs/`.
-  Read them when a spec's reasoning is not enough.
+- [docs/specs/](docs/specs/): the designs to build: [spaces.md](docs/specs/spaces.md) for the core,
+  [gui.md](docs/specs/gui.md) for the GUI.
+- [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
+  Read it when a spec's reasoning is not enough.
+- [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
+
+## Where documents go
+
+All of docket's design lives in this repository:
+
+- `docs/vision.md`: changes only with my approval, in its own commit.
+- `docs/decisions.md`: a decision is added as a new dated entry; one that revises an earlier entry says so,
+  and earlier entries are not edited.
+- `docs/open-questions.md`: questions still open; a question that gets settled moves to `decisions.md` or a spec.
+- `docs/specs/<slug>.md`: designs to build.
+- `docs/research/`: the dated background the ADE started from; not kept up to date.
+- `docs/spikes/<name>.md`, with code and logs in `spikes/<name>/`: experiments and what they showed.
+  This repository is public: in committed logs, replace private paths with `$SCRATCH` and `~`, and leave out
+  traces that record my own configuration.
 
 ## Building from a spec
 
@@ -37,7 +53,11 @@ it is inspiration, not something to keep or migrate.
 
 ## Build and test
 
-- Rust, with the stable toolchain from `rust-toolchain.toml`: `cargo build`, `cargo test`, `cargo clippy --all-targets`.
+- Rust, with the stable toolchain from `rust-toolchain.toml`, in a Cargo workspace: the core `docket` at the root
+  (`dk`), and the GUI `docket-web/` (`dk-web`), which depends on the core and never the other way round.
+  `cargo build --workspace`, `cargo test --workspace`, `cargo clippy --workspace --all-targets`.
+- The GUI's page is Preact with htm, vendored in `docket-web/web/vendor/` (see its README), with no build step.
+  Its browser tests are Playwright in `docket-web/e2e/` (`npx playwright test` after `cargo build --workspace`).
 - The tests run the real `dk` binary in a throwaway environment, with a fake ACP agent and fake launchers,
   as each spec's "How it is verified" describes. They never call a real model.
 - Every `NORMATIVE` requirement in a spec has a test; keep it that way.

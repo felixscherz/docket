@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "listener": { "host": "127.0.0.1", "port": 8765, "path": "/ahp" },
+  "database": { "path": "$SCRATCH/gwdata/gw.db" },
+  "providers": [
+    { "id": "copilot", "enabled": false }, { "id": "gemini", "enabled": false }, { "id": "qwen", "enabled": false },
+    { "id": "auggie", "enabled": false }, { "id": "qoder", "enabled": false }, { "id": "codex", "enabled": false },
+    { "id": "openclaw", "enabled": false }, { "id": "kiro", "enabled": false }, { "id": "hermes", "enabled": false },
+    { "id": "kimi", "enabled": false }, { "id": "pi", "enabled": false },
+    { "id": "opencode", "command": "opencode", "args": ["acp"] }
+  ]
+}

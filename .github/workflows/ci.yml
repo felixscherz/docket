@@ -17,5 +17,22 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  # The GUI's page, in a browser (docs/specs/gui.md). Node is needed only here.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo build --workspace
+      - run: npm ci
+        working-directory: docket-web/e2e
+      - run: npx playwright install --with-deps chromium-headless-shell
+        working-directory: docket-web/e2e
+      - run: npx playwright test
+        working-directory: docket-web/e2e

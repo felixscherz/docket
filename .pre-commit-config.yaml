@@ -7,7 +7,9 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
+        exclude: ^docket-web/web/vendor/
       - id: end-of-file-fixer
+        exclude: ^docket-web/web/vendor/
       - id: check-yaml
       - id: check-toml
       - id: check-added-large-files
@@ -25,7 +27,7 @@ repos:
         language: system
         types: [rust]
         pass_filenames: false
-        entry: cargo clippy --all-targets -- -D warnings
+        entry: cargo clippy --workspace --all-targets -- -D warnings
       # git-cliff builds release notes from conventional commits, so
       # enforce the format on every commit message.
       - id: conventional-commit

@@ -47,8 +47,15 @@ impl From<Output> for Out {
     }
 }
 
+/// The `dk` binary: Cargo's for the core's tests; for docket-web's, the one built next to `dk-web`.
 pub fn dk_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_dk"))
+    if let Some(p) = option_env!("CARGO_BIN_EXE_dk") {
+        return PathBuf::from(p);
+    }
+    match option_env!("CARGO_BIN_EXE_dk-web") {
+        Some(p) => PathBuf::from(p).with_file_name("dk"),
+        None => panic!("neither dk nor dk-web is built for these tests"),
+    }
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -339,9 +346,12 @@ impl Env {
             .to_string()
     }
 
+    /// The session log's complete lines; a line still being written is left out.
     pub fn log(&self, space_dir: &Path, id: &str) -> Vec<Value> {
-        std::fs::read_to_string(space_dir.join(format!(".docket/sessions/{id}.jsonl")))
-            .unwrap_or_default()
+        let text = std::fs::read_to_string(space_dir.join(format!(".docket/sessions/{id}.jsonl")))
+            .unwrap_or_default();
+        let done = text.rfind('\n').map_or(0, |i| i + 1);
+        text[..done]
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()

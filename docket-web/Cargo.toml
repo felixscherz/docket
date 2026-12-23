@@ -1,0 +1,25 @@
+[package]
+name = "docket-web"
+version = "0.1.0"
+edition = "2021"
+description = "docket's GUI: a web UI on localhost, a client of dk serve"
+license = "MIT"
+repository = "https://github.com/felixscherz/docket"
+
+[[bin]]
+name = "dk-web"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4", features = ["derive"] }
+docket = { path = ".." }
+futures-util = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3"
+toml = "0.8"
+tungstenite = "0.26"

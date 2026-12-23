@@ -1,0 +1,18 @@
+== 1: fork a running session, move the fork to a new process
+capabilities                                 {"loadSession":true,"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}}}
+A main <- remember PELICAN                   ok
+A fork                                       ses_d75518996ffehItSs41lOLcNex -> ses_d75517626ffeianZQa3Sy6xp7g
+A session/close fork                         ok
+B session/load fork (replayed updates)       6
+B fork <- codeword?                          PELICAN
+B fork <- now ZEBRA                          ok
+A main <- codeword? (still PELICAN)          PELICAN
+A fork after close <- codeword? (should fail) FAILED {"code":-32602,"message":"Invalid params: session not found: ses_d75517626ffeianZQa3Sy6xp7g","data":{"sessionId":"ses_d75517626ffeianZQa3Sy6xp7g"}}
+B fork after A killed <- codeword? (ZEBRA)   ZEBRA
+== 2: fork a stopped session through a temporary process
+C session/load main (replayed updates)       8
+C fork main                                  ses_d75515b34ffeyploqdiT15wLBG
+D session/load fork2 (replayed updates)      8
+D fork2 <- codeword? (PELICAN)               PELICAN
+E session/load main (unchanged source)       8
+E main <- codeword? (PELICAN)                PELICAN

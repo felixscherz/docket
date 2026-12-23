@@ -1,0 +1,206 @@
+# The GUI: `dk-web`
+
+Status: Implemented
+Date: 2026-12-19
+
+A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
+chats with sessions in tabs, and what needs me in one place.
+It builds on `docs/specs/spaces.md`, which it does not change except for one new operation, `watch`.
+
+## Background
+
+`docs/specs/spaces.md` built the core: projects, workspaces, bots, sessions hosted by `dk serve`, the `dk` CLI,
+and `dk acp` for ACP clients such as Toad. Using the primitives from the CLI works,
+but it is not enough to judge docket as an ADE.
+
+Two days with Orca ([`docs/research/learnings.md`](../research/learnings.md)) showed what I need from a GUI.
+Its window has bots in a sidebar, each with its chats, and below them the projects with their workspaces;
+the middle holds tabs, each a chat or a terminal; a spinning circle on a bot or workspace shows where agents are working.
+My main workflow was switching between talking to bots and going deep into workspaces.
+The panel on the right (chat search, file tree, integrations) I hardly used.
+
+The vision (`docs/vision.md`) asks for one overview of all work by project with the state of each workspace,
+notifications I work through as a stack, and talking to bots.
+[`docs/decisions.md`](../decisions.md) had decided "no built-in chat": chat was left to ACP clients through `dk acp`.
+That decision is reversed for the GUI: the GUI is an app built on top of the core, and it includes chat,
+as one client of the core among others.
+
+## Reasoning
+
+- **The GUI is a client, not part of the host.** The core (`dk serve` and the CLI) stays as it is; the GUI talks to
+  `dk serve` over the same socket and protocol as `dk` and `dk acp`. A crash or bug in the GUI cannot take sessions
+  down, and the GUI keeps no state of its own that could be lost.
+- **The same protocol, passed through.** The page sends the core's own requests, so "everything the UI can do,
+  the CLI can" holds by construction, and the GUI needs no second API kept in step with the first.
+- **One stream for the overview.** The sidebar needs live state across every session; the core gets one read-only
+  operation that streams it, which the CLI and bots can use too.
+- **Small and dependency-light.** A sidebar, tabs, a chat and a few forms do not need a frontend build;
+  `cargo install` must keep working without Node.
+- **Localhost is not private.** Any web page in my browser can send requests to localhost, so the GUI must refuse
+  requests that do not come from its own page.
+
+## Alternatives considered
+
+- **`dk serve` serves the page.** One process less to start, but it puts an HTTP stack and frontend files in the host,
+  and a UI bug could take sessions down. Lost to a separate process.
+- **A typed REST API in the bridge.** Nicer to call, but a second interface to keep in step with the core. Lost to
+  passing the core's requests through.
+- **Sending only changes in `watch`.** Less traffic, but both sides must stay exactly in step; one user's snapshot is
+  small. Lost to sending whole snapshots.
+- **React or Svelte with Vite.** Better tooling, but npm in every build. Lost to Preact with htm, vendored, no build.
+- **A desktop app (Tauri) or a TUI.** A desktop app makes terminals easier but adds a second build and release.
+  Lost to a web UI for now; we go from there if we need more.
+
+## Design
+
+### Crates and processes (NORMATIVE)
+
+- The repository is a Cargo workspace. The root package `docket` (the core: library and the `dk` binary) stays where
+  it is; a new package `docket-web` in `docket-web/` holds the GUI and builds the binary `dk-web`.
+- `docket-web` depends on `docket`; `docket` never depends on `docket-web`.
+- `dk-web` is a separate process that I start by hand, like `dk serve`. `dk serve` does not start it, and it does not
+  start `dk serve`.
+- `dk-web` refuses to start when `DOCKET_SESSION` is set (`dk-web refuses to start inside a session`), and removes the
+  same identity variables from its environment as `dk serve` does at start.
+- `dk-web` listens on `127.0.0.1` only, port 7766 unless `--port` says otherwise. It prints its URL, with the token
+  (see Security), on start. `--open` also opens the URL in the browser.
+- It finds `dk serve` the way `dk` does: `dk.sock` in the state folder, with `DOCKET_STATE_DIR` honoured.
+
+### The core: `watch` (NORMATIVE)
+
+A new streaming operation on the socket, and a CLI command over it.
+
+- Request: `{"op": "watch", "ctx": {…}}`. The connection then stays open and `dk serve` writes JSON lines:
+  - first `{"type": "snapshot", "snapshot": …}`;
+  - for every event emitted (the events of `docs/specs/spaces.md`, in the same JSON as handlers get),
+    `{"type": "event", "event": …}`;
+  - a new snapshot after any event or any change of a session's state or activity, at most one every 100 ms,
+    and always one within 100 ms after the last change.
+- The snapshot:
+
+  ```json
+  {
+    "bots": [
+      { "name": "po", "path": "/…/bots/po", "project": "/…/acme", "main": "3f9a1c2b7d10",
+        "status": "ok", "sessions": [ SESSION, … ] }
+    ],
+    "projects": [
+      { "path": "/…/acme", "name": "acme", "available": true,
+        "workspaces": [
+          { "slug": "acme-7042", "title": "…", "state": "active", "created_by": "bot:po",
+            "repos": ["api"], "sessions": [ SESSION, … ] }
+        ] }
+    ]
+  }
+  ```
+
+  `SESSION` is the object the `session_ls` operation gives for a session (`id`, `handle`, `harness`, `started_by`,
+  `state`, `activity`, `space`, `main`), plus `request`: the open request as `{"rid", "method", "params"}`, or `null`.
+  Sessions in `ended` are left out. A project whose folder is missing has `available` `false` and no workspaces. A bot that is unavailable or in conflict has `status` `unavailable` or `conflict`,
+  a `reason`, and no sessions. A workspace whose `workspace.toml` cannot be read has `state` `unreadable`.
+  `activity` is `working` (a turn running or queued), `waiting` (an open request) or `idle`.
+- The stream ends when the client closes the connection or `dk serve` stops.
+- `dk watch` prints the stream's lines as they come, until interrupted or until `dk serve` stops (exit code 0 then);
+  when `dk serve` is not running it fails like every command.
+
+### The bridge (NORMATIVE)
+
+`dk-web` serves the page and passes the core's protocol through.
+
+- `GET /` and the page's files: the page, embedded in the binary at compile time.
+- `POST /api/op`: the body is one core request without `ctx`, such as `{"op": "session_ls"}`. `dk-web` adds `ctx`
+  with `caller` `"me"`, `cwd` the home folder, and `session` and `dir` `null`, sends it to `dk serve`, and returns
+  its response unchanged (`{"ok": true, "data": …, "exit": …}` or `{"ok": false, "error": "…"}`) with status 200.
+  When `dk serve` is not reachable, it returns status 503 with
+  `{"ok": false, "error": "dk serve is not running; start it with dk serve"}`.
+- `GET /api/stream` (a WebSocket): the page's first message is a streaming core request without `ctx`
+  (`{"op": "watch"}` or `{"op": "attach", "id": "…"}`); `dk-web` adds `ctx` as above and opens a socket connection for it.
+  From then on each line from `dk serve` is one text message to the page, and each text message from the page is one
+  line to `dk serve`. When `dk serve` closes the connection, `dk-web` closes the WebSocket; when the page closes the
+  WebSocket, `dk-web` closes the connection. When `dk serve` is not reachable, `dk-web` sends
+  `{"type": "fatal", "message": "dk serve is not running; start it with dk serve"}` and closes.
+- `dk-web` forwards every operation; it holds no state about sessions.
+
+### Security (NORMATIVE)
+
+- A token, 32 random bytes as hex, is kept in `web-token` in the state folder (mode 0600), created on first start and
+  reused, so a browser stays logged in when `dk-web` restarts.
+- `GET /?token=<token>` sets the cookie `dk_token` (`HttpOnly`, `SameSite=Strict`, `Path=/`) and redirects to `/`.
+- Every request needs the cookie with the right token; without it, `dk-web` answers 401 and the page says to open the
+  URL `dk-web` printed.
+- Every request whose `Host` header is not `127.0.0.1:<port>` or `localhost:<port>` is refused with 403.
+- A WebSocket whose `Origin` is not `http://127.0.0.1:<port>` or `http://localhost:<port>` is refused with 403.
+
+### The page
+
+The layout follows Orca's left and middle. Unmarked items are guidance.
+
+- **Sidebar.** Bots first: each bot with its main session and its other sessions.
+  Then each project with its workspaces, and under each workspace its sessions.
+  A session is shown by its handle, harness and who started it.
+- NORMATIVE. **Activity.** A session shows a spinning circle while its `activity` is `working`, a "waiting" mark while
+  it is `waiting`, and nothing when `idle`. A bot or workspace shows the busiest of its sessions (waiting over working
+  over idle), so I can see where work is happening without opening anything.
+  A session in `interrupted`, `error` or `handed_over` shows its state as text.
+- **Tabs.** The middle holds tabs, each a chat on one session; clicking a session opens or focuses its tab,
+  clicking a bot opens its main session. Open tabs are remembered in the browser's local storage.
+- **Chat.** A tab attaches with `attach` and draws the replay and then the live updates:
+  my prompts and other clients' prompts, the agent's text as Markdown (sanitized), tool calls folded to one line with
+  their title and status, and plans. A text box at the bottom sends a prompt; Stop cancels the running turn.
+- NORMATIVE. **Requests in the chat.** An open permission request shows its options as buttons; a question shows a
+  form with a field per property of its schema. Answering sends `session_answer` through `/api/op` with the request's
+  `rid` and the option's ID or the answer as JSON (`session_answer` takes an optional `rid` and refuses with
+  `that request was already answered` when a later request is open by then). When the request is resolved by anyone else, the card closes with "answered by <by>" and
+  my answer is not sent; when my answer arrives after another one, the core's error is shown on the card.
+- NORMATIVE. **Needs you.** A view that lists every session started by `me` whose `activity` is `waiting`, with its
+  space and the request, and every `notify` event received while the page is open, newest first.
+  Clicking an entry opens its tab; a `notify` entry can be dismissed. Sessions a bot started appear only in the
+  sidebar. `notify` events are held in the page only, so those sent while no page is open reach me only through the
+  notification handlers.
+- **Starting.** A workspace has "New session" (a prompt and, optionally, a harness), which sends `session_new`;
+  a bot has "Start" (`bot_start`) when it has no main session, and "Clear" (`bot_clear`).
+  Creating workspaces and bots stays in the CLI.
+
+### Failures (NORMATIVE)
+
+- When `dk serve` is not reachable, on load or later, the page shows a banner
+  `dk serve is not running; start it with dk serve`, keeps the last snapshot and open chats visible, disables every
+  control that sends, and retries every 2 seconds. When it is reachable again, the banner goes, the sidebar
+  resubscribes and every open tab reattaches and draws its replay again. Text typed into a prompt box is kept.
+- A prompt sent while a turn is running is queued by the core; the chat shows it as queued until its turn starts.
+- A prompt to an `interrupted` session resumes it, as `dk session send` does; any error the core returns is shown in
+  the tab, and the session stays as the core left it.
+- A tab on a `handed_over`, `ended` or `error` session is read-only and says why.
+- When an operation started from the page fails (`session_new`, `bot_start`, `bot_clear`, `session_answer`), the
+  core's error text is shown where I clicked. Nothing is retried.
+- When `dk-web` stops or the browser tab closes, nothing changes in the core.
+
+### How it is verified
+
+- `watch`: Rust integration tests in the style of `tests/`: the first line is a snapshot with the right shape; a new
+  session, a prompt, a question and its answer produce events and snapshots with the right `activity` and `request`;
+  `dk watch` exits 0 when `dk serve` stops.
+- The bridge: Rust tests against a running `dk-web` and `dk serve` with the fake agent: no cookie gives 401, a wrong
+  `Host` gives 403, a foreign `Origin` on the WebSocket gives 403, `/?token=` sets the cookie, `/api/op` passes a
+  request through with `caller` `me` (a session it starts has `started_by` `me`), `/api/op` gives 503 when `dk serve`
+  is down, and a WebSocket `attach` relays replay and live updates.
+- The page: Playwright tests against `dk-web` and `dk serve` with the fake agent, in their own CI job:
+  the spinner while working, answering a permission request in place, "answered by" when the CLI answers first,
+  a queued prompt, the banner when `dk serve` is killed and the reconnect when it comes back.
+  Node is needed only for these.
+
+### Not in this spec
+
+A terminal in a workspace, creating workspaces and bots from the GUI, search, a file tree, forge PR status,
+desktop notifications from the browser, forks and handover from the GUI, and reaching the GUI from another machine.
+
+## Open questions
+
+None for this build.
+
+## Changes
+
+- 2026-12-19, implemented: `session_answer` takes an optional `rid`, so an answer from the page never lands on a
+  later request; the snapshot gives each project `available`; `/api/op` answers 400 to a request that is not JSON
+  or that is a streaming operation.
+- 2026-12-19: accepted.

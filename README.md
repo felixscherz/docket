@@ -8,13 +8,16 @@ so bots can do what you can.
 - [docs/vision.md](docs/vision.md): what it is for and what it will not do
 - [docs/specs/spaces.md](docs/specs/spaces.md): projects, workspaces, bots and their sessions, as built
 - [docs/files.md](docs/files.md): the files docket writes
+- [docs/decisions.md](docs/decisions.md), [docs/open-questions.md](docs/open-questions.md) and
+  [docs/research/](docs/research/): why it looks the way it does, and what is still open
 
 The earlier docket, built around goals, is on `main`.
 
 ## Install
 
 ```sh
-cargo install --path .
+cargo install --path .              # dk
+cargo install --path docket-web     # dk-web, the GUI
 ```
 
 ## Try it
@@ -42,6 +45,18 @@ dk ws rm fix-login                         # stops its sessions, runs before_del
 
 Any ACP client can attach to hosted sessions through `dk acp`, for example
 `toad acp "dk acp bot:po"` or `toad acp "dk acp <session id>"`.
+
+## The GUI
+
+`dk-web` is a web UI on localhost: bots and projects in a sidebar with a spinner where agents are working,
+chats with sessions in tabs, permission requests and questions answered in place, and a "Needs you" view.
+It is a client of `dk serve`, like `dk`; start it in a terminal of its own:
+
+```sh
+dk-web --open        # http://127.0.0.1:7766/?token=…; the token is kept in the state folder
+```
+
+`dk watch` prints the stream the sidebar is drawn from. The design is [docs/specs/gui.md](docs/specs/gui.md).
 
 ## Harnesses and launchers
 
@@ -75,8 +90,11 @@ Configuration is read again on every use, so edits apply without a restart.
 ## Develop
 
 ```sh
-cargo test                       # runs the real dk against a fake agent in temporary folders
-cargo clippy --all-targets
+cargo test --workspace           # runs the real dk and dk-web against a fake agent in temporary folders
+cargo clippy --workspace --all-targets
+
+# the GUI in a browser (Node; needs cargo build --workspace first)
+cd docket-web/e2e && npm ci && npx playwright install chromium-headless-shell && npx playwright test
 ```
 
 See [AGENTS.md](AGENTS.md) for how work on this repository is done.
