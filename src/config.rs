@@ -53,6 +53,11 @@ pub struct Hook {
 
 #[derive(Deserialize, Default, Clone, Debug)]
 pub struct UserConfig {
+    /// Where new bots and projects go; [`UserConfig::new_in`] gives the folder.
+    #[serde(default)]
+    pub bots_dir: Option<String>,
+    #[serde(default)]
+    pub projects_dir: Option<String>,
     #[serde(default)]
     pub bots: Vec<String>,
     #[serde(default)]
@@ -334,6 +339,35 @@ pub struct BotConfig {
     pub icon: Option<toml::Value>,
 }
 
+/// Where new bots and projects go (docs/specs/onboarding.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewIn {
+    Bots,
+    Projects,
+}
+
+impl UserConfig {
+    /// `bots_dir` or `projects_dir`, absolute.
+    pub fn new_in(&self, what: NewIn) -> Result<PathBuf> {
+        let (key, set, default) = match what {
+            NewIn::Bots => ("bots_dir", &self.bots_dir, BOTS_DIR),
+            NewIn::Projects => ("projects_dir", &self.projects_dir, PROJECTS_DIR),
+        };
+        let s = set.as_deref().unwrap_or(default);
+        let p = crate::paths::expand_tilde(s);
+        if !p.is_absolute() {
+            return Err(anyhow!(
+                "{key} in {} is {s:?}; it must be absolute or start with ~/",
+                crate::paths::user_config().display()
+            ));
+        }
+        Ok(p)
+    }
+}
+
+const BOTS_DIR: &str = "~/.docket/bots";
+const PROJECTS_DIR: &str = "~/.docket/projects";
+
 fn read_toml<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T> {
     match std::fs::read_to_string(path) {
         Ok(s) => toml::from_str(&s).with_context(|| format!("invalid {}", path.display())),
@@ -393,8 +427,12 @@ pub fn builtin_launcher(harness: &str) -> Option<Launcher> {
 pub fn default_user_config() -> String {
     let mut s = String::from(
         "# docket's user configuration. See docs/specs/spaces.md.\n\
-         bots = []\nprojects = []\n",
+         bots = []\nprojects = []\n\n",
     );
+    s.push_str(&format!(
+        "# Where dk bot new and dk project new make them.\n\
+         # bots_dir = {BOTS_DIR:?}\n# projects_dir = {PROJECTS_DIR:?}\n"
+    ));
     if cfg!(target_os = "macos") {
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
@@ -443,6 +481,9 @@ pub fn remove_inventory_entry(key: &str, path: &Path) -> Result<bool> {
 }
 
 fn edit_user_config(f: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>) -> Result<()> {
+    // Two bots or projects made at once each keep their entry.
+    static EDITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = EDITING.lock().unwrap_or_else(|e| e.into_inner());
     let path = crate::paths::user_config();
     let text = match std::fs::read_to_string(&path) {
         Ok(s) => s,

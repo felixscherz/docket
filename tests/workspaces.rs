@@ -454,9 +454,9 @@ fn bot_new_add_and_ls() {
     e.dk(&[
         "bot",
         "new",
-        p.to_str().unwrap(),
-        "--name",
         "po",
+        "--in",
+        p.parent().unwrap().to_str().unwrap(),
         "--harness",
         "fake",
     ])
@@ -480,11 +480,17 @@ fn bot_new_add_and_ls() {
     );
     // Not empty: refused, config unchanged.
     let cfg = std::fs::read_to_string(e.config_path()).unwrap();
-    let q = e.root().join("full");
+    let q = e.root().join("full/q");
     std::fs::create_dir_all(&q).unwrap();
     std::fs::write(q.join("x"), "").unwrap();
-    e.dk(&["bot", "new", q.to_str().unwrap(), "--name", "q"])
-        .fails();
+    e.dk(&[
+        "bot",
+        "new",
+        "q",
+        "--in",
+        q.parent().unwrap().to_str().unwrap(),
+    ])
+    .fails();
     assert_eq!(std::fs::read_to_string(e.config_path()).unwrap(), cfg);
     // bot add: an existing folder; adding again changes nothing and says so.
     let r = e.root().join("other");

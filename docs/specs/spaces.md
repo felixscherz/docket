@@ -655,6 +655,9 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-23, with [onboarding.md](onboarding.md), approved by me and implemented. Where the two differ, onboarding.md
+  holds: `dk bot new <name>` with `--role` and `--in` instead of a path and `--name`; `bots_dir` and `projects_dir` in
+  the user configuration; names typed for new bots are made valid.
 - 2026-12-22: `dk session show`, so an agent can find out which session it runs in and what is around it. Nothing
   tells an agent to run it yet; that will be a skill.
 - 2026-12-22: [icons.md](icons.md): `bot.toml` takes `[icon]`; `dk bot icon`; `dk bot new` takes `--color`, `--text`

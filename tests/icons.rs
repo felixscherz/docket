@@ -554,7 +554,13 @@ fn a_new_bot_gets_the_icon_it_is_given_or_is_not_made() {
     let dir = e.root().join("bots/ada");
     let new = |args: &[&str]| {
         e.dk(&[
-            &["bot", "new", dir.to_str().unwrap(), "--name", "ada"],
+            &[
+                "bot",
+                "new",
+                "ada",
+                "--in",
+                dir.parent().unwrap().to_str().unwrap(),
+            ],
             args,
         ]
         .concat())

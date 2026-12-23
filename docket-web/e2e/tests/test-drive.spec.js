@@ -59,7 +59,7 @@ test('a workspace is created from the project', async ({ page }) => {
 
 test('a bot gets more sessions, new or forked from its main session', async ({ page }) => {
   const bot = path.join(d.root, 'bots/helper');
-  d.dk(['bot', 'new', bot, '--name', 'helper']);
+  d.dk(['bot', 'new', 'helper', '--in', path.dirname(bot)]);
   d.dk(['bot', 'start', 'helper', '--prompt', 'remember PELICAN']);
   await page.goto(d.url);
   const botRow = page.getByTestId('bot-helper');

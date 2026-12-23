@@ -54,7 +54,7 @@ function stream(req, onMessage, onClose) {
   return ws;
 }
 
-// A streamed request that ends with one `result` line (`ws_new`, `ws_add`, `ws_setup`): its `out` lines go to
+// A streamed request that ends with one `result` line (`ws_new`, `ws_add`, `ws_setup`, `project_new`): its `out` lines go to
 // `onOut`, and the promise gives the result as `{ok, data}` or `{ok: false, error}`.
 function streamResult(req, onOut) {
   return new Promise((resolve) => {
@@ -329,13 +329,18 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
       </div>
       <h3>Bots <button class="mini" disabled=${!up} title="New bot" data-testid="new-bot-button"
           onClick=${() => setForm(form === 'new-bot' ? null : 'new-bot')}>+</button></h3>
-      ${form === 'new-bot' && html`<${NewBot} projects=${snap.projects} up=${up} done=${() => setForm(null)} />`}
-      ${snap.bots.length === 0 && html`<div class="row meta">No bots yet: dk bot new</div>`}
+      ${form === 'new-bot' && html`<${NewBot} projects=${snap.projects} parent=${snap.new_in?.bots} up=${up} done=${() => setForm(null)} />`}
+      ${snap.bots.length === 0 && form !== 'new-bot' && html`<div class="row meta">No bots yet.
+        <button class="mini" disabled=${!up} onClick=${() => setForm('new-bot')} data-testid="first-bot">Make a bot</button></div>`}
       ${snap.bots.map((b) => html`<${BotRows} b=${b} active=${active} open=${open} up=${up} key=${b.path}
           formOpen=${form === `bot:${b.name}`} toggleForm=${() => setForm(form === `bot:${b.name}` ? null : `bot:${b.name}`)}
           closeForm=${() => setForm(null)} close=${close} />`)}
-      <h3>Projects</h3>
-      ${snap.projects.length === 0 && html`<div class="row meta">No projects yet: dk init</div>`}
+      <h3>Projects <button class="mini" disabled=${!up} title="New project" data-testid="new-project-button"
+          onClick=${() => setForm(form === 'new-project' ? null : 'new-project')}>+</button></h3>
+      ${form === 'new-project' && html`<${NewProject} parent=${snap.new_in?.projects} up=${up}
+          done=${(path) => { setForm(null); open(`project:${path}`); }} />`}
+      ${snap.projects.length === 0 && form !== 'new-project' && html`<div class="row meta">No projects yet.
+        <button class="mini" disabled=${!up} onClick=${() => setForm('new-project')} data-testid="first-project">Make a project</button></div>`}
       ${snap.projects.map((p) => html`
         <div key=${p.path}>
           <div class=${`row l1 ${active === `project:${p.path}` ? 'active' : ''}`} title=${p.path} data-testid=${`project-${p.name}`}
@@ -634,10 +639,21 @@ function HarnessSelect({ hs, value, onChange }) {
     ${hs?.error && html`<div class="state">${hs.error}</div>`}`;
 }
 
-function NewBot({ projects, up, done }) {
+// A typed name as the core stores it (src/names.rs, `slug`).
+const slugOf = (s) => s.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+
+// The folder a new bot or project will be made in: `into` is the parent typed under "More", else the setting's.
+function NewFolder({ name, into, parent, setting }) {
+  const at = into.trim() || parent;
+  if (!at) return html`<div class="state">${setting} in config.toml cannot be used; it must be absolute or start with ~/</div>`;
+  return html`<div class="folder" data-testid="new-folder">${at.replace(/\/+$/, '')}/${slugOf(name) || '…'}</div>`;
+}
+
+function NewBot({ projects, parent, up, done }) {
   const hs = useHarnesses({ user: true }, up);
   const [name, setName] = useState('');
-  const [folder, setFolder] = useState('');
+  const [role, setRole] = useState('');
+  const [into, setInto] = useState('');
   const [project, setProject] = useState('');
   const [harness, setHarness] = useState({ choice: '', other: '' });
   const [err, setErr] = useState('');
@@ -645,7 +661,9 @@ function NewBot({ projects, up, done }) {
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true); setErr('');
-    const req = { op: 'bot_new', name: name.trim(), path: folder.trim() };
+    const req = { op: 'bot_new', name: name.trim() };
+    if (role.trim()) req.role = role;
+    if (into.trim()) req.in = into.trim();
     if (project) req.project = project;
     if (harnessOf(harness)) req.harness = harnessOf(harness);
     const r = await op(req);
@@ -655,13 +673,74 @@ function NewBot({ projects, up, done }) {
   return html`
     <form onSubmit=${submit} data-testid="new-bot">
       <input placeholder="Name" value=${name} onInput=${(e) => setName(e.target.value)} data-testid="bot-name" />
-      <input placeholder="Folder, from the home folder" value=${folder} onInput=${(e) => setFolder(e.target.value)} data-testid="bot-folder" />
-      <select value=${project} onChange=${(e) => setProject(e.target.value)} data-testid="bot-project">
-        <option value="">No project</option>
-        ${projects.filter((p) => p.available).map((p) => html`<option value=${p.path} key=${p.path}>${p.name}</option>`)}
-      </select>
-      <${HarnessSelect} hs=${hs} value=${harness} onChange=${setHarness} />
-      <button class="primary" disabled=${!up || busy || !name.trim() || !folder.trim()}>Create bot</button>
+      <textarea rows="5" placeholder="Role: what it does, for whom, and what it may do on its own" value=${role}
+        onInput=${(e) => setRole(e.target.value)} data-testid="bot-role"></textarea>
+      ${name.trim() && !role.trim() && html`<div class="meta" data-testid="no-role">Without a role, the bot will not know what it is for.</div>`}
+      <${NewFolder} name=${name} into=${into} parent=${parent} setting="bots_dir" />
+      <details><summary>More</summary>
+        <input placeholder="Make it in another folder" value=${into} onInput=${(e) => setInto(e.target.value)} data-testid="bot-folder" />
+        <select value=${project} onChange=${(e) => setProject(e.target.value)} data-testid="bot-project">
+          <option value="">No project</option>
+          ${projects.filter((p) => p.available).map((p) => html`<option value=${p.path} key=${p.path}>${p.name}</option>`)}
+        </select>
+        <${HarnessSelect} hs=${hs} value=${harness} onChange=${setHarness} />
+      </details>
+      <button class="primary" disabled=${!up || busy || !name.trim()}>Create bot</button>
+      ${err && html`<div class="state">${err}</div>`}
+    </form>`;
+}
+
+// What went wrong while a new project's repositories were cloned, by its path, until it is dismissed or cloned.
+const cloneProblems = new Map();
+
+function NewProject({ parent, up, done }) {
+  const [from, setFrom] = useState('urls'); // urls | folder
+  const [name, setName] = useState('');
+  const [urls, setUrls] = useState('');
+  const [into, setInto] = useState('');
+  const [folder, setFolder] = useState('');
+  const [lines, setLines] = useState([]);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    const sources = urls.split('\n').map((l) => l.trim()).filter(Boolean);
+    const not = sources.find((x) => !isUrl(x));
+    if (from === 'urls' && not) { setErr(`Not a URL: ${not}`); return; }
+    setBusy(true); setErr(''); setLines([]);
+    if (from === 'folder') {
+      const r = await op({ op: 'project_add', path: folder.trim() });
+      setBusy(false);
+      if (r.ok) done(r.data.path); else setErr(r.error);
+      return;
+    }
+    const req = { op: 'project_new', name: name.trim(), sources };
+    if (into.trim()) req.in = into.trim();
+    // It runs in dk serve and goes on if this form closes.
+    const r = await streamResult(req, (l) => setLines((ls) => [...ls, l]));
+    setBusy(false);
+    if (!r.ok) { setErr(r.error); return; }
+    if (r.data.problem) cloneProblems.set(r.data.path, r.data.problem);
+    done(r.data.path);
+  };
+  const way = (v, text) => html`<label class="check"><input type="radio" name="from" checked=${from === v} disabled=${busy}
+    onChange=${() => { setFrom(v); setErr(''); }} data-testid=${`from-${v}`} /> ${text}</label>`;
+  return html`
+    <form onSubmit=${submit} data-testid="new-project">
+      ${way('urls', 'From git URLs')}
+      ${way('folder', 'From a folder')}
+      ${from === 'urls' ? html`
+        <input placeholder="Name" value=${name} onInput=${(e) => setName(e.target.value)} data-testid="project-name" />
+        <textarea rows="3" placeholder="Git URLs, one per line" value=${urls} onInput=${(e) => setUrls(e.target.value)} data-testid="project-urls"></textarea>
+        <${NewFolder} name=${name} into=${into} parent=${parent} setting="projects_dir" />
+        <details><summary>More</summary>
+          <input placeholder="Make it in another folder" value=${into} onInput=${(e) => setInto(e.target.value)} data-testid="project-into" />
+        </details>`
+      : html`
+        <input placeholder="Folder, from the home folder" value=${folder} onInput=${(e) => setFolder(e.target.value)} data-testid="project-folder" />
+        <div class="meta">A clone, or a folder with clones in it. It stays where it is.</div>`}
+      <button class="primary" disabled=${!up || busy || !(from === 'urls' ? name : folder).trim()}>${busy ? 'Creating…' : 'Create project'}</button>
+      ${busy && lines.length > 0 && html`<div class="meta" data-testid="project-progress">${lines.join('\n')}</div>`}
       ${err && html`<div class="state">${err}</div>`}
     </form>`;
 }
@@ -744,6 +823,16 @@ function ProjectView({ path, up, visible, open }) {
   const [newSession, setNewSession] = useState(false);
   const [addRepo, setAddRepo] = useState(false);
   const [icon, setIcon] = useState(null);
+  const [problem, setProblem] = useState(cloneProblems.get(path) || '');
+  const [cloning, setCloning] = useState('');
+  const said = (text) => { if (text) cloneProblems.set(path, text); else cloneProblems.delete(path); setProblem(text); };
+  const clone = async (repo) => {
+    setCloning(repo);
+    const r = await op({ op: 'repo_clone', project: path, repos: [repo] });
+    setCloning('');
+    said(!r.ok ? r.error : r.exit ? r.data : '');
+    load();
+  };
   const load = async () => {
     const [r, i] = await Promise.all([op({ op: 'project_show', project: path }), op({ op: 'icon_show', space: `project:${path}` })]);
     if (r.ok) { setInfo(r.data); setErr(''); } else setErr(r.error);
@@ -765,6 +854,7 @@ function ProjectView({ path, up, visible, open }) {
         <${TermButton} req=${{ space: `project:${info.path}` }} up=${up} open=${open} label="New terminal" /></h2>
       ${newSession && html`<${NewSession} space=${`project:${info.path}`} up=${up}
           done=${(id) => { setNewSession(false); open(id); }} />`}
+      ${problem && html`<div class="state error" data-testid="clone-problem">${problem}</div>`}
       <table>
         <tr><th>Folder</th><td><code>${info.path}</code></td></tr>
         <tr><th>Configured in</th><td><code data-testid="project-config">${info.config}</code></td></tr>
@@ -792,7 +882,8 @@ function ProjectView({ path, up, visible, open }) {
         <tr><th>Name</th><th>Clone</th><th>Remote</th><th>Checkout</th><th>Base</th><th>Forge</th></tr>
         ${info.repos.map((r) => html`<tr key=${r.name} data-testid=${`repo-${r.name}`}>
           <td>${r.name}</td>
-          <td><code>${r.path}</code>${r.cloned ? '' : html` <span class="state">(not cloned)</span>`}</td>
+          <td><code>${r.path}</code>${r.cloned ? '' : html` <span class="state">(not cloned)</span>
+            ${r.url && html`<button class="mini" disabled=${!up || !!cloning} onClick=${() => clone(r.name)} data-testid=${`clone-${r.name}`}>${cloning === r.name ? 'Cloning…' : 'Clone'}</button>`}`}</td>
           <td><code>${r.remote || r.url || '—'}</code></td><td><code>${r.checkout}</code></td>
           <td>${r.base || 'default branch'}</td><td>${r.forge || '—'}</td></tr>`)}
       </table>

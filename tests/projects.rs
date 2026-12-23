@@ -201,7 +201,10 @@ fn repo_clone_clones_what_is_missing() {
     );
     assert!(out.stdout.contains("broken"), "{}", out.stdout);
     assert!(!p.join("deep/broken").exists());
-    assert!(p.join("deep").exists());
+    assert!(
+        !p.join("deep").exists(),
+        "access is checked before anything is made"
+    );
     // A failed clone into an existing empty folder leaves it empty.
     std::fs::create_dir_all(p.join("deep/broken")).unwrap();
     let out = e.dk_in(&p, &["repo", "clone", "broken"]);

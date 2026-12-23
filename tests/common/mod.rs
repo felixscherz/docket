@@ -191,6 +191,35 @@ impl Env {
             c.env(k, v);
         }
         self.serve = Some(c.spawn().unwrap());
+        self.wait_for_serve();
+    }
+
+    /// `dk serve` with a controlling terminal, as when it is started by hand; `tty` is the terminal's side of a pty.
+    pub fn start_serve_in_terminal(&mut self, tty: std::os::fd::OwnedFd, env: &[(&str, &str)]) {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let mut c = self.base_cmd(&self.root());
+        let fd = tty.as_raw_fd();
+        c.arg("serve")
+            .stdin(Stdio::from(tty.try_clone().unwrap()))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        unsafe {
+            c.pre_exec(move || {
+                if libc::setsid() == -1 || libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        self.serve = Some(c.spawn().unwrap());
+        self.wait_for_serve();
+    }
+
+    fn wait_for_serve(&self) {
         let sock = self.root().join("state/dk.sock");
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
@@ -324,7 +353,8 @@ if [ \"$1\" = fetch ] && [ -e \"{root}/hang-fetch\" ]; then touch \"{root}/fetch
     /// A bot in the inventory.
     pub fn bot(&self, name: &str) -> PathBuf {
         let p = self.root().join("bots").join(name);
-        self.dk(&["bot", "new", p.to_str().unwrap(), "--name", name])
+        let parent = self.root().join("bots");
+        self.dk(&["bot", "new", name, "--in", parent.to_str().unwrap()])
             .ok();
         p
     }

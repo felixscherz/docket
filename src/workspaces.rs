@@ -4,7 +4,7 @@
 use crate::config::{self, ProjectConfig};
 use crate::events;
 use crate::forge;
-use crate::git::{git, git_ok};
+use crate::git::{self, fetch_origin, git, git_ok};
 use crate::host::Host;
 use crate::paths;
 use crate::protocol::RepoArg;
@@ -127,11 +127,7 @@ async fn copy_included(
 
 /// `git` with `-z` output, split into entries.
 async fn git_z(dir: &Path, args: &[&str]) -> Result<Vec<String>> {
-    let out = tokio::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .await?;
+    let out = git::command(dir, args).output().await?;
     if !out.status.success() {
         bail!(
             "git {} failed: {}",
@@ -259,7 +255,7 @@ async fn find_base(
             _ => bail!("{repo}'s clone has no branch checked out; name one with --base"),
         };
     }
-    if let Ok(out) = git(clone, &["ls-remote", "--symref", "origin", "HEAD"]).await {
+    if let Ok(out) = git::origin_head(clone).await {
         for l in out.lines() {
             if let Some(rest) = l.strip_prefix("ref: refs/heads/") {
                 if let Some(b) = rest.split_whitespace().next() {
@@ -278,14 +274,7 @@ async fn find_base(
 
 /// Does `name` pass `git check-ref-format --branch`?
 pub async fn valid_branch(name: &str) -> bool {
-    !name.is_empty()
-        && tokio::process::Command::new("git")
-            .args(["check-ref-format", "--branch", name])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
-            .is_ok_and(|s| s.success())
+    !name.is_empty() && git_ok(Path::new("/"), &["check-ref-format", "--branch", name]).await
 }
 
 /// The worktree of `clone` (the clone itself included) that has `branch` checked out.
@@ -775,9 +764,7 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
         // Step 3.
         for p in &plans {
             if has_origin(&p.clone).await {
-                git(&p.clone, &["fetch", "-q", "origin"])
-                    .await
-                    .with_context(|| format!("fetching {}", p.repo))?;
+                fetch_origin(&p.clone, &p.repo).await?;
             }
         }
         // Step 4.
@@ -928,9 +915,7 @@ pub async fn ws_add(
     let result: Result<()> = async {
         for p in &plans {
             if has_origin(&p.clone).await {
-                git(&p.clone, &["fetch", "-q", "origin"])
-                    .await
-                    .with_context(|| format!("fetching {}", p.repo))?;
+                fetch_origin(&p.clone, &p.repo).await?;
             }
         }
         for p in &plans {

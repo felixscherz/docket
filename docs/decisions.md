@@ -212,3 +212,15 @@ From [specs/office.md](specs/office.md), after the [spike](spikes/office.md).
 - **It is for watching and answering.** Requests can be answered there; everything else stays in the chat, the
   sidebar and the tabs.
 - **Rooms may move** when projects or workspaces change, so that the office is drawn as large as possible.
+
+## 2026-12-23, onboarding
+
+From [specs/onboarding.md](specs/onboarding.md), accepted today.
+
+- **docket handles no git credentials.** The git I have configured must reach a repository without asking anything.
+  docket checks access before it makes a project, and git in `dk serve` has no terminal to wait on.
+- **New bots and projects go to `~/.docket/bots` and `~/.docket/projects`**, configurable as `bots_dir` and
+  `projects_dir`. The inventory still says where they are found.
+- **A clone that fails after the access check keeps the project** and the other clones; `dk repo clone` finishes it.
+- **A project made from one URL holds the clone**, and its workspaces are the repository, so a second repository can
+  be added later. The project folder is the repository only when I give docket a clone I already have.

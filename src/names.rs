@@ -32,6 +32,33 @@ pub fn check_name(kind: &str, s: &str) -> Result<()> {
     Ok(())
 }
 
+/// A typed name made a valid one (docs/specs/onboarding.md): lower-cased, each run of other characters a `-`, none at
+/// either end. A URL or a path is not a name, but an argument in the wrong place.
+pub fn make_name(kind: &str, s: &str) -> Result<String> {
+    if s.contains('/') || s.starts_with('~') || (s.contains('@') && s.contains(':')) {
+        bail!("{s:?} is a URL or a path, not a {kind}; the name comes first");
+    }
+    let n = slug(s);
+    if n.is_empty() {
+        bail!("no {kind} can be made from {s:?}: it needs a letter from a to z or a digit");
+    }
+    check_name(kind, &n)?;
+    Ok(n)
+}
+
+/// Lower-cased, with each run of characters a name does not allow as one `-`, and none at either end.
+pub fn slug(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-') {
+            out.push(c);
+        } else if !out.ends_with('\u{0}') {
+            out.push('\u{0}');
+        }
+    }
+    out.replace('\u{0}', "-").trim_matches('-').to_string()
+}
+
 /// A new docket session ID: 12 lowercase hex characters.
 pub fn new_id() -> String {
     use std::io::Read;
@@ -87,6 +114,30 @@ mod tests {
         assert!(check_name("slug", "a..b").is_err());
         assert!(check_name("slug", "x.lock").is_err());
         assert!(check_name("slug", &"a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn typed_names_become_valid() {
+        for (typed, name) in [
+            ("Product Owner", "product-owner"),
+            ("po", "po"),
+            ("  MyApp! ", "myapp"),
+            ("a & b", "a-b"),
+            ("Über_x.y", "ber_x.y"),
+        ] {
+            assert_eq!(make_name("bot name", typed).unwrap(), name);
+        }
+        for bad in [
+            "",
+            "!!",
+            ".x",
+            "a..b",
+            "~/bots/po",
+            "git@host:a.git",
+            "https://h/a",
+        ] {
+            assert!(make_name("bot name", bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
