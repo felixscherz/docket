@@ -241,7 +241,10 @@ A project's `.docket/lock` is held only while a workspace folder is created and 
 when the process ends, so no lock outlives its holder. A command that cannot take the lock within 10 seconds fails
 and says another command is changing the space.
 
-### The host: `dk serve` (NORMATIVE)
+### The daemon: `dk serve` (NORMATIVE)
+
+The running `dk serve` is the daemon; older text calls it the host. Which one a `dk` talks to is in
+[instances.md](instances.md).
 
 - One `dk serve` per user hosts every session over ACP. It runs only when I start it, by hand or as a login service
   (guidance: a launchd agent or systemd user unit running `dk serve`). No command starts it implicitly.
@@ -251,10 +254,13 @@ and says another command is changing the space.
   Creating a workspace means that work in `dk serve`; "killed" means `dk serve` died while creating.)
 - A second `dk serve` while one answers on the socket exits with `dk serve is already running`; a socket file
   nobody answers on is removed and replaced.
-- `dk serve` refuses to start when `DOCKET_SESSION` is set: a process started for a session never starts a host.
+- `dk serve` refuses to start in a session of its own instance (`DOCKET_SESSION` is set, and `DOCKET_SOCKET` is unset or
+  the socket it would listen on). In a session of another docket it drops that identity and starts
+  ([instances.md](instances.md), "Whose session").
 - At start, `dk serve` removes `DOCKET_DIR`, `DOCKET_KIND`, `DOCKET_NAME`, `DOCKET_PROJECT_DIR`, `DOCKET_HARNESS`,
   `DOCKET_SESSION`, `DOCKET_STARTED_BY`, `DOCKET_BOT_ID` and `DOCKET_PORT_OFFSET` from its own environment,
-  so no identity leaks into the launchers and handlers it starts.
+  so no identity leaks into the launchers and handlers it starts. It also removes `DOCKET_STATE_DIR` and
+  `DOCKET_CONFIG_DIR` and sets `DOCKET_SOCKET`, the absolute path of its socket: what it starts reaches it by that.
 - Each session runs in its own launcher process.
 - **docket adds nothing to a session's context.** It sends no system prompt, no instructions and no MCP servers
   (`session/new` gets `mcpServers: []`); what an agent knows comes from its working directory, such as a bot's
@@ -274,7 +280,8 @@ and says another command is changing the space.
   and logs to `serve.log` there. `DOCKET_STATE_DIR` and `DOCKET_CONFIG_DIR` override the state folder and the
   configuration folder (`$XDG_CONFIG_HOME/docket`, default `~/.config/docket`), so tests run isolated.
   `DOCKET_TIMEOUT_SCALE` (a positive number, default 1) multiplies every timeout in this spec except a `--timeout` given on the command line, so tests can
-  exercise them quickly. `dk serve stop` stops it; `dk serve restart` stops and starts it.
+  exercise them quickly. `dk serve stop` stops it; `dk serve restart` stops and starts it; both are refused inside the
+  docket they would end. `dk serve status` shows which docket `dk` uses.
 - **Sessions after a failure.** When `dk serve` starts, every record in `starting` or `active` becomes `interrupted`;
   a running turn was lost. When a launcher exits after its session started, the session becomes `interrupted`.
   `dk send` to an `interrupted` session resumes it with its recorded launcher (ACP `session/resume` when the
@@ -292,7 +299,8 @@ and says another command is changing the space.
 
 `dk debug paths` prints where docket's files are, one per line as `<label>  <path>`, with the labels padded to the
 longest so the paths line up. It reads nothing and needs no `dk serve`: it resolves the paths in its own process,
-from its own environment (`DOCKET_CONFIG_DIR`, `XDG_CONFIG_HOME`, `HOME`), as `dk serve` does, and prints them
+from its own environment (`DOCKET_CONFIG_DIR`, `XDG_CONFIG_HOME`, `HOME`), as `dk serve` does, or from the
+`instance.toml` beside `DOCKET_SOCKET` when that is set ([instances.md](instances.md)), and prints them
 whether or not the files exist. A `dk serve` started with a different environment may use other files.
 
 | Label | Path |
@@ -324,6 +332,7 @@ Later specs add rows; a label, once printed, keeps its meaning.
 
   | Variable | Value |
   |---|---|
+  | `DOCKET_SOCKET` | the socket of this `dk serve`, absolute |
   | `DOCKET_DIR` | the space's folder, absolute |
   | `DOCKET_KIND` | `workspace` or `bot` |
   | `DOCKET_NAME` | the workspace's slug or the bot's name |
@@ -665,6 +674,9 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-23, with [instances.md](instances.md): the host is called the daemon; `DOCKET_SOCKET` instead of the folder
+  variables for everything it starts, with its `dk` first on `PATH`; `dk serve` is refused only in a session of its own
+  instance; `dk serve stop` and `restart` are refused inside the docket they would end; `dk serve status`.
 - 2026-12-23, with [messages.md](messages.md), approved by me and implemented. Where the two differ, messages.md holds:
   `dk send` replaces `dk session send` and takes bots; messages start with a line saying who sent them and where to
   reply; the queue is on disk; the event `message.undelivered`; `dk session show` no longer offers `dk bot start

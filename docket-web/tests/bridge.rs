@@ -49,6 +49,7 @@ fn web_cmd(e: &Env) -> Command {
         .env("DOCKET_CONFIG_DIR", root.join("config"))
         .env("DOCKET_STATE_DIR", root.join("state"))
         .env_remove("DOCKET_SESSION")
+        .env_remove("DOCKET_SOCKET")
         .env_remove("XDG_STATE_HOME")
         .env_remove("XDG_CONFIG_HOME");
     c
@@ -339,7 +340,10 @@ fn api_op_gives_503_when_dk_serve_is_down() {
     e.kill_serve();
     let r = api(&w, json!({"op": "ping"}));
     assert_eq!(r.status, 503);
-    assert_eq!(r.json(), json!({"ok": false, "error": NOT_RUNNING}));
+    assert_eq!(r.json()["ok"], false);
+    let error = r.json()["error"].as_str().unwrap().to_string();
+    let sock = e.root().join("state/dk.sock");
+    assert_eq!(error, format!("{NOT_RUNNING} (tried {})", sock.display()));
     e.start_serve();
     assert_eq!(api(&w, json!({"op": "ping"})).status, 200);
 }
@@ -401,7 +405,8 @@ fn a_websocket_without_dk_serve_gets_fatal_and_closes() {
     ws.send(Message::Text(json!({"op": "watch"}).to_string().into()))
         .unwrap();
     let seen = ws_until(&mut ws, "fatal", |v| v["type"] == "fatal");
-    assert_eq!(seen.last().unwrap()["message"], NOT_RUNNING);
+    let message = seen.last().unwrap()["message"].as_str().unwrap();
+    assert!(message.starts_with(NOT_RUNNING), "{message}");
     let closed = loop {
         match ws.read() {
             Ok(Message::Close(_)) | Err(_) => break true,

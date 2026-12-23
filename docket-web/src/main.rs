@@ -11,7 +11,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use clap::Parser;
-use docket::client::NOT_RUNNING;
+use docket::client::not_running;
 use docket::protocol::{self, Ctx};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -47,6 +47,7 @@ struct App {
 
 fn main() {
     let cli = Cli::parse();
+    docket::instance::init(docket::instance::Role::Client);
     if std::env::var("DOCKET_SESSION").is_ok_and(|s| !s.is_empty()) {
         eprintln!("dk-web: dk-web refuses to start inside a session");
         std::process::exit(1);
@@ -311,8 +312,8 @@ async fn op(State(app): State<Arc<App>>, body: String) -> Response {
 }
 
 /// Send one request to `dk serve` and return its response line, or the status and error to answer with.
-async fn ask(app: &App, req: &Value) -> Result<String, (StatusCode, &'static str)> {
-    let down = (StatusCode::SERVICE_UNAVAILABLE, NOT_RUNNING);
+async fn ask(app: &App, req: &Value) -> Result<String, (StatusCode, String)> {
+    let down = (StatusCode::SERVICE_UNAVAILABLE, not_running());
     let Ok(stream) = UnixStream::connect(&app.sock).await else {
         return Err(down);
     };
@@ -325,7 +326,10 @@ async fn ask(app: &App, req: &Value) -> Result<String, (StatusCode, &'static str
     let mut resp = String::new();
     let _ = BufReader::new(r).read_line(&mut resp).await;
     if resp.trim().is_empty() {
-        return Err((StatusCode::BAD_GATEWAY, "dk serve closed the connection"));
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            "dk serve closed the connection".into(),
+        ));
     }
     Ok(resp.trim_end().to_string())
 }
@@ -359,7 +363,7 @@ async fn icon_image(
     let space = q.get("space").map(String::as_str).unwrap_or_default();
     let req = with_ctx(&json!({"op": "icon_read", "space": space}).to_string())
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-    let resp = ask(app, &req).await.map_err(|(s, e)| (s, e.to_string()))?;
+    let resp = ask(app, &req).await?;
     let bad = |e: String| (StatusCode::BAD_GATEWAY, e);
     let resp: Value = serde_json::from_str(&resp).map_err(|e| bad(e.to_string()))?;
     if resp["ok"] != true {
@@ -417,7 +421,7 @@ async fn relay(app: Arc<App>, ws: WebSocket) {
     };
     let Ok(stream) = UnixStream::connect(&app.sock).await else {
         let _ = tx
-            .send(text(json!({"type": "fatal", "message": NOT_RUNNING})))
+            .send(text(json!({"type": "fatal", "message": not_running()})))
             .await;
         let _ = tx.close().await;
         return;
@@ -427,7 +431,7 @@ async fn relay(app: Arc<App>, ws: WebSocket) {
     line.push('\n');
     if w.write_all(line.as_bytes()).await.is_err() {
         let _ = tx
-            .send(text(json!({"type": "fatal", "message": NOT_RUNNING})))
+            .send(text(json!({"type": "fatal", "message": not_running()})))
             .await;
         let _ = tx.close().await;
         return;

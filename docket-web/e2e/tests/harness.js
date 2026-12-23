@@ -22,7 +22,7 @@ class Docket {
       `bots = []\nprojects = []\nharness = "fake"\n[launchers]\nfake = { acp = ["${launcher}"] }\n`);
     this.env = { ...process.env };
     for (const v of ['DOCKET_DIR', 'DOCKET_KIND', 'DOCKET_NAME', 'DOCKET_PROJECT_DIR', 'DOCKET_HARNESS',
-      'DOCKET_SESSION', 'DOCKET_STARTED_BY', 'DOCKET_BOT_ID', 'DOCKET_PORT_OFFSET', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME']) {
+      'DOCKET_SESSION', 'DOCKET_STARTED_BY', 'DOCKET_BOT_ID', 'DOCKET_PORT_OFFSET', 'DOCKET_SOCKET', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME']) {
       delete this.env[v];
     }
     Object.assign(this.env, {

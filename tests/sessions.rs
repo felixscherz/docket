@@ -24,11 +24,7 @@ fn launcher_env(e: &Env, id: &str) -> Vec<String> {
     std::fs::read_to_string(e.root().join(format!("launcher-env-{id}")))
         .unwrap()
         .lines()
-        .filter(|l| {
-            !l.starts_with("DOCKET_STATE_DIR=")
-                && !l.starts_with("DOCKET_CONFIG_DIR=")
-                && !l.starts_with("DOCKET_TIMEOUT_SCALE=")
-        })
+        .filter(|l| !l.starts_with("DOCKET_TIMEOUT_SCALE="))
         .map(str::to_string)
         .collect()
 }
@@ -79,6 +75,7 @@ fn launcher_gets_exactly_the_variables_in_the_space_folder() {
         "DOCKET_PORT_OFFSET=100".to_string(),
         format!("DOCKET_PROJECT_DIR={}", p.display()),
         format!("DOCKET_SESSION={id}"),
+        format!("DOCKET_SOCKET={}", e.root().join("state/dk.sock").display()),
         "DOCKET_STARTED_BY=me".to_string(),
     ];
     assert_eq!(env, want);

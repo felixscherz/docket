@@ -568,7 +568,7 @@ function TerminalView({ id, visible, up, close }) {
             else if (m.type === 'output') t.write(bytesOf(m.data));
             else if (m.type === 'reset') t.reset();
             else if (m.type === 'exit') { done = true; setStatus('exited'); setMsg(`The shell exited${m.code != null ? ` with ${m.code}` : ''}.`); }
-            else if (m.type === 'fatal' && m.message !== NOT_RUNNING) { done = true; setStatus('gone'); setMsg(m.message); }
+            else if (m.type === 'fatal' && !m.message.startsWith(NOT_RUNNING)) { done = true; setStatus('gone'); setMsg(m.message); }
           },
           () => {
             if (!alive || done) return;
@@ -1463,7 +1463,7 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
               break;
             }
             case 'fatal':
-              if (m.message !== NOT_RUNNING) { setFatal(m.message); alive = false; }
+              if (!m.message.startsWith(NOT_RUNNING)) { setFatal(m.message); alive = false; }
               break;
           }
         },

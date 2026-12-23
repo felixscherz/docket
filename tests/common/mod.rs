@@ -181,6 +181,8 @@ impl Env {
             "DOCKET_STARTED_BY",
             "DOCKET_BOT_ID",
             "DOCKET_PORT_OFFSET",
+            "DOCKET_ACP_SESSION_ID",
+            "DOCKET_SOCKET",
             "XDG_STATE_HOME",
             "XDG_CONFIG_HOME",
         ] {

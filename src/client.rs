@@ -8,8 +8,16 @@ use std::os::unix::net::UnixStream;
 
 pub const NOT_RUNNING: &str = "dk serve is not running; start it with dk serve";
 
+/// `NOT_RUNNING` with the socket that was tried.
+pub fn not_running() -> String {
+    format!(
+        "{NOT_RUNNING} (tried {})",
+        crate::paths::socket_path().display()
+    )
+}
+
 pub fn connect() -> Result<UnixStream> {
-    UnixStream::connect(crate::paths::socket_path()).map_err(|_| anyhow!(NOT_RUNNING))
+    UnixStream::connect(crate::paths::socket_path()).map_err(|_| anyhow!(not_running()))
 }
 
 /// Who asks and from where, sent with every request.

@@ -1,10 +1,11 @@
 //! The `dk` command line.
 
 use crate::client::{request, request_exit, request_stream};
+use crate::instance::{self, Recorded, Role};
 use crate::protocol::{RepoArg, Request};
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[derive(Parser)]
 #[command(
@@ -19,10 +20,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run the host in the foreground; `stop` or `restart` it.
+    /// Run the daemon in the foreground; `stop` or `restart` it, or show which one `dk` uses with `status`.
     Serve {
-        #[arg(value_parser = ["stop", "restart"])]
+        #[arg(value_parser = ["stop", "restart", "status"])]
         action: Option<String>,
+        /// With `status`: as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Make this folder a project where it is, as `dk project add .` does.
     Init {
@@ -426,6 +430,10 @@ enum SessionCmd {
 
 pub fn main() -> i32 {
     let cli = Cli::parse();
+    instance::init(match &cli.cmd {
+        Cmd::Serve { action: None, .. } => Role::Daemon,
+        _ => Role::Client,
+    });
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
@@ -483,7 +491,7 @@ fn with_exit(req: Request) -> Result<i32> {
 
 fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
-        Cmd::Serve { action } => serve(action),
+        Cmd::Serve { action, json } => serve(action, json),
         Cmd::Init { no_repo } => made(Request::ProjectAdd {
             path: ".".into(),
             no_repo,
@@ -598,9 +606,74 @@ fn debug_paths() -> Result<i32> {
     Ok(0)
 }
 
-fn serve(action: Option<String>) -> Result<i32> {
+/// Refuse to end the daemon this command runs in.
+fn refuse_inside(action: &str) -> Result<()> {
+    if !instance::inside() {
+        return Ok(());
+    }
+    let what = match std::env::var("DOCKET_SESSION") {
+        Ok(s) if !s.is_empty() => "session",
+        _ => "terminal",
+    };
+    bail!("dk serve {action} would end the {what} it runs in; run it outside docket")
+}
+
+/// `dk serve status`: which docket `dk` uses, and its daemon when one answers.
+fn serve_status(as_json: bool) -> Result<i32> {
+    let i = instance::current();
+    let mut v = json!({
+        "instance": "installed",
+        "socket": i.socket,
+        "chosen_by": i.chosen.as_str(),
+        "running": false,
+        "config": i.config,
+    });
+    if let Some(r) = Recorded::read(&i.state) {
+        v["binary"] = json!(r.binary);
+        v["config"] = json!(r.config);
+    }
+    if crate::client::connect().is_ok() {
+        v["running"] = json!(true);
+        if let Value::Object(d) = request(Request::Status)? {
+            v.as_object_mut().expect("an object").extend(d);
+        }
+    }
+    let running = v["running"] == true;
+    if as_json {
+        print_data(&v);
+    } else {
+        let text = |k: &str| v[k].as_str().unwrap_or("unknown").to_string();
+        println!("instance   {}", text("instance"));
+        println!("chosen by  {}", text("chosen_by"));
+        println!("socket     {}", text("socket"));
+        match running {
+            true => println!(
+                "daemon     process {}, version {}",
+                v["pid"],
+                text("version")
+            ),
+            false => println!("daemon     not running"),
+        }
+        println!("binary     {}", text("binary"));
+        println!("config     {}", text("config"));
+    }
+    Ok(if running { 0 } else { 1 })
+}
+
+fn serve(action: Option<String>, as_json: bool) -> Result<i32> {
+    if as_json && action.as_deref() != Some("status") {
+        bail!("--json goes with dk serve status");
+    }
+    if let Some(a @ ("stop" | "restart")) = action.as_deref() {
+        refuse_inside(a)?;
+    }
     match action.as_deref() {
+        Some("status") => serve_status(as_json),
         None => {
+            if std::env::var_os("DOCKET_SESSION").is_some() {
+                bail!("dk serve refuses to start inside a session (DOCKET_SESSION is set)");
+            }
+            instance::prepare_daemon();
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(crate::server::serve())?;
             Ok(0)
@@ -612,11 +685,15 @@ fn serve(action: Option<String>) -> Result<i32> {
             Ok(0)
         }
         Some("restart") => {
+            let mut config = crate::paths::config_dir();
             if crate::client::connect().is_ok() {
+                if let Some(r) = Recorded::read(&crate::paths::state_dir()) {
+                    config = r.config;
+                }
                 request(Request::Stop)?;
                 wait_gone();
             }
-            spawn_detached()?;
+            spawn_detached(&config)?;
             println!(
                 "dk serve restarted; it logs to {}",
                 crate::paths::server_log().display()
@@ -636,7 +713,8 @@ fn wait_gone() {
     }
 }
 
-fn spawn_detached() -> Result<()> {
+/// Start `dk serve` on this instance, with its configuration folder.
+fn spawn_detached(config: &std::path::Path) -> Result<()> {
     use std::os::unix::process::CommandExt;
     std::fs::create_dir_all(crate::paths::state_dir())?;
     let log = std::fs::OpenOptions::new()
@@ -647,7 +725,10 @@ fn spawn_detached() -> Result<()> {
     cmd.arg("serve")
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log);
+        .stderr(log)
+        .env("DOCKET_STATE_DIR", crate::paths::state_dir())
+        .env("DOCKET_CONFIG_DIR", config)
+        .env_remove(instance::SOCKET_VAR);
     for v in crate::names::IDENTITY_VARS {
         cmd.env_remove(v);
     }
@@ -1333,7 +1414,10 @@ fn open(id: &str) -> Result<i32> {
     };
     let mut cmd = std::process::Command::new(prog);
     cmd.args(args).current_dir(v["dir"].as_str().unwrap_or("."));
-    for var in crate::names::IDENTITY_VARS {
+    for var in crate::names::IDENTITY_VARS
+        .iter()
+        .chain(instance::FOLDER_VARS)
+    {
         cmd.env_remove(var);
     }
     if let Some(env) = v["env"].as_object() {

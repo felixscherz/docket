@@ -45,7 +45,7 @@ async fn serve_request(req: Request) -> Result<Value, String> {
     let req = req.to_line(&crate::client::ctx());
     let stream = UnixStream::connect(crate::paths::socket_path())
         .await
-        .map_err(|_| crate::client::NOT_RUNNING.to_string())?;
+        .map_err(|_| crate::client::not_running())?;
     let (r, mut w) = stream.into_split();
     let mut line = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
     line.push(b'\n');
@@ -287,7 +287,7 @@ async fn attach(
     };
     let stream = UnixStream::connect(crate::paths::socket_path())
         .await
-        .map_err(|_| crate::client::NOT_RUNNING.to_string())?;
+        .map_err(|_| crate::client::not_running())?;
     let (r, mut w) = stream.into_split();
     let req = Request::Attach {
         id: sid.to_string(),

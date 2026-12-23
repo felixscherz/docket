@@ -65,11 +65,13 @@ as one client of the core among others.
 - `docket-web` depends on `docket`; `docket` never depends on `docket-web`.
 - `dk-web` is a separate process that I start by hand, like `dk serve`. `dk serve` does not start it, and it does not
   start `dk serve`.
-- `dk-web` refuses to start when `DOCKET_SESSION` is set (`dk-web refuses to start inside a session`), and removes the
+- `dk-web` refuses to start in a session of the docket it would show (`dk-web refuses to start inside a session`; see
+  [instances.md](instances.md), "Whose session"), and removes the
   same identity variables from its environment as `dk serve` does at start.
 - `dk-web` listens on `127.0.0.1` only, port 7766 unless `--port` says otherwise. It prints its URL, with the token
   (see Security), on start. `--open` also opens the URL in the browser.
-- It finds `dk serve` the way `dk` does: `dk.sock` in the state folder, with `DOCKET_STATE_DIR` honoured.
+- It finds `dk serve` the way `dk` does: `DOCKET_SOCKET`, else `dk.sock` in the state folder, with
+  `DOCKET_STATE_DIR` honoured ([instances.md](instances.md)).
 
 ### The core: `watch` (NORMATIVE)
 
@@ -342,6 +344,8 @@ None for this build.
 
 ## Changes
 
+- 2026-12-23, with [instances.md](instances.md): `dk-web` reaches the daemon at `DOCKET_SOCKET`, and is refused only in
+  a session of that docket.
 - 2026-12-23, with [messages.md](messages.md), approved by me and implemented: messages show their sender in the chat;
   "Needs you" lists every waiting session, naming the bot that started it. The office's list of who needs me is the
   same list; its `!` stays yellow only for sessions I started.

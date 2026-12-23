@@ -315,10 +315,7 @@ fn agent_gone(e: &anyhow::Error) -> bool {
 
 /// The folder in the state folder whose `dk` is the binary `dk serve` runs from.
 pub fn bin_dir() -> PathBuf {
-    paths::absolute(
-        &std::env::current_dir().unwrap_or_default(),
-        &paths::state_dir().join("bin"),
-    )
+    paths::state_dir().join("bin")
 }
 
 /// Point `bin/dk` at this binary (docs/specs/messages.md, "Finding `dk`").
@@ -330,16 +327,6 @@ pub fn link_dk() -> Result<()> {
     std::os::unix::fs::symlink(std::env::current_exe()?, &new)?;
     std::fs::rename(&new, dir.join("dk"))?;
     Ok(())
-}
-
-/// `dk serve`'s `PATH` with `bin_dir` first.
-fn path_with_dk() -> std::ffi::OsString {
-    let mut path = bin_dir().into_os_string();
-    if let Some(p) = std::env::var_os("PATH") {
-        path.push(":");
-        path.push(p);
-    }
-    path
 }
 
 /// A session became `ended`, `error` or `handed_over`: the messages waiting for its ID are not delivered. Each goes to
@@ -873,7 +860,6 @@ impl Host {
         cmd.args(args)
             .current_dir(&sess.space.dir)
             .envs(session_env(&sess.space, record))
-            .env("PATH", path_with_dk())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1878,6 +1864,10 @@ impl Host {
         let rec = sess.record().await;
         let mut env = session_env(space, &rec);
         env.push(("DOCKET_ACP_SESSION_ID".into(), rec.acp_session_id.clone()));
+        env.push((
+            crate::instance::SOCKET_VAR.into(),
+            paths::socket_path().display().to_string(),
+        ));
         Ok(json!({
             "tui": tui,
             "dir": space.dir,
