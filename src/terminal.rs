@@ -74,6 +74,8 @@ pub fn start(space: &Space, by: &str, cols: u16, rows: u16) -> Result<Arc<Term>>
     let (mut m, mut s): (RawFd, RawFd) = (-1, -1);
     let mut ws = winsize(cols, rows);
     // SAFETY: openpty fills the two descriptors; the name and termios arguments may be null.
+    // macOS takes the size as a mutable pointer, Linux as a const one.
+    #[allow(clippy::unnecessary_mut_passed)]
     let rc = unsafe {
         libc::openpty(
             &mut m,
