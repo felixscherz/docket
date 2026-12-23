@@ -227,6 +227,8 @@ fn questions_take_text_or_json() {
     e.dk(&["session", "answer", &id, "notes.md"]).ok();
     e.until("the answer", || {
         read(&e, &id, false).contains(r#"answer: {"name":"notes.md"}"#)
+            // The turn ends before the next one is asked for.
+            && wait(&e, &id, Some("10")) == 0
     });
     e.dk(&["session", "send", &id, "question2"]).ok();
     assert_eq!(wait(&e, &id, Some("10")), 2);
@@ -496,8 +498,9 @@ fn killed_serve_leaves_interrupted_and_a_failed_resume_is_error() {
     let bad = new_session(&e, &p, &["--harness", "noresume"]);
     e.kill_serve();
     e.start_serve();
-    assert_eq!(e.state_of(&w, &id), "interrupted");
-    assert_eq!(e.state_of(&w, &bad), "interrupted");
+    e.until("both sessions interrupted", || {
+        e.state_of(&w, &id) == "interrupted" && e.state_of(&w, &bad) == "interrupted"
+    });
     e.dk(&["session", "send", &id, "recall"]).ok();
     e.until("the recall", || {
         read(&e, &id, false).contains("recall: first")
@@ -532,6 +535,7 @@ fn export_holds_space_record_repos_and_conversation() {
     let (p, w) = workspace(&e);
     let id = new_session(&e, &p, &["--prompt", "hi"]);
     e.until("the turn", || read(&e, &id, false).contains("echo: hi"));
+    assert_eq!(wait(&e, &id, Some("10")), 0);
     let f = e.root().join("export.json");
     e.dk(&["session", "export", &id, "--out", f.to_str().unwrap()])
         .ok();
