@@ -317,6 +317,7 @@ dependencies = [
  "clap",
  "docket",
  "futures-util",
+ "libc",
  "serde_json",
  "tempfile",
  "tokio",

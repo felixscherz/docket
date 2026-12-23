@@ -2,7 +2,7 @@
 //! "Repositories"). All of it runs in `dk serve`.
 
 use crate::config::{self, ProjectConfig};
-use crate::git::{git, git_ok};
+use crate::git::{self, git, git_ok};
 use crate::inventory;
 use crate::paths;
 use crate::space::lock;
@@ -188,6 +188,7 @@ pub async fn repo_add(
     }
     let mut lines = Vec::new();
     let mut failed = false;
+    let mut check = None;
     for src in sources {
         let n = name
             .map(str::to_string)
@@ -196,11 +197,21 @@ pub async fn repo_add(
             Ok(msg) => lines.push(msg),
             Err(e) => {
                 failed = true;
-                lines.push(format!("{src}: {e:#}"));
+                check = check.or(git::check_of(&e));
+                lines.push(format!("{}: {e:#}", git::without_password(src)));
             }
         }
     }
+    lines.extend(check.map(|c| git::help(&c)));
     Ok((lines.join("\n"), failed))
+}
+
+/// `docket.toml` would hold a password in a URL.
+fn refuse_password(url: &str) -> Result<()> {
+    if git::has_password(url) {
+        bail!("the URL has a password in it, and docket.toml would hold it; leave it out and let git's credential helper give it");
+    }
+    Ok(())
 }
 
 async fn add_one(project: &Path, src: &str, name: &str, cwd: &Path) -> Result<String> {
@@ -214,6 +225,7 @@ async fn add_one(project: &Path, src: &str, name: &str, cwd: &Path) -> Result<St
         bail!("{} already has a repository {name}", toml.display());
     }
     if is_url(src) {
+        refuse_password(src)?;
         let dest = project.join("repositories").join(name);
         if dest.exists() {
             bail!("{} exists", dest.display());
@@ -221,12 +233,8 @@ async fn add_one(project: &Path, src: &str, name: &str, cwd: &Path) -> Result<St
         let new = with_repo(&text, name, "url", src)?;
         config::check_project_text(project, &new)
             .with_context(|| format!("adding {name} would make the project unreadable"))?;
-        std::fs::create_dir_all(project.join("repositories"))?;
-        let dest_s = dest.display().to_string();
-        if let Err(e) = git(project, &["clone", "-q", src, &dest_s]).await {
-            let _ = std::fs::remove_dir_all(&dest);
-            return Err(e);
-        }
+        git::check_url(project, src).await?;
+        git::clone(src, &dest).await?;
         if let Err(e) = edit_toml(project, name, "url", src).await {
             let _ = std::fs::remove_dir_all(&dest);
             return Err(e);
@@ -295,16 +303,19 @@ pub async fn repo_clone(project: &Path, repos: &[String]) -> Result<(String, boo
     };
     let mut lines = Vec::new();
     let mut failed = false;
+    let mut check = None;
     for n in names {
         match clone_one(project, &pc, &n).await {
             Ok(Some(msg)) => lines.push(msg),
             Ok(None) => {}
             Err(e) => {
                 failed = true;
+                check = check.or(git::check_of(&e));
                 lines.push(format!("{n}: {e:#}"));
             }
         }
     }
+    lines.extend(check.map(|c| git::help(&c)));
     Ok((lines.join("\n"), failed))
 }
 
@@ -322,28 +333,8 @@ async fn clone_one(project: &Path, pc: &ProjectConfig, name: &str) -> Result<Opt
     let Some(url) = &rc.url else {
         bail!("{name} has no url and is not cloned");
     };
-    let created = !path.exists();
-    if created {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let path_s = path.display().to_string();
-    if let Err(e) = git(project, &["clone", "-q", url, &path_s]).await {
-        if created {
-            let _ = std::fs::remove_dir_all(&path);
-        } else if let Ok(rd) = std::fs::read_dir(&path) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let _ = if p.is_dir() && !p.is_symlink() {
-                    std::fs::remove_dir_all(&p)
-                } else {
-                    std::fs::remove_file(&p)
-                };
-            }
-        }
-        return Err(e);
-    }
+    git::check_url(project, url).await?;
+    git::clone(url, &path).await?;
     Ok(Some(format!("cloned {name} into {}", path.display())))
 }
 
