@@ -16,6 +16,7 @@ it is inspiration, not something to keep or migrate.
   [project-sessions.md](docs/specs/project-sessions.md) for sessions in a project folder,
   [icons.md](docs/specs/icons.md) for icons of bots and projects,
   [onboarding.md](docs/specs/onboarding.md) for making bots and projects in one step,
+  [messages.md](docs/specs/messages.md) for messages between sessions (accepted, not built yet),
   [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
@@ -80,4 +81,6 @@ All of docket's design lives in this repository:
 - **Bot**: a folder with `bot.toml`, a role in `AGENTS.md` and its own memory; a long-lived agent with a main session.
 - **Space**: a workspace or a bot; the folder sessions run in.
 - **Session**: one ACP session in a space.
+- **Message**: text one session, or I, send to an address (a session or `bot:<name>`) with `dk send`; it says who sent
+  it and where to reply.
 - **Launcher**: the command that starts an ACP agent for a session; a harness is a launcher's name.
