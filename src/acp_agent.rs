@@ -107,7 +107,15 @@ pub fn run(target: Option<String>, project: Option<String>) -> Result<i32> {
             };
             let st = st.clone();
             let out = out_tx.clone();
-            tokio::spawn(async move { client_message(st, out, msg).await });
+            // Prompts and cancels are passed on in the order they came; neither waits for anything.
+            if matches!(
+                msg["method"].as_str(),
+                Some("session/prompt" | "session/cancel")
+            ) {
+                client_message(st, out, msg).await;
+            } else {
+                tokio::spawn(async move { client_message(st, out, msg).await });
+            }
         }
         Ok(0)
     })
