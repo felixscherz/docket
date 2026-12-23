@@ -86,6 +86,8 @@ fn yes() -> bool {
 pub enum Request {
     Ping,
     Stop,
+    /// The daemon itself, for `dk serve status`.
+    Status,
     /// Make an existing folder a project (`dk project add`, `dk init`).
     ProjectAdd {
         path: String,

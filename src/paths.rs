@@ -9,26 +9,14 @@ pub fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// `$DOCKET_STATE_DIR`, else `$XDG_STATE_HOME/docket`, else `~/.local/state/docket`.
+/// The state folder of the instance this process uses.
 pub fn state_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DOCKET_STATE_DIR") {
-        return PathBuf::from(d);
-    }
-    if let Some(d) = std::env::var_os("XDG_STATE_HOME") {
-        return PathBuf::from(d).join("docket");
-    }
-    home().join(".local/state/docket")
+    crate::instance::current().state.clone()
 }
 
-/// `$DOCKET_CONFIG_DIR`, else `$XDG_CONFIG_HOME/docket`, else `~/.config/docket`.
+/// The configuration folder of the instance this process uses.
 pub fn config_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DOCKET_CONFIG_DIR") {
-        return PathBuf::from(d);
-    }
-    if let Some(d) = std::env::var_os("XDG_CONFIG_HOME") {
-        return PathBuf::from(d).join("docket");
-    }
-    home().join(".config/docket")
+    crate::instance::current().config.clone()
 }
 
 pub fn user_config() -> PathBuf {
@@ -36,7 +24,7 @@ pub fn user_config() -> PathBuf {
 }
 
 pub fn socket_path() -> PathBuf {
-    state_dir().join("dk.sock")
+    crate::instance::current().socket.clone()
 }
 
 pub fn server_log() -> PathBuf {

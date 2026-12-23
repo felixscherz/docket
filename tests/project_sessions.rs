@@ -26,11 +26,7 @@ fn launcher_env(e: &Env, id: &str) -> Vec<String> {
     std::fs::read_to_string(e.root().join(format!("launcher-env-{id}")))
         .unwrap()
         .lines()
-        .filter(|l| {
-            !l.starts_with("DOCKET_STATE_DIR=")
-                && !l.starts_with("DOCKET_CONFIG_DIR=")
-                && !l.starts_with("DOCKET_TIMEOUT_SCALE=")
-        })
+        .filter(|l| !l.starts_with("DOCKET_SOCKET=") && !l.starts_with("DOCKET_TIMEOUT_SCALE="))
         .map(str::to_string)
         .collect()
 }

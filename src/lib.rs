@@ -11,6 +11,7 @@ pub mod forge;
 pub mod git;
 pub mod host;
 pub mod icon;
+pub mod instance;
 pub mod inventory;
 pub mod messages;
 pub mod names;

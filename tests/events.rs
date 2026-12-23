@@ -75,8 +75,7 @@ fn session_events_have_the_documented_shape() {
         .filter(|l| {
             l.starts_with("DOCKET_")
                 && !l.starts_with("DOCKET_EVENT")
-                && !l.starts_with("DOCKET_STATE_DIR")
-                && !l.starts_with("DOCKET_CONFIG_DIR")
+                && !l.starts_with("DOCKET_SOCKET=")
                 && !l.starts_with("DOCKET_TIMEOUT_SCALE")
         })
         .collect();

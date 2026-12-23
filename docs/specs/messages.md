@@ -183,7 +183,7 @@ A message from a session starts with one line, then a line break, then the text 
 ### Finding `dk` (NORMATIVE)
 
 `dk serve` keeps a folder `bin` in its state folder with one symlink, `dk`, to the binary it runs from, and puts that
-folder first on the `PATH` of every launcher and TUI it gives an environment to. So the `dk` an agent finds
+folder first on the `PATH` of every launcher, TUI, terminal, handler, hook and setup. So the `dk` an agent finds
 speaks to this `dk serve`. A launcher that sets its own `PATH`, or starts a container, must provide `dk` itself.
 
 ### Seeing messages
@@ -266,6 +266,7 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 
 ## Changes
 
+- 2026-12-23, with [instances.md](instances.md): `dk` is found first in terminals, handlers, hooks and setups too.
 - 2026-12-23, implemented. Adaptations and readings, none of which changes the design:
   - A turn that was lost leaves the note `turn lost` in the session's log, so that a later `dk serve` does not report
     the same turn again.

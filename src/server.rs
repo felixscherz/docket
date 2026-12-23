@@ -44,12 +44,6 @@ async fn answers(sock: &Path) -> bool {
 
 /// Run `dk serve` in the foreground.
 pub async fn serve() -> Result<()> {
-    if std::env::var_os("DOCKET_SESSION").is_some() {
-        bail!("dk serve refuses to start inside a session (DOCKET_SESSION is set)");
-    }
-    for v in crate::names::IDENTITY_VARS {
-        std::env::remove_var(v);
-    }
     let sock = paths::socket_path();
     std::fs::create_dir_all(paths::state_dir())?;
     if sock.exists() {
@@ -59,6 +53,7 @@ pub async fn serve() -> Result<()> {
         std::fs::remove_file(&sock)?;
     }
     // Before accepting requests: end the setups an earlier dk serve left, and fail their workspaces.
+    crate::instance::Recorded::write(crate::instance::current())?;
     workspaces::sweep_setups().await;
     let listener = UnixListener::bind(&sock)?;
     paths::log(&format!(
@@ -157,6 +152,17 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
         | Request::ProjectNew { .. }) => return streamed(host, r, ctx, w).await,
         Request::TermAttach { id } => return term_attach(&id, lines, w).await,
         Request::Stop => {
+            // `dk` checks this first; this also stops one from before docs/specs/instances.md.
+            if let Some(id) = ctx.session.as_deref().filter(|s| !s.is_empty()) {
+                let mine = match user() {
+                    Ok(cfg) => host.find_session(&cfg, id).await.is_ok(),
+                    Err(_) => false,
+                };
+                if mine {
+                    let e = "dk serve stop would end the session it runs in; run it outside docket";
+                    return write_line(&mut w, &json!({"ok": false, "error": e})).await;
+                }
+            }
             write_line(&mut w, &json!({"ok": true, "data": "stopping"})).await?;
             let _ = stop_tx.send(()).await;
             return Ok(());
@@ -192,6 +198,12 @@ fn user() -> Result<UserConfig> {
 
 async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
     match req {
+        Request::Status => data(json!({
+            "pid": std::process::id(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "binary": crate::instance::this_binary()?,
+            "config": paths::config_dir(),
+        })),
         Request::Ping => data("pong"),
         Request::ProjectAdd { path, no_repo } => {
             let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(&path));
