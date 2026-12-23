@@ -120,7 +120,7 @@ My docket is the instance of the installed `dk`. In a session, `dk` is the docke
   `development build` or `default`. `--json` gives the same. When no daemon answers, it prints what is known, says so
   and exits 1.
 - A development build that uses its development instance prints `dk: development docket <name>` on stderr first, for
-  every command.
+  every command except docket's internal ones, whose names start with `__`.
 - `dk serve is not running; start it with dk serve` also names the socket that was tried.
 
 ### Which instance a `dk` uses (NORMATIVE)
@@ -135,7 +135,13 @@ My docket is the instance of the installed `dk`. In a session, `dk` is the docke
   `DOCKET_SOCKET`, else `dk.sock` in its state folder. A development build uses `DOCKET_SOCKET` only when the
   `instance.toml` beside that socket names a binary in its own target folder; otherwise it ignores it and uses `dk.sock`
   in the state folder it would start a daemon on. What a client needs besides the socket (`serve.log`, the GUI's
-  token) is in the socket's folder. `dk serve restart` starts the daemon on the instance it stopped.
+  token) is in the socket's folder. `dk serve restart` starts the daemon on the instance it stopped, with the
+  configuration folder in its `instance.toml`. It starts the `dk` that was called, except that an installed `dk` acting
+  on an instance whose `instance.toml` names a development build starts that build, and fails, stopping nothing, when
+  the build is gone: `the development build <path> of this docket is gone; build it again, or stop this docket with
+  dk serve stop`.
+- `dk debug paths` shows the configuration folder in the `instance.toml` beside `DOCKET_SOCKET` when the client uses
+  that socket, since a session has no folder variables.
 - For a development build, both folder variables are set or neither, else it fails:
   `set both DOCKET_STATE_DIR and DOCKET_CONFIG_DIR, or neither`. They must be in the same parent folder, which is then
   the **instance folder**, else it fails: `DOCKET_STATE_DIR and DOCKET_CONFIG_DIR must be next to each other`. So a
@@ -156,12 +162,17 @@ My docket is the instance of the installed `dk`. In a session, `dk` is the docke
   folder's path. The file `source` in it holds the path of the folder that holds the target folder.
 - When it has no `config.toml`, the first command that needs it writes one: `bots_dir` and `projects_dir` in the
   instance, no notification handlers, and the harness `fake`, which is the fake agent of the tests. A real harness is
-  chosen per session or in that file.
+  chosen per session or in that file. A development build whose folders are set by the variables writes the same file
+  when there is none.
+- A development build's `bots_dir` and `projects_dir` are `bots/` and `projects/` in its instance folder when the
+  configuration does not set them.
 - **A development build works only with what is inside its instance folder**, also when the folder variables are set.
   Adding a project, bot or repository clone outside it is refused:
   `<path> is outside this development instance (<folder>)`. An entry
   outside it in `config.toml` or `docket.toml`, written by hand, is listed as unreadable with that reason, and
-  `dk serve` does nothing with it. Finding a project or space from the current directory stops at the folder's edge,
+  `dk serve` does nothing with it. One repository or workspace folder outside it in a `docket.toml` makes the whole
+  project unreadable. Paths outside it in a project's `.docket/workspace-folders`, and workspaces whose `workspace.toml`
+  names a project or clone outside it, are ignored in the same way. Finding a project or space from the current directory stops at the folder's edge,
   so inside my docket's workspace a development build finds none, and one has to be named.
 - A repository can still be cloned from any URL, `file://` included.
 
@@ -185,6 +196,7 @@ My docket is the instance of the installed `dk`. In a session, `dk` is the docke
 - `dk-web` names its cookie `dk_token_<port>`.
 - A development build's `dk-web` takes a free port when `--port` is not given, and the page shows the instance's
   `<name>` (else the name of its instance folder) in its title and in a bar at the top, so I never mistake it for mine.
+- An installed `dk-web` that shows a development instance shows the bar and the title too.
 
 ### Cleaning up
 
@@ -243,3 +255,8 @@ None that hold up building. It builds on "Finding `dk`" of messages.md, which mu
 
 - 2026-12-23, before building: workspaces start from `origin/main` instead of `origin/ade`, and `docket.toml` names no
   `base`. `ade` was merged into `main`, which is the repository's default branch.
+- 2026-12-23, before building, from reading the spec against the code: which `dk` a restart starts and with which
+  configuration folder; what `dk debug paths` shows in a session; no development line for internal commands; the
+  starter configuration and default folders also when the folder variables are set; containment for
+  `.docket/workspace-folders` and `workspace.toml`, and what one repository outside does to its project; the bar in an
+  installed `dk-web`. The spec was silent or unclear on each.
