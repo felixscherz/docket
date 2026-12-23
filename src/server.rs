@@ -72,6 +72,7 @@ pub async fn serve() -> Result<()> {
     host.shutdown().await;
     crate::terminal::kill_all();
     crate::setup::end_all().await;
+    crate::git::end_all().await;
     let _ = std::fs::remove_file(&sock);
     paths::log("dk serve stopped");
     Ok(())

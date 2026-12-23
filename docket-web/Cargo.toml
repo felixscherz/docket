@@ -21,6 +21,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 
 [dev-dependencies]
+libc = "0.2"
 tempfile = "3"
 toml = "0.8"
 tungstenite = "0.26"
