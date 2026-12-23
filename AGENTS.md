@@ -17,7 +17,8 @@ it is inspiration, not something to keep or migrate.
   [icons.md](docs/specs/icons.md) for icons of bots and projects,
   [onboarding.md](docs/specs/onboarding.md) for making bots and projects in one step,
   [messages.md](docs/specs/messages.md) for messages between sessions (accepted, not built yet),
-  [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab.
+  [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
+  [app.md](docs/specs/app.md) for the Mac app.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
@@ -84,3 +85,4 @@ All of docket's design lives in this repository:
 - **Message**: text one session, or I, send to an address (a session or `bot:<name>`) with `dk send`; it says who sent
   it and where to reply.
 - **Launcher**: the command that starts an ACP agent for a session; a harness is a launcher's name.
+- **App**: docket's Mac app, which shows the GUI in a window of its own; one client of `dk serve` among others.

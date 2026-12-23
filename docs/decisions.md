@@ -242,3 +242,17 @@ From [specs/messages.md](specs/messages.md), accepted today.
 - **The `dk` skill lives in this repository**, versioned with the CLI.
 - **Group chats are a direction, not designed yet**: a session per bot and group, bots waking each other with
   `@name`, and the skill, not docket, keeping them from going on forever ([open-questions.md](open-questions.md), 11).
+
+## 2026-12-23, the app
+
+From [specs/app.md](specs/app.md), accepted today, after the [spike](spikes/app.md).
+
+- **docket gets a Mac app, with Tauri, around the page we have.** This revises "a web UI for now" in the GUI spec's
+  alternatives. `dk-web` in the browser stays. It is for me only for now, and a phone app is not part of it.
+- **The app starts `dk serve` when none runs, and leaves it running when it quits.** This revises "`dk serve` starts
+  only by hand or as a login service" of 2026-12-18. Still, no command starts it and nothing inside a session does.
+- **The handlers still decide what notifies me.** `dk __notify` hands the event to the app, whose notifications lead to
+  the session.
+- **After I quit the app, notifications lead nowhere again**, as today; an event does not bring the app back. The app
+  opens at login, hidden, so this is rare.
+- **⌘ is the app's, also in a terminal**; every other key reaches the shell. No global shortcut for now.
