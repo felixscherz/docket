@@ -197,9 +197,9 @@ My docket is the instance of the installed `dk`. In a session, `dk` is the docke
 ### docket as a project
 
 - `docket.toml` is committed in this public repository, as `dk init` writes it, with generic names only: the repository
-  `docket` and relative paths, no launcher, account or customer name. It has `base = "ade"` while that is the branch
-  work starts from.
-- Workspaces start from `origin/ade`, so only what is pushed reaches them.
+  `docket` and relative paths, no launcher, account or customer name. It names no `base`: work starts from the
+  repository's default branch, `main`.
+- Workspaces start from `origin/main`, so only what is pushed reaches them.
 - My clone is where I merge and install. No agent works in it.
 - Each workspace has its own target folder. A shared `CARGO_TARGET_DIR` would give all of them one instance.
 - My docket is updated only by me, outside docket, from a commit whose tests pass: `cargo install` for both binaries,
@@ -238,3 +238,8 @@ follows the statements above.
 ## Open questions
 
 None that hold up building. It builds on "Finding `dk`" of messages.md, which must be merged first.
+
+## Changes
+
+- 2026-12-23, before building: workspaces start from `origin/main` instead of `origin/ade`, and `docket.toml` names no
+  `base`. `ade` was merged into `main`, which is the repository's default branch.
