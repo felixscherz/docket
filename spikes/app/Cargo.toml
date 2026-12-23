@@ -1,0 +1,21 @@
+# A spike (docs/spikes/app.md), outside docket's workspace.
+[package]
+name = "docket-app-spike"
+version = "0.0.0"
+edition = "2021"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-notification = "2.8"
+serde_json = "1"
+libc = "0.2"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-user-notifications = "0.3"
