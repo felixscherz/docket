@@ -352,6 +352,11 @@ fn interrupted_while_queued_gives_the_send_again_error() {
     let mut c = AcpClient::start(&e, &e.root(), &[&id]);
     c.init(true);
     c.call("session/new", json!({"cwd": "/", "mcpServers": []}));
+    // A turn that takes a while, so that the crash and the prompt after it are both queued before the crash.
+    c.request(
+        "session/prompt",
+        json!({"sessionId": id, "prompt": prompt("sleep 1")}),
+    );
     let running = c.request(
         "session/prompt",
         json!({"sessionId": id, "prompt": prompt("crash")}),
