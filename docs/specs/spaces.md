@@ -1,6 +1,6 @@
 # Spaces: workspaces, bots, and the sessions in them
 
-Status: Accepted
+Status: Implemented
 Date: 2026-12-18, revised the same day after a fresh-context review (see Changes)
 
 The first spec of docket as an agentic development environment (ADE), on the `ade` branch.
@@ -137,7 +137,8 @@ The vision is `docs/vision.md`. The decisions and research behind it are in the 
 - A session record (`<id>.toml`): `id`, `harness`, `launcher` (the launcher it was started with, `acp` and `tui`), `acp_session_id`,
   `started_by`, `forked_from` (optional), `created`, `ended` (optional), and `state`:
   `starting`, `active`, `interrupted`, `handed_over` (given to its TUI for good), `error` or `ended`. `ended` is set when the state becomes `ended` or `error`.
-- Files are TOML, exports JSON; the field layout beyond the names above is the builder's and is documented.
+- Files are TOML, exports JSON; the field layout beyond the names above is the builder's and is documented
+  in [docs/files.md](../files.md).
 
 ### Inventory (NORMATIVE)
 
@@ -615,6 +616,7 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-18, implemented: the field layouts are documented in `docs/files.md`.
 - 2026-12-18, last review: the TUI handover is one way, so docket never takes a session back or logs TUI turns;
   `dk acp` does not support mode, model or config changes, and exits when `dk serve` goes away.
 - 2026-12-18, review of `dk acp` and the TUI handover: replay on an attaching `session/new`, open requests on attach,

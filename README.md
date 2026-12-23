@@ -5,9 +5,78 @@ and their own folder, which create workspaces from your projects, start agents t
 You can go into any workspace and work there yourself. `dk` is the CLI, and everything goes through it,
 so bots can do what you can.
 
-This branch is a rewrite and has no code yet. Start with:
-
 - [docs/vision.md](docs/vision.md): what it is for and what it will not do
-- [docs/specs/spaces.md](docs/specs/spaces.md): projects, workspaces, bots and their sessions
+- [docs/specs/spaces.md](docs/specs/spaces.md): projects, workspaces, bots and their sessions, as built
+- [docs/files.md](docs/files.md): the files docket writes
 
 The earlier docket, built around goals, is on `main`.
+
+## Install
+
+```sh
+cargo install --path .
+```
+
+## Try it
+
+`dk serve` hosts every session. Nothing starts it for you: run it in a terminal of its own, or as a login service.
+
+```sh
+dk serve                                   # leave it running
+
+cd ~/workspaces/acme && dk init            # a project, added to ~/.config/docket/config.toml
+dk repo add git@github.com:acme/api.git    # a bare clone in repositories/api.git
+dk ws new fix-login --repo api             # workspaces/fix-login/api on branch fix-login
+
+dk session new fix-login --prompt "Find why login fails on Safari"
+dk session ls
+dk session wait <id>; dk session read <id>
+dk session answer <id> 1                   # a permission request or a question
+dk session open <id>                       # hand the session to the harness's own TUI, for good
+
+dk bot new ~/bots/po --name po             # a bot: bot.toml, AGENTS.md, memory/
+dk bot start po --prompt "Look at the open issues of acme/api"
+
+dk ws rm fix-login                         # stops its sessions, runs before_delete hooks, removes it
+```
+
+Any ACP client can attach to hosted sessions through `dk acp`, for example
+`toad acp "dk acp bot:po"` or `toad acp "dk acp <session id>"`.
+
+## Harnesses and launchers
+
+A session runs a harness through a launcher, a command that speaks ACP on stdio. The built-in ones:
+
+| Harness | ACP | TUI (`dk session open`) |
+|---|---|---|
+| `claude` (default) | `npx --yes @agentclientprotocol/claude-agent-acp@0.117.1` | `claude --resume "$DOCKET_ACP_SESSION_ID"` |
+| `opencode` | `opencode acp` | `opencode --standalone -s "$DOCKET_ACP_SESSION_ID"` |
+
+The Claude Code adapter is pinned to `@agentclientprotocol/claude-agent-acp` 0.117.1.
+Set `harness` and `[launchers]` in `bot.toml`, `docket.toml` or `~/.config/docket/config.toml`:
+
+```toml
+harness = "opencode"
+
+[launchers]
+opencode = { acp = ["opencode", "acp"], tui = ["sh", "-c", "exec opencode --standalone -s \"$DOCKET_ACP_SESSION_ID\""] }
+
+[[on]]                 # event handlers, run by dk serve
+event = "session.done"
+run = "say done"
+
+[[before_delete]]      # hooks before a workspace or bot is deleted
+run = "cp -R \"$DOCKET_DIR/.docket/sessions\" \"$HOME/session-archive/$DOCKET_NAME\""
+```
+
+Configuration is read again on every use, so edits apply without a restart.
+`DOCKET_STATE_DIR`, `DOCKET_CONFIG_DIR` and `DOCKET_TIMEOUT_SCALE` are read when `dk serve` starts.
+
+## Develop
+
+```sh
+cargo test                       # runs the real dk against a fake agent in temporary folders
+cargo clippy --all-targets
+```
+
+See [AGENTS.md](AGENTS.md) for how work on this repository is done.
