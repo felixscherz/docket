@@ -99,6 +99,7 @@ A new streaming operation on the socket, and a CLI command over it.
   }
   ```
 
+  The snapshot also has `new_in`, where new bots and projects go ([onboarding.md](onboarding.md)).
   `ICON` is the resolved icon ([icons.md](icons.md)). `SESSION` is the object the `session_ls` operation gives for a session (`id`, `handle`, `harness`, `started_by`,
   `state`, `activity`, `space`, `main`, `model`, `launcher`), plus `request`: the open request as
   `{"rid", "method", "params"}`, or `null`. `model` is the model the session's agent last reported, as
@@ -124,9 +125,9 @@ A new streaming operation on the socket, and a CLI command over it.
   When `dk serve` is not reachable, it returns status 503 with
   `{"ok": false, "error": "dk serve is not running; start it with dk serve"}`.
 - `GET /api/stream` (a WebSocket): the page's first message is a streaming core request without `ctx`
-  (`{"op": "watch"}`, `{"op": "attach", "id": "…"}`, `ws_new`, `ws_add`, `ws_setup`, or the terminal spike's
+  (`{"op": "watch"}`, `{"op": "attach", "id": "…"}`, `ws_new`, `ws_add`, `ws_setup`, `project_new`, or the terminal spike's
   `term_attach`); `dk-web` adds `ctx` as above and opens a socket connection for it. These are
-  `protocol::STREAMING`, which `/api/op` refuses. For `ws_new`, `ws_add` and `ws_setup`, the lines are those of
+  `protocol::STREAMING`, which `/api/op` refuses. For `ws_new`, `ws_add`, `ws_setup` and `project_new`, the lines are those of
   [projects.md](projects.md), "The requests", passed through unchanged, ending with one `result` line; a bad first
   message still gets `fatal`.
   From then on each line from `dk serve` is one text message to the page, and each text message from the page is one
@@ -244,11 +245,12 @@ Every operation of the core, and where it is in the GUI.
 | `bot_start`, `bot_clear` | `dk bot start/clear` | "Start" and "Clear" on a bot; "Clear" asks first |
 | `icon_show`, `icon_read` | `dk bot icon`, `dk project icon` | the icons, and the settings in the project tab ([icons.md](icons.md)) |
 | `icon_set` | `dk bot icon`, `dk project icon` with flags | no: from the CLI for now |
-| `bot_new` | `dk bot new` | "New bot" under Bots: a name, a folder, a project and a harness (optional) |
+| `bot_new` | `dk bot new` | "New bot" under Bots: a name and a role; another folder, a project and a harness under "More" ([onboarding.md](onboarding.md)) |
+| `project_new` | `dk project new` | "New project" under Projects, from git URLs, over `/api/stream` |
 | `bot_add`, `bot_rm`, `bot_ls` | `dk bot add/rm/ls` | no: rare, and `bot_rm` is better done where its folder is |
 | `project_ls` | `dk project ls` | the sidebar (from `watch`) |
 | `project_show` | `dk project show` | the project tab |
-| `init` | `dk init` | no: it starts from a folder on disk |
+| `project_add` | `dk project add`, `dk init` | "New project" under Projects, from a folder |
 | `repo_add` | `dk repo add` | "Add repository" in the project tab: a URL |
 | `harness_ls` | `dk harness ls` | the harness list in "New session", "New bot" and the project tab |
 | `ws_new` | `dk ws new` | "New workspace" on a project |
@@ -256,7 +258,7 @@ Every operation of the core, and where it is in the GUI.
 | `ws_add` | `dk ws add` | "Add repositories" in the workspace tab |
 | `ws_setup` | `dk ws setup` | no: from the CLI for now |
 | `ws_show` | `dk ws show` | the workspace tab, for its record and the end of `setup.log` |
-| `repo_clone` | `dk repo clone` | no: from the CLI for now |
+| `repo_clone` | `dk repo clone` | "Clone" in the project tab, on a repository that is not cloned |
 | `ws_rm` | `dk ws rm` | "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
 | `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
 | `acp_*`, `ping`, `stop` | `dk acp`, `dk serve stop` | no |
@@ -275,7 +277,7 @@ operations above. How they work:
 - "Add repository" takes a URL and an optional name. The page refuses what is not a URL (no `://` and no
   `user@host:path`), since the core would read it as a path from the home folder. `repo_add` answers with `exit` 1 and
   the reason when a repository was not added, which the page shows as an error.
-- "New bot" takes a name and a folder, and optionally a project and a harness. A relative folder starts from the home
+- "New bot" and "New project" are in [onboarding.md](onboarding.md), "The GUI". A relative folder starts from the home
   folder. The bot is not started, and its icon is set with `dk bot icon`.
 - NORMATIVE. `harness_ls` takes `user: true` (`dk harness ls --user`), not combined with a space or a project: the
   harnesses of the user configuration and the built-in ones, with the user configuration's default. "New bot" offers
@@ -333,6 +335,8 @@ None for this build.
 
 ## Changes
 
+- 2026-12-23, with [onboarding.md](onboarding.md), approved by me and implemented: "New bot" asks for a role,
+  "New project" makes projects from URLs or a folder, "Clone" in the project tab, and `new_in` in the snapshot.
 - 2026-12-22, with [office.md](office.md), approved by me: the office tab, with "Office" in the sidebar;
   `session_read` and `session_answer` are used there.
 - 2026-12-22, approved by me: the note on the spikes' additions to the snapshot names projects too, since the

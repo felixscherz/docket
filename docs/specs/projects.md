@@ -755,6 +755,11 @@ fake `git` on `PATH` that waits, during which the test kills `dk serve`. The min
 
 ## Changes
 
+- 2026-12-23, with [onboarding.md](onboarding.md), approved by me and implemented. Where the two differ, onboarding.md
+  holds: `dk project new` and `dk project add` (`dk init` is `dk project add .`); a folder with clones directly inside
+  names them; repository names taken from a source are made valid; a second repository beside `checkout = "."` gives
+  the first a folder of its own, except when the project folder is the clone; git in `dk serve` has no terminal, and
+  access is checked before every clone and fetch, so a clone that fails the check makes no folder at all.
 - 2026-12-22: [icons.md](icons.md): `docket.toml` takes `[icon]`; `dk project icon`.
 - 2026-12-21, revision 7, approved by me after verification found data-loss paths in removal: removal never follows
   a symlink, never treats a clone's main worktree as a checkout and never removes anything outside the workspace

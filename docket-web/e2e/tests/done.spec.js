@@ -69,7 +69,7 @@ test('Done on a working session asks first and cancels the turn', async ({ page 
 
 test("a bot's main session has no Done, its other sessions do", async ({ page }) => {
   const bot = path.join(d.root, 'bots/helper');
-  d.dk(['bot', 'new', bot, '--name', 'helper']);
+  d.dk(['bot', 'new', 'helper', '--in', path.dirname(bot)]);
   const main = d.dk(['bot', 'start', 'helper']);
   const side = d.dk(['session', 'new', 'bot:helper']);
   await page.goto(d.url);

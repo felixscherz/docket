@@ -894,7 +894,7 @@ fn a_bot_or_project_in_a_workspace_folder_is_a_space() {
     e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
     let folder = p.join("workspaces");
     let b = folder.join("helper");
-    e.dk(&["bot", "new", b.to_str().unwrap(), "--name", "helper"])
+    e.dk(&["bot", "new", "helper", "--in", folder.to_str().unwrap()])
         .ok();
     std::fs::create_dir_all(b.join(".docket")).unwrap();
     assert_eq!(acp_space_of(&e, &b, &[&b]).unwrap(), b);

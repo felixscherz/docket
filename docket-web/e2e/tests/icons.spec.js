@@ -13,7 +13,7 @@ test.beforeEach(async () => {
   await d.startServe();
   d.setUpWorkspace();
   bot = path.join(d.root, 'bots/helper');
-  d.dk(['bot', 'new', bot, '--name', 'helper']);
+  d.dk(['bot', 'new', 'helper', '--in', path.dirname(bot)]);
   await d.startWeb();
 });
 test.afterEach(() => d.stop());
@@ -127,7 +127,7 @@ test('row buttons show only on hover, keyboard focus or the active row', async (
   await page.locator('.pane').hover();
   // Tab reaches a hidden button, which shows its row's.
   const acts = page.getByTestId('project-proj').locator('.acts');
-  await page.getByTestId('bot-helper').getByTestId('new-bot-session').focus();
+  await page.getByTestId('new-project-button').focus();
   await page.keyboard.press('Tab');
   await expect(page.getByTestId('project-proj').getByTestId('new-terminal')).toBeFocused();
   expect(await opacity(acts)).toBe('1');

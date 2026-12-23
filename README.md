@@ -7,6 +7,7 @@ so bots can do what you can.
 
 - [docs/vision.md](docs/vision.md): what it is for and what it will not do
 - [docs/specs/spaces.md](docs/specs/spaces.md): projects, workspaces, bots and their sessions, as built
+- [docs/specs/onboarding.md](docs/specs/onboarding.md): making bots and projects in one step, and git credentials
 - [docs/files.md](docs/files.md): the files docket writes
 - [docs/decisions.md](docs/decisions.md), [docs/open-questions.md](docs/open-questions.md) and
   [docs/research/](docs/research/): why it looks the way it does, and what is still open
@@ -27,11 +28,13 @@ cargo install --path docket-web     # dk-web, the GUI
 ```sh
 dk serve                                   # leave it running
 
-cd ~/workspaces/acme && dk init            # a project, added to ~/.config/docket/config.toml
-dk repo add git@github.com:acme/api.git    # a clone in repositories/api, named [repos.api] in docket.toml
+# a project from git URLs: ~/.docket/projects/acme, with a clone of each in repositories/
+dk project new acme git@github.com:acme/api.git git@github.com:acme/web.git
+dk project add ~/code/tool                 # or a folder you have: a clone, or a folder with clones in it
+cd ~/.docket/projects/acme
+dk repo add git@github.com:acme/docs.git   # one more repository, named [repos.docs] in docket.toml
 dk ws new fix-login --repo api             # workspaces/fix-login/api on a new branch fix-login, then setup
 dk ws new --pr https://github.com/acme/api/pull/42   # pr-42, on the PR's branch
-cd ~/code/tool && dk init                  # a single repository: workspaces are worktrees in ../tool-workspaces
 
 dk session new fix-login --prompt "Find why login fails on Safari"
 dk session ls
@@ -39,12 +42,17 @@ dk session wait <id>; dk session read <id>
 dk session answer <id> 1                   # a permission request or a question
 dk session open <id>                       # hand the session to the harness's own TUI, for good
 
-dk bot new ~/bots/po --name po             # a bot: bot.toml, AGENTS.md, memory/
+# a bot: ~/.docket/bots/po, with bot.toml, its role in AGENTS.md, and memory/
+dk bot new po --role "You look after the backlog of acme. Ask me before you close an issue."
 dk bot icon po --color violet --image po.png   # its icon in the GUI (dk project icon for a project)
 dk bot start po --prompt "Look at the open issues of acme/api"
 
 dk ws rm fix-login                         # stops its sessions, runs before_delete hooks, removes it
 ```
+
+docket uses the git you have configured and never asks for a password: `git ls-remote <url>` must work without
+asking anything. New bots and projects go to `bots_dir` and `projects_dir` in `~/.config/docket/config.toml`, by
+default `~/.docket/bots` and `~/.docket/projects`; `--in <folder>` picks another folder for one of them.
 
 Any ACP client can attach to hosted sessions through `dk acp`, for example
 `toad acp "dk acp bot:po"` or `toad acp "dk acp <session id>"`.

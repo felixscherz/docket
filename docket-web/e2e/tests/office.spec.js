@@ -25,7 +25,7 @@ const person = (page, id) => page.getByTestId(`office-person-${id}`);
 const talk = (page) => page.getByTestId('office-talk');
 
 test('bots, projects, workspaces and sessions are in the office, with their state', async ({ page }) => {
-  d.dk(['bot', 'new', '--name', 'po', path.join(d.root, 'po')]);
+  d.dk(['bot', 'new', 'po', '--in', d.root]);
   const id = d.dk(['session', 'new', 'w', '--prompt', 'permission']);
   const inFolder = d.dk(['session', 'new', `project:${d.project}`]);
   const errors = await openOffice(page);

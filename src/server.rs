@@ -124,9 +124,10 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
             return attach(host, &ctx, &id, replay, check, lines, w).await;
         }
         Request::Watch => return watch(host, lines, w).await,
-        r @ (Request::WsNew { .. } | Request::WsAdd { .. } | Request::WsSetup { .. }) => {
-            return streamed(host, r, ctx, w).await
-        }
+        r @ (Request::WsNew { .. }
+        | Request::WsAdd { .. }
+        | Request::WsSetup { .. }
+        | Request::ProjectNew { .. }) => return streamed(host, r, ctx, w).await,
         Request::TermAttach { id } => return term_attach(&id, lines, w).await,
         Request::Stop => {
             write_line(&mut w, &json!({"ok": true, "data": "stopping"})).await?;
@@ -165,8 +166,9 @@ fn user() -> Result<UserConfig> {
 async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
     match req {
         Request::Ping => data("pong"),
-        Request::Init { no_repo } => {
-            data(crate::project::init(&paths::absolute(&ctx.cwd, Path::new(".")), no_repo).await?)
+        Request::ProjectAdd { path, no_repo } => {
+            let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(&path));
+            data(crate::project::add(&dir, no_repo).await?)
         }
         Request::RepoAdd {
             sources,
@@ -264,8 +266,9 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             }
         }
         Request::BotNew {
-            path,
             name,
+            role,
+            r#in,
             project,
             harness,
             color,
@@ -278,7 +281,15 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                 image,
                 clear: Vec::new(),
             };
-            data(bot_new(&path, &name, project, harness, icon, ctx).await?)
+            data(bot_new(
+                &name,
+                role.as_deref(),
+                r#in.as_deref(),
+                project,
+                harness,
+                icon,
+                ctx,
+            )?)
         }
         Request::IconShow { space } => {
             let sp = icon_space(&space, ctx)?;
@@ -520,7 +531,8 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         | Request::TermAttach { .. }
         | Request::WsNew { .. }
         | Request::WsAdd { .. }
-        | Request::WsSetup { .. } => {
+        | Request::WsSetup { .. }
+        | Request::ProjectNew { .. } => {
             unreachable!("connection handles the streaming requests and stop")
         }
     }
@@ -561,7 +573,7 @@ async fn rm_space(host: Arc<Host>, ctx: &Ctx, space: Space, force: bool) -> Resu
     }
 }
 
-/// `ws_new`, `ws_add` and `ws_setup`: `out` lines as they come, then one `result` line. The work runs in its own
+/// `ws_new`, `ws_add`, `ws_setup` and `project_new`: `out` lines as they come, then one `result` line. The work runs in its own
 /// task, so it completes when the caller goes away.
 async fn streamed(
     host: Arc<Host>,
@@ -648,6 +660,22 @@ async fn run_streamed(req: Request, ctx: &Ctx, out: crate::setup::Out) -> Result
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
             workspaces::ws_setup(&p, &slug, no_wait, &ctx.caller, out).await
         }
+        Request::ProjectNew {
+            name,
+            sources,
+            r#in,
+            harness,
+        } => {
+            crate::project::new(
+                &name,
+                &sources,
+                r#in.as_deref(),
+                harness.as_deref(),
+                &ctx.cwd,
+                out,
+            )
+            .await
+        }
         _ => bail!("not a streamed request"),
     }
 }
@@ -696,26 +724,35 @@ async fn acp_new(
     data(json!({"id": id, "attach": false}))
 }
 
-async fn bot_new(
-    path: &str,
-    name: &str,
+/// `dk bot new` (docs/specs/onboarding.md): all of it or nothing.
+fn bot_new(
+    typed: &str,
+    role: Option<&str>,
+    parent: Option<&str>,
     project: Option<String>,
     harness: Option<String>,
     icon: icon::Change,
     ctx: &Ctx,
-) -> Result<String> {
-    let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(path));
-    let name = name.to_string();
-    crate::names::check_name("bot name", &name)?;
-    let existed = dir.exists();
-    if existed && std::fs::read_dir(&dir)?.next().is_some() {
-        bail!("{} exists and is not empty", dir.display());
-    }
+) -> Result<Value> {
+    let name = crate::names::make_name("bot name", typed)?;
+    let role = role.map(without_blank_ends).filter(|r| !r.is_empty());
+    let _one = crate::project::making();
     let cfg = user()?;
+    let dir = crate::project::new_dir(&cfg, config::NewIn::Bots, parent, &name, &ctx.cwd)?;
     if inventory::find_bot(&cfg, &name).is_ok() {
         bail!("a bot named {name} is already in the inventory");
     }
+    if !config::is_missing_or_empty(&dir) {
+        let more = if dir.join("bot.toml").is_file() {
+            format!("; dk bot add {} adds the bot in it", dir.display())
+        } else {
+            String::new()
+        };
+        bail!("{} exists and is not empty{more}", dir.display());
+    }
     let icon = icon::check(&dir, icon::Owner::Bot, icon, &ctx.cwd)?;
+    let made = crate::project::NewFolder::make(&dir)?;
+    let dir = made.dir.clone();
     let result: Result<()> = (|| {
         std::fs::create_dir_all(dir.join("memory"))?;
         let mut toml = format!("name = {:?}\n", name);
@@ -726,7 +763,7 @@ async fn bot_new(
             toml.push_str(&format!("harness = {:?}\n", h));
         }
         icon::write(&dir, "bot.toml", &toml, None, &icon)?;
-        std::fs::write(dir.join("AGENTS.md"), starter_agents_md(&name))?;
+        std::fs::write(dir.join("AGENTS.md"), starter_agents_md(&name, role))?;
         std::os::unix::fs::symlink("AGENTS.md", dir.join("CLAUDE.md"))?;
         std::fs::write(dir.join(".gitignore"), ".docket/\n")?;
         if !inventory::matches_any(&cfg.bots, &dir) {
@@ -735,26 +772,28 @@ async fn bot_new(
         Ok(())
     })();
     if let Err(e) = result {
-        if existed {
-            if let Ok(rd) = std::fs::read_dir(&dir) {
-                for e in rd.flatten() {
-                    let p = e.path();
-                    let _ = if p.is_dir() && !p.is_symlink() {
-                        std::fs::remove_dir_all(&p)
-                    } else {
-                        std::fs::remove_file(&p)
-                    };
-                }
-            }
-        } else {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
+        made.undo();
         return Err(e);
     }
     let bot = config::load_bot(&dir)?;
     let space = space::bot_space(&user()?, &dir, &bot);
     events::emit("bot.added", Some(&space), None, json!({"by": ctx.caller}));
-    Ok(format!("created bot {name} in {}", dir.display()))
+    let mut message = format!("created bot {name} in {}", dir.display());
+    if role.is_none() {
+        message.push_str(&format!(
+            "\n{name} has no role yet; write it in {}",
+            dir.join("AGENTS.md").display()
+        ));
+    }
+    message.push_str(&format!("\nstart it with dk bot start {name}"));
+    Ok(json!({"name": name, "path": dir, "message": message}))
+}
+
+/// Text without its leading and trailing blank lines; the first line keeps its indentation.
+fn without_blank_ends(s: &str) -> &str {
+    let s = s.trim_end();
+    let start = s.len() - s.trim_start().len();
+    &s[s[..start].rfind('\n').map_or(0, |i| i + 1)..]
 }
 
 /// The bot or project an icon request names.
@@ -795,11 +834,13 @@ async fn icon_set(sp: &Space, change: icon::Change, ctx: &Ctx) -> Result<Value> 
     Ok(icon::show(&sp.dir, owner, &sp.name, icon.as_ref()))
 }
 
-fn starter_agents_md(name: &str) -> String {
+fn starter_agents_md(name: &str, role: Option<&str>) -> String {
+    let role =
+        role.unwrap_or("Describe what this bot does, for whom, and what it may do on its own.");
     format!(
         "# {name}\n\n\
          This folder is your home: you are the bot {name}, and you run here as a docket bot.\n\n\
-         ## Role\n\nDescribe what this bot does, for whom, and what it may do on its own.\n\n\
+         ## Role\n\n{role}\n\n\
          ## Memory\n\n\
          `memory/` is yours: keep what you need to remember there, as small Markdown files.\n\
          Several of your sessions may edit `memory/` at the same time, so keep each edit small\n\
@@ -1352,7 +1393,10 @@ async fn term_attach(
 async fn snapshot(host: &Arc<Host>) -> Value {
     let cfg = match user() {
         Ok(c) => c,
-        Err(e) => return json!({"bots": [], "projects": [], "error": format!("{e:#}")}),
+        Err(e) => {
+            return json!({"bots": [], "projects": [], "new_in": {"bots": null, "projects": null},
+                "error": format!("{e:#}")})
+        }
     };
     let ids = host::session_ids(&cfg);
     let mut bots = Vec::new();
@@ -1412,7 +1456,10 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                 "terminals": terminals, "workspaces": list}),
         );
     }
-    json!({"bots": bots, "projects": projects})
+    // Where new ones go, `null` for a setting that cannot be used (docs/specs/onboarding.md).
+    let new_in = json!({"bots": cfg.new_in(config::NewIn::Bots).ok(),
+        "projects": cfg.new_in(config::NewIn::Projects).ok()});
+    json!({"bots": bots, "projects": projects, "new_in": new_in})
 }
 
 /// A `dk acp` client attached to one session: replay, then live pushes; prompts, answers and cancel back.

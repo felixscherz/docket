@@ -31,9 +31,9 @@ fn bot_start_creates_resumes_and_replaces_the_main_session() {
     e.dk(&[
         "bot",
         "new",
-        bot.to_str().unwrap(),
-        "--name",
         "po",
+        "--in",
+        bot.parent().unwrap().to_str().unwrap(),
         "--project",
         "proj",
     ])
@@ -154,9 +154,9 @@ fn a_bot_project_that_is_not_found_leaves_project_dir_unset() {
     e.dk(&[
         "bot",
         "new",
-        bot.to_str().unwrap(),
-        "--name",
         "lost",
+        "--in",
+        bot.parent().unwrap().to_str().unwrap(),
         "--project",
         "nowhere",
     ])
@@ -176,9 +176,9 @@ fn a_bot_cannot_create_a_workspace_without_a_project() {
     e.dk(&[
         "bot",
         "new",
-        bot.to_str().unwrap(),
-        "--name",
         "po",
+        "--in",
+        bot.parent().unwrap().to_str().unwrap(),
         "--project",
         p.to_str().unwrap(),
     ])
