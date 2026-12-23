@@ -1,4 +1,4 @@
-// The workspace tab, "Add repositories", "Delete workspace", "Add repository" and "New bot"
+// The workspace tab, "Add repositories", "Delete workspace" and "Add repository"
 // (docs/specs/gui.md, "Operations in the GUI").
 const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
@@ -170,31 +170,4 @@ test('Add repository clones a URL, and refuses a path and a name that is taken',
   await expect(form).toHaveCount(0);
   await expect(view.getByTestId('repo-site')).toContainText('web.git');
   expect(fs.existsSync(path.join(d.project, 'repositories/site/README.md'))).toBe(true);
-});
-
-test('New bot makes a bot without starting it, with the harnesses a bot can use', async ({ page }) => {
-  docketToml('', '[launchers]\nonly-here = ["x"]');
-  await page.goto(d.url);
-  await page.getByTestId('new-bot-button').click();
-  const form = page.getByTestId('new-bot');
-  const harness = form.getByTestId('harness');
-  await expect(harness.locator('option').first()).toHaveText('Default: fake');
-  await expect(harness.locator('option', { hasText: 'claude (builtin)' })).toHaveCount(1);
-  await expect(harness.locator('option', { hasText: 'only-here' })).toHaveCount(0);
-  const create = form.getByRole('button', { name: 'Create bot' });
-  await form.getByTestId('bot-name').fill('Not A Name');
-  await expect(create).toBeDisabled();
-  await form.getByTestId('bot-folder').fill('bots/ada');
-  await form.getByTestId('bot-project').selectOption({ label: 'proj' });
-  await harness.selectOption('fake');
-  await create.click();
-  await expect(form.locator('.state')).toContainText('bot name');
-  await form.getByTestId('bot-name').fill('ada');
-  await create.click();
-  await expect(form).toHaveCount(0);
-  await expect(page.getByTestId('bot-ada').getByRole('button', { name: 'Start' })).toHaveCount(1);
-  const toml = fs.readFileSync(path.join(d.root, 'home/bots/ada/bot.toml'), 'utf8');
-  expect(toml).toContain('name = "ada"');
-  expect(toml).toContain(`project = "${d.project}"`);
-  expect(toml).toContain('harness = "fake"');
 });

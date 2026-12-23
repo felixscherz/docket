@@ -1,6 +1,6 @@
 # Onboarding: starting a bot or a project in one step
 
-Status: Accepted
+Status: Implemented
 Date: 2026-12-23
 
 A name and a role make a bot; a folder, or a name and git URLs, make a project; from the CLI and from the GUI.
@@ -308,6 +308,17 @@ forms are tested with Playwright.
 
 ## Changes
 
+- 2026-12-23, implemented. Adaptations and gaps settled while building:
+  - A URL or a path given as the name is refused (`the name comes first`). Made into a valid name,
+    `dk project new <url>` and the old `dk bot new <path>` would have made something with a name nobody meant.
+  - For a clone that exists, the error names `git -C <clone> ls-remote origin` as the command to try, not the URL:
+    the clone's own git configuration counts there.
+  - An empty answer for `HEAD` is asked again for branches before a repository is called empty, since a remote's `HEAD`
+    can name a branch it does not have.
+  - `dk serve` stopping ends git that talks to a remote, and what waited for it does not go on, so no rollback starts
+    while `dk serve` exits.
+  - `project_new` gives `name`, `path`, `message` and `problem` (why clones failed, or `null`); `bot_new` and
+    `project_add` give `name`, `path` and `message`.
 - 2026-12-23: accepted, with the layout of a project made from one URL settled (Reasoning, Alternatives).
 - 2026-12-23, after a review by a fresh reader: `--in` replaces `--path`, typed names are made valid, a second
   repository no longer needs an edit by hand, the 30-second access check also guards fetches, and the error text

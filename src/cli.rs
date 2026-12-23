@@ -24,7 +24,7 @@ enum Cmd {
         #[arg(value_parser = ["stop", "restart"])]
         action: Option<String>,
     },
-    /// Make this folder a project and add it to the inventory; in a clone, the clone is its one repository.
+    /// Make this folder a project where it is, as `dk project add .` does.
     Init {
         /// Name no repository, even in a clone.
         #[arg(long)]
@@ -101,6 +101,24 @@ enum DebugCmd {
 
 #[derive(Subcommand)]
 enum ProjectCmd {
+    /// Create a project folder and clone its repositories, after checking that git can reach every one.
+    New {
+        name: String,
+        /// Git URLs to clone, or paths of clones you have.
+        sources: Vec<String>,
+        /// The folder to make it in, instead of projects_dir (~/.docket/projects).
+        #[arg(long = "in")]
+        in_: Option<String>,
+        #[arg(long)]
+        harness: Option<String>,
+    },
+    /// Make an existing folder a project where it is: a clone, or a folder with clones directly inside it.
+    Add {
+        folder: String,
+        /// Name no repository.
+        #[arg(long)]
+        no_repo: bool,
+    },
     /// List every project with its repositories, workspaces and live sessions.
     Ls,
     /// Show where a project is configured: its files, inventory entry, repositories, harnesses and launchers.
@@ -282,9 +300,13 @@ enum WsCmd {
 enum BotCmd {
     /// Create a bot folder and add it to the inventory.
     New {
-        path: String,
-        #[arg(long)]
         name: String,
+        /// What the bot does, for whom, and what it may do on its own; `-` reads it from standard input.
+        #[arg(long, allow_hyphen_values = true)]
+        role: Option<String>,
+        /// The folder to make it in, instead of bots_dir (~/.docket/bots).
+        #[arg(long = "in")]
+        in_: Option<String>,
         #[arg(long)]
         project: Option<String>,
         #[arg(long)]
@@ -429,6 +451,12 @@ fn simple(req: Request) -> Result<i32> {
     Ok(0)
 }
 
+/// Print the message about a bot or project that was made.
+fn made(req: Request) -> Result<i32> {
+    print_data(&request(req)?["message"]);
+    Ok(0)
+}
+
 /// Print the data; exit with the code `dk serve` gives.
 fn with_exit(req: Request) -> Result<i32> {
     let (v, code) = request_exit(req)?;
@@ -439,7 +467,10 @@ fn with_exit(req: Request) -> Result<i32> {
 fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Cmd::Serve { action } => serve(action),
-        Cmd::Init { no_repo } => simple(Request::Init { no_repo }),
+        Cmd::Init { no_repo } => made(Request::ProjectAdd {
+            path: ".".into(),
+            no_repo,
+        }),
         Cmd::Repo {
             cmd:
                 RepoCmd::Add {
@@ -872,6 +903,29 @@ fn icon(space: String, args: IconArgs) -> Result<i32> {
 
 fn project(cmd: ProjectCmd) -> Result<i32> {
     match cmd {
+        ProjectCmd::New {
+            name,
+            sources,
+            in_,
+            harness,
+        } => {
+            let v = request_stream(Request::ProjectNew {
+                name,
+                sources,
+                r#in: in_,
+                harness,
+            })?;
+            print_data(&v["message"]);
+            if let Some(p) = v["problem"].as_str() {
+                eprintln!("dk: {p}");
+                return Ok(1);
+            }
+            Ok(0)
+        }
+        ProjectCmd::Add { folder, no_repo } => made(Request::ProjectAdd {
+            path: folder,
+            no_repo,
+        }),
         ProjectCmd::Icon {
             project,
             icon: args,
@@ -935,22 +989,30 @@ fn project(cmd: ProjectCmd) -> Result<i32> {
 fn bot(cmd: BotCmd) -> Result<i32> {
     match cmd {
         BotCmd::New {
-            path,
             name,
+            role,
+            in_,
             project,
             harness,
             color,
             text,
             image,
-        } => simple(Request::BotNew {
-            path,
-            name,
-            project,
-            harness,
-            color,
-            text,
-            image,
-        }),
+        } => {
+            let role = match role.as_deref() {
+                Some("-") => Some(std::io::read_to_string(std::io::stdin())?),
+                _ => role,
+            };
+            made(Request::BotNew {
+                name,
+                role,
+                r#in: in_,
+                project,
+                harness,
+                color,
+                text,
+                image,
+            })
+        }
         BotCmd::Icon { name, icon: args } => icon(format!("bot:{name}"), args),
         BotCmd::Add { path } => simple(Request::BotAdd { path }),
         BotCmd::Ls => {

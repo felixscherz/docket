@@ -172,6 +172,6 @@ fn harness_ls_user_lists_only_the_users_and_the_built_in_harnesses() {
 #[test]
 fn a_new_bots_folder_may_start_from_the_home_folder() {
     let e = Env::serving();
-    e.dk(&["bot", "new", "~/bots/ada", "--name", "ada"]).ok();
+    e.dk(&["bot", "new", "ada", "--in", "~/bots"]).ok();
     assert!(e.root().join("home/bots/ada/bot.toml").is_file());
 }

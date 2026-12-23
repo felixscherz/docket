@@ -353,7 +353,8 @@ if [ \"$1\" = fetch ] && [ -e \"{root}/hang-fetch\" ]; then touch \"{root}/fetch
     /// A bot in the inventory.
     pub fn bot(&self, name: &str) -> PathBuf {
         let p = self.root().join("bots").join(name);
-        self.dk(&["bot", "new", p.to_str().unwrap(), "--name", name])
+        let parent = self.root().join("bots");
+        self.dk(&["bot", "new", name, "--in", parent.to_str().unwrap()])
             .ok();
         p
     }

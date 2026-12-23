@@ -281,3 +281,11 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad)
 /* The same things as buttons, for the keyboard and screen readers: one shows while it has the focus. */
 .office .things button { position: absolute; left: 14px; bottom: 14px; z-index: 2; opacity: 0; pointer-events: none; }
 .office .things button:focus-visible { opacity: 1; }
+
+/* The forms for a new bot and a new project (docs/specs/onboarding.md). */
+.side form .state, .side form .meta { white-space: pre-wrap; overflow-wrap: anywhere; }
+.side form .folder { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.side form details { font-size: 13px; }
+.side form details[open] { display: grid; gap: 6px; }
+.side form summary { color: var(--dim); cursor: pointer; }
+.side form details > input, .side form details > select { margin-top: 6px; }

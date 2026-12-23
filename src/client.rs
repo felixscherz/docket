@@ -53,7 +53,7 @@ pub fn request(req: Request) -> Result<Value> {
     Ok(request_exit(req)?.0)
 }
 
-/// Send a streaming request (`ws_new`, `ws_add`, `ws_setup`): print each `out` line's text on stdout, then return
+/// Send a streaming request (`ws_new`, `ws_add`, `ws_setup`, `project_new`): print each `out` line's text on stdout, then return
 /// the `result` line's data, or its error.
 pub fn request_stream(req: Request) -> Result<Value> {
     let req = req.to_line(&ctx());

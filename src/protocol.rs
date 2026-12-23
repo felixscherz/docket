@@ -41,10 +41,11 @@ pub const STREAMING: &[&str] = &[
     "ws_new",
     "ws_add",
     "ws_setup",
+    "project_new",
 ];
 
 /// The streaming requests that end with one `result` line (docs/specs/projects.md, "The requests").
-pub const RESULT_STREAMING: &[&str] = &["ws_new", "ws_add", "ws_setup"];
+pub const RESULT_STREAMING: &[&str] = &["ws_new", "ws_add", "ws_setup", "project_new"];
 
 /// A repository named for a workspace: a new branch, or an existing one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,9 +86,21 @@ fn yes() -> bool {
 pub enum Request {
     Ping,
     Stop,
-    Init {
+    /// Make an existing folder a project (`dk project add`, `dk init`).
+    ProjectAdd {
+        path: String,
         #[serde(default)]
         no_repo: bool,
+    },
+    /// Streaming: `out` lines, then one `result`. `in` is the parent folder, instead of `projects_dir`.
+    ProjectNew {
+        name: String,
+        #[serde(default)]
+        sources: Vec<String>,
+        #[serde(default)]
+        r#in: Option<String>,
+        #[serde(default)]
+        harness: Option<String>,
     },
     RepoAdd {
         sources: Vec<String>,
@@ -162,9 +175,13 @@ pub enum Request {
         #[serde(default)]
         force: bool,
     },
+    /// `in` is the parent folder, instead of `bots_dir`.
     BotNew {
-        path: String,
         name: String,
+        #[serde(default)]
+        role: Option<String>,
+        #[serde(default)]
+        r#in: Option<String>,
         #[serde(default)]
         project: Option<String>,
         #[serde(default)]
@@ -485,10 +502,15 @@ mod tests {
             parse(json!({"op": "repo_clone", "repos": ["a"]})).unwrap(),
             Request::RepoClone { .. }
         ));
-        assert!(matches!(
-            parse(json!({"op": "init", "no_repo": true})).unwrap(),
-            Request::Init { no_repo: true }
-        ));
+        assert_eq!(
+            parse(json!({"op": "project_add", "path": ".", "no_repo": true})).unwrap(),
+            Request::ProjectAdd {
+                path: ".".into(),
+                no_repo: true
+            }
+        );
+        assert!(parse(json!({"op": "bot_new", "name": "po", "in": "/x", "role": "r"})).is_ok());
+        assert!(parse(json!({"op": "bot_new", "name": "po", "path": "/x"})).is_err());
         assert!(matches!(
             parse(json!({"op": "ws_show", "slug": "s"})).unwrap(),
             Request::WsShow { .. }
@@ -550,6 +572,7 @@ mod tests {
                 .or_else(|_| parse(json!({"op": op})))
                 .or_else(|_| parse(json!({"op": op, "slug": "s", "repos": []})))
                 .or_else(|_| parse(json!({"op": op, "slug": "s"})))
+                .or_else(|_| parse(json!({"op": op, "name": "n"})))
                 .unwrap();
             assert!(matches!(
                 r,
@@ -558,6 +581,7 @@ mod tests {
                     | Request::TermAttach { .. }
                     | Request::WsNew { .. }
                     | Request::WsAdd { .. }
+                    | Request::ProjectNew { .. }
                     | Request::WsSetup { .. }
             ));
         }
