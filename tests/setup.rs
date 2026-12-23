@@ -58,6 +58,15 @@ fn events_of(e: &Env, event: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The process group of a process. The script need not lead it: some shells run it in a process of its own.
+fn group(pid: &str) -> String {
+    let o = std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", pid.trim()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
 fn alive(pid: &str) -> bool {
     std::process::Command::new("kill")
         .args(["-0", pid.trim()])
@@ -441,7 +450,10 @@ fn dk_serve_stopped_during_setup_ends_it_on_restart() {
     let pid = std::fs::read_to_string(e.root().join("setup-pid")).unwrap();
     let w = p.join("workspaces/k");
     let recorded = std::fs::read_to_string(w.join(".docket/setup.pid")).unwrap();
-    assert_eq!(recorded.split_whitespace().next(), Some(pid.trim()));
+    assert_eq!(
+        recorded.split_whitespace().next(),
+        Some(group(&pid).as_str())
+    );
     e.kill_serve();
     assert!(
         alive(&pid),
