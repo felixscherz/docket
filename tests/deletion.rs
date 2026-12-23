@@ -166,12 +166,20 @@ fn checkouts_mid_merge_rebase_bisect_and_locked_are_removed_with_their_branches(
     let _ = std::process::Command::new("git")
         .args(["merge", "m-other"])
         .current_dir(c("merge"))
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
         .output();
     assert!(!git(&c("merge"), &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_empty());
     conflict(&c("rebase"), "r-other");
     let _ = std::process::Command::new("git")
         .args(["rebase", "r-other"])
         .current_dir(c("rebase"))
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
         .output();
     git(&c("bisect"), &["bisect", "start"]);
     git(&c("bisect"), &["bisect", "bad"]);
