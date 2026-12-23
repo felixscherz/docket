@@ -87,3 +87,20 @@ test('slash commands are offered while typing / and completed', async ({ page })
   await promptBox.press('Escape');
   await expect(page.getByTestId('commands')).toHaveCount(0);
 });
+
+test('Enter sends all that was typed, also what the page has not rendered yet', async ({ page }) => {
+  await openSession(page);
+  await expect(page.getByTestId('prompt')).toHaveAttribute('placeholder', 'Message, or / for commands');
+  await page.getByTestId('prompt').fill('quick');
+  // The last letters and Enter in one go, before the page renders again.
+  await page.getByTestId('prompt').evaluate((box) => {
+    box.value = 'quick typing';
+    box.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    const enter = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    enter();
+    enter();
+  });
+  await expect(page.getByTestId('user-msg').filter({ hasText: 'quick typing' })).toHaveCount(1);
+  await expect(page.getByTestId('user-msg').filter({ hasText: 'quick' })).toHaveCount(1);
+  await expect(page.getByTestId('prompt')).toHaveValue('');
+});

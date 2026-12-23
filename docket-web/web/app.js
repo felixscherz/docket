@@ -888,8 +888,12 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
   };
   const chosen = commands.find((c) => text.startsWith(`/${c.name} `));
 
+  const box = useRef(null);
   const send = () => {
+    // From the box itself: what was typed last may not be rendered yet.
+    const text = box.current.value;
     if (!text.trim() || !canSend) return;
+    box.current.value = '';
     const pid = nextPid++;
     const queued = working || pending.current.length > 0;
     pending.current = [...pending.current, pid];
@@ -922,7 +926,7 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
         </div>`)}</div>`}
       ${chosen?.input?.hint && html`<div class="info" data-testid="command-hint">/${chosen.name} takes: ${chosen.input.hint}</div>`}
       <div class="box">
-        <textarea data-testid="prompt" placeholder=${canSend ? (commands.length ? 'Message, or / for commands' : 'Message') : READ_ONLY[st] ? '' : 'Not connected'}
+        <textarea ref=${box} data-testid="prompt" placeholder=${canSend ? (commands.length ? 'Message, or / for commands' : 'Message') : READ_ONLY[st] ? '' : 'Not connected'}
           value=${text} disabled=${!!READ_ONLY[st]}
           onInput=${(e) => { setText(e.target.value); setMenuOff(false); setPick(0); }}
           onKeyDown=${onKey}></textarea>
