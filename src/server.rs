@@ -366,6 +366,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             project,
             all,
         } => data(session_ls(host, space, project, all, ctx).await?),
+        Request::SessionShow { id } => data(session_show(host, &id, ctx).await?),
         Request::SessionRead { id, all } => {
             let (sp, r) = host.find_session(&user()?, &id).await?;
             let mut text = host::render_log(&host::read_log(&sp.log_path(&r.id)), all);
@@ -430,7 +431,17 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             data("notified")
         }
         // From the test drive (docs/feedback.md).
-        Request::HarnessLs { space, project } => {
+        Request::HarnessLs {
+            space,
+            project,
+            user: only_user,
+        } => {
+            if only_user {
+                if space.is_some() || project.is_some() {
+                    bail!("--user does not go with a space or a project");
+                }
+                return data(harness_ls(None)?);
+            }
             let cfg = user()?;
             let sp = match space {
                 Some(sp) => space::parse_space(&cfg, &sp, project.as_deref(), &ctx.cwd)?,
@@ -440,7 +451,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                     &ctx.cwd,
                 )?),
             };
-            data(harness_ls(&sp)?)
+            data(harness_ls(Some(&sp))?)
         }
         Request::ProjectShow { project } => {
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
@@ -692,7 +703,7 @@ async fn bot_new(
     icon: icon::Change,
     ctx: &Ctx,
 ) -> Result<String> {
-    let dir = paths::absolute(&ctx.cwd, Path::new(path));
+    let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(path));
     let name = name.to_string();
     crate::names::check_name("bot name", &name)?;
     let existed = dir.exists();
@@ -989,23 +1000,75 @@ async fn session_ls(
     Ok(json!(out))
 }
 
+/// `session_show`: a session, its space, and the space's other sessions that are not `ended`.
+async fn session_show(host: &Arc<Host>, id: &str, ctx: &Ctx) -> Result<Value> {
+    let cfg = user()?;
+    let (sp, r) = host.find_session(&cfg, id).await?;
+    let ids = host::session_ids(&cfg);
+    let summary = |r: &space::SessionRecord| {
+        let mut v = host::session_summary(
+            &sp,
+            r,
+            &host.activity(&r.id),
+            &crate::names::handle(&r.id, &ids),
+        );
+        with_model(host, &sp, r, &mut v);
+        v
+    };
+    let mut session = summary(&r);
+    session["current"] = json!(ctx.session.as_deref() == Some(r.id.as_str()));
+    session["forked_from"] = json!(r.forked_from);
+    let mut records = sp.records();
+    let found: std::collections::HashSet<String> = ids.iter().cloned().collect();
+    for (held, h) in host.held_missing(&found).await {
+        if held.dir == sp.dir && !records.iter().any(|x| x.id == h.id) {
+            records.push(h);
+        }
+    }
+    let others: Vec<Value> = records
+        .iter()
+        .filter(|o| o.id != r.id && o.state != "ended")
+        .map(summary)
+        .collect();
+    let port_offset = match sp.kind {
+        Kind::Workspace => sp.workspace_toml().ok().map(|w| w.port_offset),
+        _ => None,
+    };
+    Ok(json!({
+        "session": session,
+        "space": {
+            "kind": sp.kind.as_str(),
+            "name": sp.name,
+            "dir": sp.dir,
+            "project": sp.project,
+            "port_offset": port_offset,
+        },
+        "others": others,
+    }))
+}
+
 /// A session's model (as its agent reports it) and launcher command, from the test drive (docs/feedback.md).
 fn with_model(host: &Arc<Host>, sp: &Space, r: &space::SessionRecord, v: &mut Value) {
     v["model"] = host.model(sp, &r.id);
     v["launcher"] = json!(r.launcher.acp);
 }
 
-/// `harness_ls`: the harnesses a new session in a space can use, where each launcher comes from, and the default.
-fn harness_ls(sp: &Space) -> Result<Value> {
+/// `harness_ls`: the harnesses a new session in a space can use, where each launcher comes from, and the default;
+/// without a space, those of the user configuration and docket itself.
+fn harness_ls(sp: Option<&Space>) -> Result<Value> {
     let cfg = user()?;
-    let default = host::resolve_harness(sp, None)?;
-    let (own, own_kind, own_file) = match sp.kind {
-        Kind::Bot => (
+    let default = match sp {
+        Some(sp) => host::resolve_harness(sp, None)?,
+        None => cfg.harness.clone().unwrap_or_else(|| "claude".into()),
+    };
+    let (own, own_kind, own_file) = match sp.map(|sp| (sp, sp.kind)) {
+        None => (Default::default(), "user", PathBuf::new()),
+        Some((sp, Kind::Bot)) => (
             config::load_bot(&sp.dir)?.launchers,
             "bot",
             sp.dir.join("bot.toml"),
         ),
-        Kind::Workspace => match &sp.project {
+        Some((sp, Kind::Workspace)) => match &sp.project {
             Some(p) => (
                 config::load_project(p)?.launchers,
                 "project",
@@ -1015,7 +1078,7 @@ fn harness_ls(sp: &Space) -> Result<Value> {
         },
         // An unreadable docket.toml gives no launchers: the user's and the built-in ones are listed
         // (docs/specs/project-sessions.md).
-        Kind::Project => (
+        Some((sp, Kind::Project)) => (
             config::load_project(&sp.dir)
                 .map(|pc| pc.launchers)
                 .unwrap_or_default(),
@@ -1038,7 +1101,11 @@ fn harness_ls(sp: &Space) -> Result<Value> {
         } else {
             ("builtin", None)
         };
-        match host::resolve_launcher(sp, &n) {
+        let launcher = match sp {
+            Some(sp) => host::resolve_launcher(sp, &n),
+            None => host::user_launcher(&n).and_then(|l| l.ok_or_else(|| host::no_launcher(&n))),
+        };
+        match launcher {
             Ok(l) => list.push(
                 json!({"name": n, "source": source, "file": file, "acp": l.acp, "tui": l.tui,
                 "default": n == default}),
@@ -1049,7 +1116,7 @@ fn harness_ls(sp: &Space) -> Result<Value> {
             ),
         }
     }
-    Ok(json!({"space": sp.label(), "default": default, "harnesses": list}))
+    Ok(json!({"space": sp.map(|sp| sp.label()), "default": default, "harnesses": list}))
 }
 
 /// `project_show`: where a project is configured and what it uses; for an unreadable project, why.
@@ -1109,7 +1176,7 @@ async fn project_show(project: &Path) -> Result<Value> {
     v["workspaces_dir"] = json!(pc.workspaces_dir(project));
     v["setup"] = json!(pc.setup);
     v["forge"] = json!(pc.forge);
-    v["harnesses"] = harness_ls(&space::project_space(project))?;
+    v["harnesses"] = harness_ls(Some(&space::project_space(project)))?;
     Ok(v)
 }
 
@@ -1320,8 +1387,11 @@ async fn snapshot(host: &Arc<Host>) -> Value {
         let mut list = Vec::new();
         // The project's own sessions; an unavailable project has none (docs/specs/project-sessions.md).
         let mut own = Vec::new();
+        let mut terminals = Vec::new();
         if p.available {
-            own = space_sessions(host, &space::project_space(&p.path), &ids).await;
+            let sp = space::project_space(&p.path);
+            own = space_sessions(host, &sp, &ids).await;
+            terminals = terminals_of(&sp);
             for s in space::project_workspaces(&p.path) {
                 let sessions = space_sessions(host, &s, &ids).await;
                 list.push(match s.workspace_toml() {
@@ -1338,7 +1408,7 @@ async fn snapshot(host: &Arc<Host>) -> Value {
         let icon = icon::resolve(&p.path, icon::Owner::Project, &name, icon.as_ref());
         projects.push(
             json!({"path": p.path, "name": name, "available": p.available, "icon": icon, "sessions": own,
-                "workspaces": list}),
+                "terminals": terminals, "workspaces": list}),
         );
     }
     json!({"bots": bots, "projects": projects})

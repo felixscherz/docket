@@ -24,7 +24,8 @@ in one ES module, so it can be vendored like the page's other libraries with no 
   (`DOCKET_DIR`, `DOCKET_KIND`, `DOCKET_NAME`, `DOCKET_PROJECT_DIR`, `DOCKET_PORT_OFFSET`), `TERM=xterm-256color`,
   `COLORTERM=truecolor`, and `LANG=en_US.UTF-8` when unset. There is no `DOCKET_SESSION` or `DOCKET_STARTED_BY`,
   so `dk` in the terminal acts as me.
-- Any space works: workspaces (only active ones) and bots.
+- Any space works: workspaces (only `active` and `setup_failed` ones), bots and available projects (the shell runs
+  in the project folder).
 - `term_attach {id}`, a streaming request like `attach`: `attached`, then the last 512 KiB of output, then live
   output as `{"type":"output","data":<base64>}`, and `{"type":"exit","code":…}`. The client sends
   `{"type":"input","data":<text>}` and `{"type":"resize","cols","rows"}`. Several clients can attach at once.
@@ -32,9 +33,10 @@ in one ES module, so it can be vendored like the page's other libraries with no 
 - `term_ls` and `term_kill {id}` (SIGHUP to the shell's process group, SIGKILL after three seconds).
 - A terminal ends when its shell exits, when it is killed, when its workspace is deleted (`dk ws rm` kills it
   with the sessions), or when `dk serve` stops. Events: `terminal.started` and `terminal.exited`.
-- The `watch` snapshot gives each workspace and bot its `terminals` (`id`, `created`, `by`).
+- The `watch` snapshot gives each workspace, bot and available project its `terminals` (`id`, `created`, `by`).
 - CLI: `dk term new <space>`, `dk term ls`, `dk term kill <id>`. There is no `dk term attach`.
-- GUI: a `>_` button on each workspace and bot opens a new terminal in a tab. Its terminals are listed under it,
+- GUI: a `>_` button on each workspace, bot and project, and "New terminal" in the project tab, open a new terminal
+  in a tab. Its terminals are listed under it,
   and clicking one opens its tab. Closing the tab leaves the terminal running; Kill ends it. After a reload, or
   when `dk serve` comes back, the tab attaches again and replays recent output.
 - Vendored: `docket-web/web/vendor/ghostty-web.js` (see its README).

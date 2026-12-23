@@ -120,3 +120,58 @@ fn project_show_says_where_the_project_is_configured() {
     assert_eq!(v["repos"][0]["forge"], "gh");
     assert_eq!(v["harnesses"]["default"], "opencode");
 }
+
+#[test]
+fn harness_ls_user_lists_only_the_users_and_the_built_in_harnesses() {
+    let e = Env::serving();
+    let p = e.project("proj", &[]);
+    let toml = std::fs::read_to_string(p.join("docket.toml")).unwrap();
+    std::fs::write(
+        p.join("docket.toml"),
+        format!("harness = \"own\"\n{toml}\n[launchers]\nown = [\"x\"]\n"),
+    )
+    .unwrap();
+    let v = request(&e, json!({"op": "harness_ls", "user": true}));
+    let got: Vec<(&str, &str)> = v["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| (h["name"].as_str().unwrap(), h["source"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("claude", "builtin"),
+            ("fake", "user"),
+            ("opencode", "builtin")
+        ]
+    );
+    assert_eq!(v["default"], "fake");
+    // Also from inside a project, whose launchers it leaves out.
+    let text = e
+        .dk_in(&p, &["harness", "ls", "--user"])
+        .ok()
+        .stdout
+        .clone();
+    assert!(text.contains("* fake") && !text.contains("own"), "{text}");
+    for args in [
+        &["harness", "ls", "--user", "w"][..],
+        &["harness", "ls", "--user", "--project", "proj"],
+    ] {
+        let out = e.dk(args);
+        assert!(
+            out.fails()
+                .stderr
+                .contains("--user does not go with a space or a project"),
+            "{}",
+            out.stderr
+        );
+    }
+}
+
+#[test]
+fn a_new_bots_folder_may_start_from_the_home_folder() {
+    let e = Env::serving();
+    e.dk(&["bot", "new", "~/bots/ada", "--name", "ada"]).ok();
+    assert!(e.root().join("home/bots/ada/bot.toml").is_file());
+}

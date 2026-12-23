@@ -6,6 +6,8 @@
 //! - `permission`: ask for permission, then report the chosen option; `permission edit`: the same for an edit,
 //!   with its diff
 //! - `edit`: a tool call with a diff, a location and text output
+//! - `work <file>`: a run of tool calls between two messages, with a thought, a plan and a failed call in it; it
+//!   waits for the file to exist halfway, and then for a permission
 //! - `stop <reason>`: end the turn with that stop reason
 //! - `question`: ask a one-field question; `question2`: a two-field question; then report the answer
 //! - `crash`: exit at once; `fail`: answer the prompt with an error
@@ -188,6 +190,61 @@ impl Agent {
                     "content": [edit_diff(), {"type": "content", "content": {"type": "text", "text": "1 line changed"}}]}),
             );
             self.say(session, "edited");
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
+        if let Some(gate) = text.strip_prefix("work ") {
+            let call = |id: &str, title: &str, status: &str| {
+                update(
+                    session,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "status": status,
+                        "rawInput": {"what": title}}),
+                );
+            };
+            let done = |id: &str| {
+                update(
+                    session,
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"}),
+                );
+            };
+            let plan = |status: &str| {
+                update(
+                    session,
+                    json!({"sessionUpdate": "plan", "entries": [
+                        {"content": "Fix the bug", "priority": "high", "status": status}]}),
+                );
+            };
+            self.say(session, "starting");
+            call("w1", "Read the code", "completed");
+            update(
+                session,
+                json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}}),
+            );
+            call("w2", "Search the docs", "failed");
+            plan("pending");
+            call("w3", "Run the tests", "in_progress");
+            while !std::path::Path::new(gate.trim()).exists() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done("w3");
+            plan("in_progress");
+            call("w4", "Delete the build", "pending");
+            self.next_id += 1;
+            let rid = self.next_id;
+            send(
+                &json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
+                    "sessionId": session,
+                    "toolCall": {"toolCallId": "w4"},
+                    "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+                }}),
+            );
+            if self.await_answer(rid).is_none() {
+                respond(id, json!({"stopReason": "cancelled"}));
+                return;
+            }
+            done("w4");
+            call("w5", "Write the notes", "completed");
+            self.say(session, "all done");
             respond(id, json!({"stopReason": "end_turn"}));
             return;
         }

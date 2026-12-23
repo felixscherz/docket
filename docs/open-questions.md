@@ -115,6 +115,8 @@ on 2026-12-19 in [decisions.md](decisions.md).
   Who attaches them: `dk ws new --ref`, bots, the PR poller? Does `ref` in `workspace.toml` become a list?
 - **Telling agents they run in docket.** An agent in a workspace does not know docket started it, so it cannot
   report a status line or use `dk` unprompted. This comes before a status line per workspace.
+  `dk session show` tells an agent that asks which session it runs in; still open is what makes it ask. A skill is
+  the plan, and how the skill, or a hint, reaches a session is to be worked out.
 - **What is "in flight".** A view of all work in flight (`dk ps`) needs a definition first: open sessions, open PRs,
   workspaces not deleted?
 - **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers

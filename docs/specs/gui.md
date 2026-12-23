@@ -1,6 +1,6 @@
 # The GUI: `dk-web`
 
-Status: Accepted (revision 5; everything but the operations marked "Proposed" is implemented)
+Status: Implemented (revision 5)
 Date: 2026-12-19, revised the same day after the first test drive (see Changes)
 
 A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
@@ -103,8 +103,8 @@ A new streaming operation on the socket, and a CLI command over it.
   `state`, `activity`, `space`, `main`, `model`, `launcher`), plus `request`: the open request as
   `{"rid", "method", "params"}`, or `null`. `model` is the model the session's agent last reported, as
   `{"id", "name"}`, or `null` (see "Harness and model"); `launcher` is the `acp` command the session was started with.
-  The spikes add `prs` to a workspace ([`docs/spikes/prs.md`](../spikes/prs.md)) and `terminals` to a workspace and
-  a bot ([`docs/spikes/terminal.md`](../spikes/terminal.md)); they are not part of this spec.
+  The spikes add `prs` to a workspace ([`docs/spikes/prs.md`](../spikes/prs.md)) and `terminals` to a workspace,
+  a bot and an available project ([`docs/spikes/terminal.md`](../spikes/terminal.md)); they are not part of this spec.
   Sessions in `ended` are left out. A project whose folder is missing has `available` `false` and no workspaces. A bot that is unavailable or in conflict has `status` `unavailable` or `conflict`,
   a `reason`, and no sessions. A workspace's `state` is one of [projects.md](projects.md)'s states (`creating`, `setting_up`, `active`,
   `setup_failed`, `deleting`), or `unreadable` when its `workspace.toml` cannot be read.
@@ -164,13 +164,20 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   Clicking a session opens or focuses its tab, clicking a bot opens its main session, clicking a project or
   workspace opens its details. Open tabs are remembered in the browser's local storage.
 - **Chat.** A tab attaches with `attach` and draws the replay and then the live updates:
-  my prompts and other clients' prompts, the agent's text as Markdown (sanitized), tool calls folded to one line with
-  their title and status, and plans. A text box at the bottom sends a prompt; Stop cancels the running turn.
-- **Tool calls.** A tool call's line also counts the files its diffs change. When the call has content, locations
-  or raw input, clicking the line expands it: the locations as paths (with their line), each `diff` as a line diff
-  of its path (a new file when `oldText` is null; unchanged runs folded to three lines of context), each `content`
-  block as text, and, when there is no content, the raw input as JSON. `terminal` content is named, not shown,
-  since docket does not offer ACP terminals. A field of a `tool_call_update` replaces the same field of the call.
+  my prompts and other clients' prompts, the agent's text as Markdown (sanitized), runs of tool calls folded to
+  one line, and plans. A text box at the bottom sends a prompt; Stop cancels the running turn.
+- **Runs of tool calls.** The tool calls between two messages are one line, collapsed by default. While the agent
+  works on them, the line shows the title of the current call and the number of calls so far; afterwards only the
+  number, such as "12 tool calls". Both name failed calls. Clicking the line, or Enter or Space on it, expands it to
+  the calls, and it stays expanded while updates arrive. Thoughts and plans after a run's first call belong to the
+  run: they expand with it, except its latest plan, which stays visible below the line. Requests are never folded:
+  one ends the run before it, open or answered. The replay is folded the same way.
+- **Tool calls.** In an expanded run, each call has a line with its title and status, which also counts the files
+  its diffs change. When the call has content, locations or raw input, clicking the line expands it: the locations
+  as paths (with their line), each `diff` as a line diff of its path (a new file when `oldText` is null; unchanged
+  runs folded to three lines of context), each `content` block as text, and, when there is no content, the raw input
+  as JSON. `terminal` content is named, not shown, since docket does not offer ACP terminals. A field of a
+  `tool_call_update` replaces the same field of the call.
 - **Permission requests show what they ask for.** A permission card shows the tool call's details, expanded: the
   call in the chat with the same ID, with the request's own `toolCall` fields over it. Options of kind `allow_*`
   and `reject_*` are marked apart.
@@ -219,8 +226,7 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
 
 ### Operations in the GUI
 
-Every operation of the core, and where it is in the GUI. "Proposed" marks what this revision adds and is not
-built yet; the rest is built.
+Every operation of the core, and where it is in the GUI.
 
 | Operation | `dk` command | In the GUI |
 | --- | --- | --- |
@@ -230,29 +236,30 @@ built yet; the rest is built.
 | `session_answer` | `dk session answer` | request cards in the chat |
 | `session_stop` | `dk session stop` | "Done" in the chat's footer and on a session's row in the sidebar (see "Done") |
 | `session_ls`, `session_read`, `session_wait`, `session_send` | `dk session ls/read/wait/send` | not as such: the sidebar and the chat show and send the same |
+| `session_show` | `dk session show` | no: it is for agents; the sidebar and the chat show the same |
 | `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
 | `session_export` | `dk session export` | no: an export is a file for scripts |
 | `bot_start`, `bot_clear` | `dk bot start/clear` | "Start" and "Clear" on a bot; "Clear" asks first |
 | `icon_show`, `icon_read` | `dk bot icon`, `dk project icon` | the icons, and the settings in the project tab ([icons.md](icons.md)) |
 | `icon_set` | `dk bot icon`, `dk project icon` with flags | no: from the CLI for now |
-| `bot_new` | `dk bot new` | Proposed: "New bot" under Bots: a name, a folder, a project and a harness (optional) |
+| `bot_new` | `dk bot new` | "New bot" under Bots: a name, a folder, a project and a harness (optional) |
 | `bot_add`, `bot_rm`, `bot_ls` | `dk bot add/rm/ls` | no: rare, and `bot_rm` is better done where its folder is |
 | `project_ls` | `dk project ls` | the sidebar (from `watch`) |
 | `project_show` | `dk project show` | the project tab |
 | `init` | `dk init` | no: it starts from a folder on disk |
-| `repo_add` | `dk repo add` | Proposed: "Add repository" in the project tab: a URL |
+| `repo_add` | `dk repo add` | "Add repository" in the project tab: a URL |
 | `harness_ls` | `dk harness ls` | the harness list in "New session", "New bot" and the project tab |
 | `ws_new` | `dk ws new` | "New workspace" on a project |
 | `ws_ls` | `dk ws ls` | the sidebar (from `watch`) |
-| `ws_add` | `dk ws add` | Proposed: "Add repositories" in the workspace tab |
+| `ws_add` | `dk ws add` | "Add repositories" in the workspace tab |
 | `ws_setup` | `dk ws setup` | no: from the CLI for now |
-| `ws_show` | `dk ws show` | Proposed: the workspace tab, for its record and the end of `setup.log` |
+| `ws_show` | `dk ws show` | the workspace tab, for its record and the end of `setup.log` |
 | `repo_clone` | `dk repo clone` | no: from the CLI for now |
-| `ws_rm` | `dk ws rm` | Proposed: "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
+| `ws_rm` | `dk ws rm` | "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
 | `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
 | `acp_*`, `ping`, `stop` | `dk acp`, `dk serve stop` | no |
 
-Proposed with them: a **workspace tab**, opened by clicking a workspace: its slug, title, folder, who created it,
+The **workspace tab** is opened by clicking a workspace. It shows its slug, title, folder, who created it,
 its repositories with their checkout path, branch and base, its sessions, the end of `setup.log`, and the
 operations above. How they work:
 
@@ -303,11 +310,11 @@ The spikes' operations
   a queued prompt, the banner when `dk serve` is killed and the reconnect when it comes back;
   the model and harness in the chat, the harness list and its launcher, the project tab, creating a workspace, and
   a new and a forked bot session (`docket-web/e2e/tests/test-drive.spec.js`); "Done" on an idle, a waiting and a
-  working session, and none on a bot's main session (`docket-web/e2e/tests/done.spec.js`); and, once built, each proposed
-  operation in the table. Node is needed only for these.
+  working session, and none on a bot's main session (`docket-web/e2e/tests/done.spec.js`); the workspace tab,
+  "Add repositories", "Delete workspace", "Add repository" and "New bot" (`docket-web/e2e/tests/operations.spec.js`). Node is needed only for these.
 - The chat's tool call details, permission diffs, stop reasons and slash commands: Playwright tests
   (`docket-web/e2e/tests/chat-acp.spec.js`) with the fake agent, which reports two commands on `session/new` and
-  has the prompts `edit`, `permission edit` and `stop <reason>`.
+  has the prompts `edit`, `permission edit`, `work <file>` (a run of tool calls) and `stop <reason>`.
 - The model, `harness_ls` and `project_show`: Rust tests with the fake agent, which reports a model in
   `session/new` and changes it on the prompt `model <id>` (`tests/test_drive.rs`).
 
@@ -324,11 +331,15 @@ None for this build.
 
 ## Changes
 
+- 2026-12-22, approved by me: the note on the spikes' additions to the snapshot names projects too, since the
+  terminal spike now gives an available project its `terminals`.
+- 2026-12-22, requested and approved by me: runs of tool calls are folded to one line in the chat,
+  so that a session shows mainly what the agent answers ("Runs of tool calls"). Built in the page alone.
 - 2026-12-22, with [icons.md](icons.md), implemented: the snapshot's `icon`; `icon_show`, `icon_set` and `icon_read`;
   `GET /api/icon`; the chat header, which takes over the state from the footer; quieter rows; "Clear" asks first.
 - 2026-12-22, revision 5, settled with me before building the proposed operations: how the workspace tab, "Add
-  repositories", "Delete workspace", "Add repository" and "New bot" work, and `harness_ls` with `user`. The status
-  now says what is built.
+  repositories", "Delete workspace", "Add repository" and "New bot" work, and `harness_ls` with `user`. Implemented.
+  `dk bot new` now takes a folder starting with `~` as written, as the page sends it.
 - 2026-12-21, with [project-sessions.md](project-sessions.md), whose "The GUI" section changes this spec: the
   snapshot gives each available project its own `sessions`; the sidebar lists them under the project, above its
   workspaces, with the project row showing their activity; the project tab has "New session", sending

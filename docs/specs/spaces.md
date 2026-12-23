@@ -375,6 +375,7 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 |---|---|
 | `dk session new <space> [--project <name\|path>] [--harness <name>] [--fork <id>] [--prompt <text>]` | starts a session and prints its ID; `--harness` with `--fork` fails, since a fork keeps the source's harness |
 | `dk session ls [<space>] [--project <name\|path>] [--all]` | lists sessions not `ended` (`--all`: every one) with state, activity (`working`, `waiting` or `idle`), harness and started_by; without a space, every session, grouped by space |
+| `dk session show [<id>] [--json]` | describes a session (see Showing a session) |
 | `dk session read <id> [--all]` | prints the agent's text from the last turn and any open permission request or question; `--all` the whole conversation, from the session's log |
 | `dk session send <id> <text>` | sends a prompt, queued while a turn runs |
 | `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error`, `ended` or `handed_over`; exit 4 at once for a session in `handed_over` |
@@ -389,6 +390,24 @@ Session IDs and handles are looked up across every session of every available sp
 without waiting for the turn.
 `dk notify <text>` emits a `notify` event from the caller; its space is the one in `DOCKET_DIR` and its session the one
 in `DOCKET_SESSION`, each `null` when unset.
+
+### Showing a session (NORMATIVE)
+
+`dk session show [<id>]` tells an agent which session it runs in and where it can go from there.
+
+- Without an ID it shows the **current session**, the one in `DOCKET_SESSION`. When that is unset or empty it fails:
+  `not in a docket session (DOCKET_SESSION is not set); name one: dk session show <id>`.
+- The variable only names the session; everything else comes from `dk serve`, so the command fails without it, as
+  every command does.
+- It prints the session's ID, handle, state, activity, harness, `started_by`, `forked_from` when set, and whether it
+  is the current session and a bot's main session; its space's kind, name and folder; the project's name and path
+  when a workspace or bot has one; a workspace's port offset; and the space's other sessions that are not `ended`.
+- For the current session it ends with commands that have the real names filled in: `dk ws show` for its workspace, or
+  `dk ws ls` in a bot or a project; `dk session read` for another session of the space, when there is one;
+  `dk bot start <name> --prompt` for the bot that started it, unless the session is that bot's own main session;
+  and `dk notify`.
+- `--json` prints `session` (as `session_ls` gives it, with `current` and `forked_from`), `space` (`kind`, `name`, `dir`, `project`,
+  `port_offset`) and `others`, without the commands.
 
 ### Clients over ACP: `dk acp` (NORMATIVE)
 
@@ -636,6 +655,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-22: `dk session show`, so an agent can find out which session it runs in and what is around it. Nothing
+  tells an agent to run it yet; that will be a skill.
 - 2026-12-22: [icons.md](icons.md): `bot.toml` takes `[icon]`; `dk bot icon`; `dk bot new` takes `--color`, `--text`
   and `--image`.
 - 2026-12-21: [project-sessions.md](project-sessions.md), revision 2: `dk serve` writes no session record or log

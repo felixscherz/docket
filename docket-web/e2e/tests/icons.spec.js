@@ -129,7 +129,7 @@ test('row buttons show only on hover, keyboard focus or the active row', async (
   const acts = page.getByTestId('project-proj').locator('.acts');
   await page.getByTestId('bot-helper').getByTestId('new-bot-session').focus();
   await page.keyboard.press('Tab');
-  await expect(page.getByTestId('project-proj').getByTestId('new-workspace-button')).toBeFocused();
+  await expect(page.getByTestId('project-proj').getByTestId('new-terminal')).toBeFocused();
   expect(await opacity(acts)).toBe('1');
   expect(await opacity(page.getByTestId('bot-helper').locator('.acts'))).toBe('0');
   await page.getByTestId('project-proj').click();
