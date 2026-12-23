@@ -6,7 +6,7 @@
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
@@ -31,6 +31,7 @@ pub struct Conn {
     pending: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
     next: AtomicU64,
     tap: Mutex<Option<Tap>>,
+    closed: AtomicBool,
 }
 
 /// A message from the agent that is not a response to one of ours.
@@ -53,6 +54,7 @@ impl Conn {
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             tap: Mutex::new(None),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -104,6 +106,7 @@ impl Conn {
     pub async fn send_prepared(&self, p: Prepared) -> Result<Value> {
         if let Err(e) = self.write_line(&p.msg).await {
             self.pending.lock().unwrap().remove(&p.id);
+            self.closed.store(true, Ordering::SeqCst);
             return Err(anyhow!("agent is gone: {e}"));
         }
         match p.rx.await {
@@ -166,8 +169,14 @@ impl Conn {
         }
     }
 
+    /// Whether the agent can no longer be reached. Known before its process is seen to exit.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
     /// Fail every pending request: the agent is gone.
     pub fn close_pending(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         self.pending.lock().unwrap().clear();
     }
 }
