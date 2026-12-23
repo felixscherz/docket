@@ -224,3 +224,21 @@ From [specs/onboarding.md](specs/onboarding.md), accepted today.
 - **A clone that fails after the access check keeps the project** and the other clones; `dk repo clone` finishes it.
 - **A project made from one URL holds the clone**, and its workspaces are the repository, so a second repository can
   be added later. The project folder is the repository only when I give docket a clone I already have.
+
+## 2026-12-23, messages
+
+From [specs/messages.md](specs/messages.md), accepted today.
+
+- **Messaging is designed now, before the rest of the test drive.** This revises 2026-12-19 ("before the test
+  drive"): without agents that report back, a test drive cannot show whether bots work. Triggers come after it.
+- **A message says who sent it and where to reply**, in a line docket puts before its text. This narrows "docket adds
+  nothing to a session's context" of 2026-12-18. What I type into a chat stays as I typed it.
+- **The sender decides where the reply goes**; without a choice, it comes back to the sender's own conversation.
+- **`dk send` replaces `dk session send`**, for sessions and for bots.
+- **docket does nothing for an agent that is blocked**: it does not reply, and I resolve it. "Needs you" therefore
+  lists every waiting session, also those bots started, without notifying me of them.
+- **A message is delivered at most once, and a failure pauses its queue.** docket does not retry, except once when
+  `dk serve` starts.
+- **The `dk` skill lives in this repository**, versioned with the CLI.
+- **Group chats are a direction, not designed yet**: a session per bot and group, bots waking each other with
+  `@name`, and the skill, not docket, keeping them from going on forever ([open-questions.md](open-questions.md), 11).
