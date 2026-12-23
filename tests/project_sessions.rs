@@ -68,6 +68,13 @@ fn expected_env(p: &Path, id: &str) -> Vec<String> {
     ]
 }
 
+/// Delete a space's folder while its session runs, which may still write a file there meanwhile.
+fn remove_in_use(e: &Env, dir: &Path) {
+    e.until("the folder to be deleted", || {
+        std::fs::remove_dir_all(dir).is_ok() || !dir.exists()
+    });
+}
+
 #[test]
 fn a_session_runs_in_a_multi_repository_project_folder_by_name_and_path() {
     let e = Env::serving();
@@ -492,7 +499,7 @@ fn a_removed_project_folder_is_never_made_again() {
     let e = Env::serving();
     let p = multi(&e, "proj");
     let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
-    std::fs::remove_dir_all(&p).unwrap();
+    remove_in_use(&e, &p);
     // Sent to and waited on; with no log written, there is no text to read back.
     e.dk(&["session", "send", &id, "hello"]).ok();
     assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
@@ -537,7 +544,7 @@ fn a_held_session_is_still_found_when_its_project_folder_is_made_again() {
     let p = multi(&e, "proj");
     let toml = std::fs::read_to_string(p.join("docket.toml")).unwrap();
     let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
-    std::fs::remove_dir_all(&p).unwrap();
+    remove_in_use(&e, &p);
     std::fs::create_dir_all(&p).unwrap();
     std::fs::write(p.join("docket.toml"), toml).unwrap();
     let ls = e.dk(&["session", "ls"]);
@@ -581,7 +588,7 @@ fn a_removed_bot_folder_is_never_made_again_either() {
     let e = Env::serving();
     let b = e.bot("po");
     let id = Env::id(e.dk(&["session", "new", "bot:po"]).ok());
-    std::fs::remove_dir_all(&b).unwrap();
+    remove_in_use(&e, &b);
     let _ = e.dk(&["session", "send", &id, "crash"]);
     e.until("the session interrupted", || {
         e.dk(&["session", "ls", "--all"])
@@ -785,7 +792,7 @@ fn a_removed_folder_refuses_open_and_is_noted_once() {
     let e = Env::serving();
     let p = multi(&e, "proj");
     let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
-    std::fs::remove_dir_all(&p).unwrap();
+    remove_in_use(&e, &p);
     let out = e.dk(&["session", "open", &id]);
     out.fails();
     assert!(
