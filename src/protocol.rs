@@ -228,6 +228,9 @@ pub enum Request {
         name: String,
         #[serde(default)]
         prompt: Option<String>,
+        /// Where the prompt's reply goes; needs `prompt`.
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     BotClear {
         name: String,
@@ -256,6 +259,8 @@ pub enum Request {
         fork: Option<String>,
         #[serde(default)]
         prompt: Option<String>,
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     SessionLs {
         #[serde(default)]
@@ -274,9 +279,12 @@ pub enum Request {
         #[serde(default)]
         all: bool,
     },
-    SessionSend {
-        id: String,
+    /// A message to a session (an ID or handle) or to `bot:<name>` (docs/specs/messages.md).
+    Send {
+        to: String,
         text: String,
+        #[serde(default)]
+        reply_to: Option<String>,
     },
     SessionWait {
         id: String,
@@ -534,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_missing_field_is_refused() {
-        let e = parse(json!({"op": "session_send", "id": "x"})).unwrap_err();
+        let e = parse(json!({"op": "send", "to": "x"})).unwrap_err();
         assert!(e.to_string().contains("missing field `text`"), "{e}");
     }
 

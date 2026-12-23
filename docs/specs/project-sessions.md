@@ -104,8 +104,8 @@ script and `repositories/`.
 ### When the project becomes unavailable (NORMATIVE)
 
 - A project session that is running when its project becomes unavailable (its folder is removed, its `docket.toml`
-  is removed, or the inventory no longer matches it) keeps running. `dk session ls` lists it, and `dk session send`,
-  `read`, `wait`, `answer` and `stop` work on it; a new session there fails as above, and so does resuming or forking
+  is removed, or the inventory no longer matches it) keeps running. `dk session ls` lists it, and `dk send` and
+  `dk session read`, `wait`, `answer` and `stop` work on it; a new session there fails as above, and so does resuming or forking
   one.
 - `dk serve` finds a session it already holds by its ID or handle, whatever its state, until it restarts, even when
   its project is unavailable. `dk session ls` without a space lists such sessions under their project's label;
@@ -186,6 +186,8 @@ None.
 
 ## Changes
 
+- 2026-12-23, with [messages.md](messages.md): `dk send` replaces `dk session send`. Messages to a session whose
+  folder is gone wait in memory.
 - 2026-12-22, revision 3, approved by the user on 2026-12-22, implemented: the fail-closed rule covers only a
   folder with neither `bot.toml` nor `docket.toml`. A bot or project folder directly inside a workspace folder (for
   example with `workspaces = ".."`) was refused as a workspace without its record, though its own file says what

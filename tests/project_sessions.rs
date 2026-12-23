@@ -50,7 +50,7 @@ fn read(e: &Env, id: &str) -> String {
 
 /// Send a prompt and return the agent's text once the turn ends.
 fn ask(e: &Env, id: &str, text: &str) -> String {
-    e.dk(&["session", "send", id, text]).ok();
+    e.dk(&["send", id, text]).ok();
     assert_eq!(e.dk(&["session", "wait", id, "--timeout", "30"]).code, 0);
     read(e, id)
 }
@@ -473,9 +473,9 @@ fn a_running_session_outlives_its_project_becoming_unavailable() {
         );
     }
     // A session that became interrupted is not resumed.
-    let _ = e.dk(&["session", "send", &crasher, "crash"]);
+    let _ = e.dk(&["send", &crasher, "crash"]);
     e.until("the crash", || e.state_of(&p, &crasher) == "interrupted");
-    let out = e.dk(&["session", "send", &crasher, "again"]);
+    let out = e.dk(&["send", &crasher, "again"]);
     out.fails();
     assert!(
         out.stderr
@@ -501,7 +501,7 @@ fn a_removed_project_folder_is_never_made_again() {
     let id = Env::id(e.dk(&["session", "new", "project:proj"]).ok());
     remove_in_use(&e, &p);
     // Sent to and waited on; with no log written, there is no text to read back.
-    e.dk(&["session", "send", &id, "hello"]).ok();
+    e.dk(&["send", &id, "hello"]).ok();
     assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
     e.dk(&["session", "stop", &id]).ok();
     let ls = e.dk(&["session", "ls", "--all"]);
@@ -526,7 +526,7 @@ fn answers_reach_a_session_whose_project_is_unavailable_and_deleting_a_workspace
     assert!(e.launcher_alive(&id));
     // Unavailable, it still takes an answer.
     std::fs::remove_file(p.join("docket.toml")).unwrap();
-    e.dk(&["session", "send", &id, "permission"]).ok();
+    e.dk(&["send", &id, "permission"]).ok();
     assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 2);
     e.dk(&["session", "answer", &id, "1"]).ok();
     assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
@@ -550,7 +550,7 @@ fn a_held_session_is_still_found_when_its_project_folder_is_made_again() {
     let ls = e.dk(&["session", "ls"]);
     ls.ok();
     assert!(ls.stdout.contains(&id[..4]), "{}", ls.stdout);
-    e.dk(&["session", "send", &id[..4], "hi"]).ok();
+    e.dk(&["send", &id[..4], "hi"]).ok();
     assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
     e.dk(&["session", "stop", &id]).ok();
     e.until("the launcher ends", || !e.launcher_alive(&id));
@@ -589,7 +589,7 @@ fn a_removed_bot_folder_is_never_made_again_either() {
     let b = e.bot("po");
     let id = Env::id(e.dk(&["session", "new", "bot:po"]).ok());
     remove_in_use(&e, &b);
-    let _ = e.dk(&["session", "send", &id, "crash"]);
+    let _ = e.dk(&["send", &id, "crash"]);
     e.until("the session interrupted", || {
         e.dk(&["session", "ls", "--all"])
             .stdout
@@ -804,7 +804,7 @@ fn a_removed_folder_refuses_open_and_is_noted_once() {
         out.stderr
     );
     for t in ["one", "two"] {
-        e.dk(&["session", "send", &id, t]).ok();
+        e.dk(&["send", &id, t]).ok();
         assert_eq!(e.dk(&["session", "wait", &id, "--timeout", "30"]).code, 0);
     }
     e.dk(&["session", "stop", &id]).ok();

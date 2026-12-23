@@ -1,6 +1,6 @@
 # Messages between sessions
 
-Status: Accepted
+Status: Implemented
 Date: 2026-12-23
 
 A session can send a message to another session or to a bot, and the message says who sent it and where to reply.
@@ -263,6 +263,17 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 - Bots sit in `dk session wait` instead of ending their turn.
 - A message has to interrupt a running turn to be of use.
 - `dk serve` on another machine has to deliver a message.
+
+## Changes
+
+- 2026-12-23, implemented. Adaptations and readings, none of which changes the design:
+  - A turn that was lost leaves the note `turn lost` in the session's log, so that a later `dk serve` does not report
+    the same turn again.
+  - An undelivered entry in the log also has the `message_id`.
+  - A message to a session whose space's folder is gone waits in memory, not on disk, because docket writes nothing
+    into such a folder ([project-sessions.md](project-sessions.md), "When the project becomes unavailable").
+  - Stopping a session that is being resumed ends the resume, and the command that asked for it fails.
+  - An agent that exits right after it resumed counts as a failure like any other: the session is `interrupted`.
 
 ## Open questions
 

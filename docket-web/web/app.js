@@ -96,6 +96,7 @@ function Activity({ activity }) {
 
 // The bots and projects of the last snapshot, for icons far from the sidebar.
 const Snap = createContext(null);
+const Nav = createContext({ sessions: {}, open: () => {} }); // the sessions by ID, and how to open a tab
 
 function luminance(hex) {
   const c = [1, 3, 5].map((i) => {
@@ -257,7 +258,7 @@ function App() {
 
   const sessions = useMemo(() => indexSessions(snap), [snap]);
   const terminals = useMemo(() => indexTerminals(snap), [snap]);
-  const needs = Object.values(sessions).filter((s) => s.started_by === 'me' && s.activity === 'waiting');
+  const needs = Object.values(sessions).filter((s) => s.activity === 'waiting');
 
   const open = (key) => {
     setTabs((t) => (t.includes(key) ? t : [...t, key]));
@@ -275,7 +276,7 @@ function App() {
 
   const projectOf = (path) => { const p = findProject(snap, path); return p && projectOwner(p); };
 
-  return html`<${Snap.Provider} value=${snap}>
+  return html`<${Snap.Provider} value=${snap}><${Nav.Provider} value=${{ sessions, open }}>
     <div class="layout">
       <div class="banner" data-testid="banner">${banner}</div>
       <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needs.length + notices.length} up=${up} />
@@ -310,7 +311,7 @@ function App() {
             </div>`)}
         </div>
       </div>
-    </div><//>`;
+    </div><//><//>`;
 }
 
 // ---------- sidebar ----------
@@ -1038,7 +1039,7 @@ function Needs({ needs, notices, open, dismiss }) {
       ${needs.map((s) => html`
         <div class="entry" onClick=${() => open(s.id)} key=${s.id} data-testid="needs-entry">
           <${Icon} owner=${s.owner} size=${28} />
-          <div class="body"><div class="where">${s.title} · ${s.harness}</div>
+          <div class="body"><div class="where">${s.title} · ${s.harness}${s.started_by?.startsWith('bot:') ? ` · started by ${s.started_by}` : ''}</div>
           <div class="what">${requestSummary(s.request)}</div></div>
         </div>`)}
       ${notices.map((n) => html`
@@ -1306,14 +1307,23 @@ function changes(t) {
   return n ? `${n} ${n === 1 ? 'file' : 'files'}` : '';
 }
 
-// Fold one ACP session/update into the chat's items.
-function applyUpdate(items, u) {
+// A prompt as a chat item. A message (docs/specs/messages.md) says so beside its text: `m` is the line the core sent, with
+// `from` and `reply_to`. Its first line is the header then, unless it is mine without a reply address; a text of mine that
+// only looks like a header stays text.
+function userItem(text, m) {
+  const it = { kind: 'user', text, message: m.message_id };
+  if (!m.message_id || (m.from === 'me' && !m.reply_to)) return it;
+  return { ...it, text: text.slice(text.indexOf('\n') + 1), from: m.from, replyTo: m.reply_to };
+}
+
+// Fold one ACP session/update into the chat's items; `m` is the core's line it came in.
+function applyUpdate(items, u, m) {
   const last = items[items.length - 1];
   const text = u.content?.type === 'text' ? u.content.text : u.content ? `[${u.content.type}]` : '';
   switch (u.sessionUpdate) {
     case 'user_message_chunk':
-      if (last?.kind === 'user' && last.fromLog) return [...items.slice(0, -1), { ...last, text: last.text + text }];
-      return [...items, { kind: 'user', text, fromLog: true }];
+      if (last?.kind === 'user' && last.fromLog && !m.message_id && !last.message) return [...items.slice(0, -1), { ...last, text: last.text + text }];
+      return [...items, { ...userItem(text, m), fromLog: true }];
     case 'agent_message_chunk':
     case 'agent_thought_chunk': {
       const kind = u.sessionUpdate === 'agent_message_chunk' ? 'agent' : 'thought';
@@ -1431,9 +1441,9 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
           switch (m.type) {
             case 'update':
               if (m.update.sessionUpdate === 'available_commands_update') setCommands(m.update.availableCommands || []);
-              else setItems((its) => applyUpdate(its, m.update));
+              else setItems((its) => applyUpdate(its, m.update, m));
               break;
-            case 'user': setItems((its) => [...its, { kind: 'user', text: blocksText(m.blocks), other: true }]); break;
+            case 'user': setItems((its) => [...its, { ...userItem(blocksText(m.blocks), m), other: true }]); break;
             case 'attached': setState(m.state); setConn('up'); break;
             case 'state': setState(m.state); break;
             case 'request':
@@ -1578,10 +1588,23 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
     </div>`;
 }
 
+// Who sent a message, linked to its chat, and where the reply goes when that is not the sender.
+function MessageHead({ from, replyTo }) {
+  const { sessions, open } = useContext(Nav);
+  const snap = useContext(Snap);
+  const who = (a) => {
+    const id = a.startsWith('bot:') ? findBot(snap, a.slice(4))?.main : a;
+    const s = sessions[id];
+    const label = a.startsWith('bot:') || !s ? a : s.title;
+    return s ? html`<a href="#" onClick=${(e) => { e.preventDefault(); open(id); }}>${label}</a>` : label;
+  };
+  return html`<div class="from" data-testid="msg-from">from ${who(from)}${replyTo && replyTo !== from && html` · reply to ${who(replyTo)}`}</div>`;
+}
+
 function Item({ it, sessionId, up, patch, tools }) {
   switch (it.kind) {
     case 'user':
-      return html`<div class="msg user" data-testid="user-msg">${it.text}${it.queued && html`<span class="tag" data-testid="queued">queued</span>`}${it.other && html`<span class="tag">another client</span>`}</div>`;
+      return html`<div class="msg user" data-testid="user-msg">${it.from && html`<${MessageHead} from=${it.from} replyTo=${it.replyTo} />`}${it.text}${it.queued && html`<span class="tag" data-testid="queued">queued</span>`}${it.other && !it.from && html`<span class="tag">another client</span>`}</div>`;
     case 'agent': return html`<${Markdown} text=${it.text} />`;
     case 'thought': return html`<details class="msg thought"><summary>Thinking</summary>${it.text}</details>`;
     case 'tool': {

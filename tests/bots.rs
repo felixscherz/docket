@@ -59,7 +59,7 @@ fn bot_start_creates_resumes_and_replaces_the_main_session() {
     assert_eq!(again, id);
     e.until("the prompt", || read(&e, &id).contains("echo: hello"));
     // Crashed: resumed, same ID.
-    e.dk(&["session", "send", &id, "crash"]).ok();
+    e.dk(&["send", &id, "crash"]).ok();
     e.until("interrupted", || e.state_of(&bot, &id) == "interrupted");
     let again = Env::id(e.dk(&["bot", "start", "po", "--prompt", "recall"]).ok());
     assert_eq!(again, id);
@@ -230,7 +230,7 @@ fn forks_of_running_and_stopped_sessions() {
         .iter()
         .any(|l| l["message"]["params"]["update"]["sessionUpdate"] == "user_message_chunk"));
     // The source does not know the fork's prompt.
-    e.dk(&["session", "send", &src, "recall"]).ok();
+    e.dk(&["send", &src, "recall"]).ok();
     e.until("the source's recall", || {
         read(&e, &src).contains("recall: one")
     });
@@ -366,7 +366,7 @@ fn open_hands_the_session_to_its_tui_for_good() {
         v["event"] == "session.handed_over" && v["session"]["id"] == id.as_str()
     });
     // Never hosted again.
-    let out = e.dk(&["session", "send", &id, "x"]);
+    let out = e.dk(&["send", &id, "x"]);
     out.fails();
     assert!(
         out.stderr.contains(&format!(

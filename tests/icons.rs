@@ -596,7 +596,7 @@ fn a_bot_sets_its_own_icon_and_a_snapshot_follows() {
     let mut lines = BufReader::new(s).lines();
     lines.next().unwrap().unwrap();
     let cmd = format!("sh {} bot icon po --color teal", dk_bin().display());
-    e.dk(&["session", "send", &id, &cmd]).ok();
+    e.dk(&["send", &id, &cmd]).ok();
     // Without asking again: the stream brings it.
     loop {
         let v: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();

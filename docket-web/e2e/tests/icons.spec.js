@@ -70,12 +70,12 @@ test('tabs, Needs you and the chat header show whose session it is, and where', 
   const inWs = d.dk(['session', 'new', 'w']);
   const inProject = d.dk(['session', 'new', 'project:proj']);
   const main = d.dk(['bot', 'start', 'helper']);
-  d.dk(['session', 'send', inWs, 'permission']);
+  d.dk(['send', inWs, 'permission']);
   await page.goto(d.url);
   await page.getByTestId('needs-row').click();
   await expect(iconOf(page.getByTestId('needs-entry'))).toHaveClass(/\bproject\b/);
   // A notification from the bot has the bot's.
-  d.dk(['session', 'send', main, `sh ${path.resolve(__dirname, '../../../target/debug/dk')} notify look`]);
+  d.dk(['send', main, `sh ${path.resolve(__dirname, '../../../target/debug/dk')} notify look`]);
   await expect(iconOf(page.getByTestId('notice'))).toHaveClass(/\bbot\b/);
 
   for (const [id, row, where, kind] of [
@@ -95,7 +95,7 @@ test('tabs, Needs you and the chat header show whose session it is, and where', 
 test("a bot's icon stands for its name on what it started", async ({ page }) => {
   const main = d.dk(['bot', 'start', 'helper']);
   const dk = path.resolve(__dirname, '../../../target/debug/dk');
-  d.dk(['session', 'send', main, `sh ${dk} ws new made --project proj --repo api && ${dk} session new made --project proj`]);
+  d.dk(['send', main, `sh ${dk} ws new made --project proj --repo api && ${dk} session new made --project proj`]);
   await page.goto(d.url);
   const ws = page.getByTestId('ws-made');
   await expect(iconOf(ws)).toHaveAttribute('title', 'bot:helper');

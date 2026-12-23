@@ -4,18 +4,19 @@
 use crate::acp::{Conn, Incoming};
 use crate::config::{self, Launcher};
 use crate::events::{self, session_json};
+use crate::messages::{self, Draft, Message};
 use crate::paths;
 use crate::space::{self, lock, Kind, SessionRecord, Space};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::{broadcast, oneshot, watch, Mutex};
+use tokio::sync::{broadcast, oneshot, watch, Mutex, Notify};
 
 /// How a prompt ended, for the client that sent it.
 #[derive(Clone, Debug)]
@@ -33,6 +34,8 @@ pub enum Push {
     UserPrompt {
         origin: Option<u64>,
         blocks: Value,
+        /// A message's ID, sender and reply address; null for a prompt from an attached client.
+        meta: Value,
     },
     /// An open permission request or question.
     Request {
@@ -56,13 +59,18 @@ pub struct Status {
     pub turns: u64,
 }
 
+/// A prompt from an attached client. Messages wait on disk instead (`messages`).
 struct Prompt {
+    /// Its place among the prompts and messages of the session.
+    seq: u64,
     blocks: Value,
     origin: Option<u64>,
     done: Option<oneshot::Sender<PromptEnd>>,
 }
 
 struct Running {
+    /// Which turn it is, so what a lost turn leaves behind never touches a later one.
+    turn: u64,
     done: Option<oneshot::Sender<PromptEnd>>,
 }
 
@@ -88,11 +96,19 @@ struct Inner {
     running: Option<Running>,
     open: Option<OpenReq>,
     stopping: bool,
+    /// A turn failed: messages wait until something new is sent (docs/specs/messages.md, "Delivery").
+    paused: bool,
+    /// The launcher process that exited last, so one that dies before it is taken into use is noticed.
+    exited: u64,
 }
 
 pub struct Sess {
     pub id: String,
     pub space: Space,
+    /// Held while the session is resumed, stopped or handed over, so these exclude each other.
+    life: Mutex<()>,
+    /// Told when the session is being stopped, so a resume under way gives up.
+    give_up: Notify,
     inner: Mutex<Inner>,
     status: watch::Sender<Status>,
     pub bcast: broadcast::Sender<Push>,
@@ -115,10 +131,41 @@ impl Sess {
 }
 
 impl Sess {
+    /// The queues this session works through: its own, and its bot's when it is the main session.
+    fn queues(&self) -> Vec<PathBuf> {
+        let mut q = vec![messages::session_queue(&self.space, &self.id)];
+        if self.space.main_session().as_deref() == Some(self.id.as_str()) {
+            q.push(messages::bot_queue(&self.space));
+        }
+        q
+    }
+
+    /// The message to run next, with the queue it is in.
+    fn next_message(&self) -> Option<(PathBuf, Message)> {
+        self.queues()
+            .into_iter()
+            .filter_map(|q| messages::waiting(&q).into_iter().next().map(|m| (q, m)))
+            .min_by_key(|(_, m)| m.seq)
+    }
+
+    /// Will a prompt or a message run without anything new being sent?
+    fn has_next(&self, inner: &Inner) -> bool {
+        !inner.queue.is_empty()
+            || (inner.proc.is_some() && !inner.paused && self.next_message().is_some())
+    }
+
+    /// The number of messages waiting.
+    pub fn waiting(&self) -> usize {
+        self.queues()
+            .iter()
+            .map(|q| messages::waiting(q).len())
+            .sum()
+    }
+
     fn publish(&self, inner: &Inner) {
         let activity = if inner.open.is_some() {
             "waiting"
-        } else if inner.running.is_some() || !inner.queue.is_empty() {
+        } else if inner.running.is_some() || self.has_next(inner) {
             "working"
         } else {
             "idle"
@@ -154,6 +201,9 @@ pub struct Host {
     /// The model each session's agent reports, `{id, name}` or null, by docket session ID
     /// (from the test drive, docs/feedback.md: harness and model visibility).
     models: StdMutex<HashMap<String, Value>>,
+    /// One lock per bot folder, held while its main session is resumed, started or cleared.
+    mains: StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
+    next_turn: AtomicU64,
 }
 
 /// The model an ACP message reports: a config option of category `model` (in `session/new`, `session/load` and
@@ -200,7 +250,8 @@ fn space_gone(log: &Path) -> bool {
         .is_some_and(|d| !d.as_os_str().is_empty() && space::gone(d))
 }
 
-fn log_entry(path: &Path, dir: &str, message: &Value) {
+/// Append an entry to a session log: `time`, `dir`, and the fields given.
+fn log_entry(path: &Path, dir: &str, fields: &[(&str, &Value)]) {
     if space_gone(path) {
         return;
     }
@@ -212,26 +263,35 @@ fn log_entry(path: &Path, dir: &str, message: &Value) {
         .append(true)
         .open(path)
     {
-        let line = json!({"time": paths::now_rfc3339(), "dir": dir, "message": message});
+        let mut line = json!({"time": paths::now_rfc3339(), "dir": dir});
+        for (k, v) in fields {
+            line[*k] = (*v).clone();
+        }
         let _ = writeln!(f, "{line}");
     }
 }
 
 fn log_note(path: &Path, note: &str) {
-    if space_gone(path) {
-        return;
+    log_entry(path, "out", &[("note", &json!(note))]);
+}
+
+/// The note in a session's log when a turn was lost with its agent.
+const TURN_LOST: &str = "turn lost";
+
+/// Does a log end with a turn that has not ended?
+fn turn_open(log: &[Value]) -> bool {
+    let mut open: Option<&Value> = None;
+    for e in log {
+        let m = &e["message"];
+        if e["note"] == TURN_LOST {
+            open = None;
+        } else if e["dir"] == "out" && m["method"] == "session/prompt" {
+            open = Some(&m["id"]);
+        } else if e["dir"] == "in" && m.get("method").is_none() && open == m.get("id") {
+            open = None;
+        }
     }
-    if let Some(d) = path.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let line = json!({"time": paths::now_rfc3339(), "dir": "out", "note": note});
-        let _ = writeln!(f, "{line}");
-    }
+    open.is_some()
 }
 
 fn kill_group(pgid: u32) {
@@ -245,6 +305,71 @@ fn kill_group(pgid: u32) {
             libc::kill(-pgid, libc::SIGKILL);
         }
     });
+}
+
+/// Did a request fail because the agent's process is gone, not because the agent answered with an error?
+fn agent_gone(e: &anyhow::Error) -> bool {
+    let e = e.to_string();
+    e.contains("exited") || e.contains("gone")
+}
+
+/// The folder in the state folder whose `dk` is the binary `dk serve` runs from.
+pub fn bin_dir() -> PathBuf {
+    paths::absolute(
+        &std::env::current_dir().unwrap_or_default(),
+        &paths::state_dir().join("bin"),
+    )
+}
+
+/// Point `bin/dk` at this binary (docs/specs/messages.md, "Finding `dk`").
+pub fn link_dk() -> Result<()> {
+    let dir = bin_dir();
+    std::fs::create_dir_all(&dir)?;
+    let new = dir.join(format!("dk.{}", std::process::id()));
+    let _ = std::fs::remove_file(&new);
+    std::os::unix::fs::symlink(std::env::current_exe()?, &new)?;
+    std::fs::rename(&new, dir.join("dk"))?;
+    Ok(())
+}
+
+/// `dk serve`'s `PATH` with `bin_dir` first.
+fn path_with_dk() -> std::ffi::OsString {
+    let mut path = bin_dir().into_os_string();
+    if let Some(p) = std::env::var_os("PATH") {
+        path.push(":");
+        path.push(p);
+    }
+    path
+}
+
+/// A session became `ended`, `error` or `handed_over`: the messages waiting for its ID are not delivered. Each goes to
+/// its log and, unless its space is being deleted, becomes an event.
+fn undelivered(space: &Space, record: &SessionRecord, deleting: bool) {
+    let queue = messages::session_queue(space, &record.id);
+    for m in messages::waiting(&queue) {
+        log_entry(
+            &space.log_path(&record.id),
+            "out",
+            &[
+                ("note", &json!("undelivered")),
+                ("text", &json!(m.text)),
+                ("message_id", &json!(m.id)),
+            ],
+        );
+        messages::remove(&queue, &HashSet::from([m.id]));
+        if !deleting {
+            paths::log(&format!(
+                "session {} is {}: a message from {} was not delivered",
+                record.id, record.state, m.from
+            ));
+            events::emit(
+                "message.undelivered",
+                Some(space),
+                Some(record),
+                json!({"from": m.from, "to": m.to, "text": m.text}),
+            );
+        }
+    }
 }
 
 fn cap(caps: &Value, path: &[&str]) -> bool {
@@ -495,6 +620,8 @@ impl Host {
             next_rid: AtomicU64::new(1),
             next_gen: AtomicU64::new(1),
             models: StdMutex::new(HashMap::new()),
+            mains: StdMutex::new(HashMap::new()),
+            next_turn: AtomicU64::new(1),
         }
     }
 
@@ -533,17 +660,95 @@ impl Host {
             .clone()
     }
 
-    /// Mark records left `starting` or `active` by an earlier `dk serve` as `interrupted`.
-    pub fn sweep(&self) {
-        let Ok(cfg) = config::load_user() else { return };
+    /// Mark records left `starting` or `active` by an earlier `dk serve` as `interrupted`, with an event for each
+    /// turn that was lost, and drop queued messages that had already started a turn. Returns every session and bot
+    /// with messages waiting, for `deliver_waiting`.
+    pub fn sweep(&self) -> Vec<(Space, Option<String>)> {
+        let Ok(cfg) = config::load_user() else {
+            return Vec::new();
+        };
+        let mut waiting = Vec::new();
         for s in space::all_spaces(&cfg) {
-            for mut r in s.records() {
+            let records = s.records();
+            for r in &records {
                 if r.state == "starting" || r.state == "active" {
+                    let mut r = r.clone();
                     r.state = "interrupted".into();
                     let _ = s.write_record(&r);
+                    let log = s.log_path(&r.id);
+                    if turn_open(&read_log(&log)) {
+                        log_note(&log, TURN_LOST);
+                        events::emit(
+                            "session.interrupted",
+                            Some(&s),
+                            Some(&r),
+                            json!({"lost_turn": true}),
+                        );
+                    }
+                }
+            }
+            let mut queues: Vec<(PathBuf, Option<String>)> = records
+                .iter()
+                .map(|r| (messages::session_queue(&s, &r.id), Some(r.id.clone())))
+                .collect();
+            if s.kind == Kind::Bot {
+                queues.push((messages::bot_queue(&s), None));
+            }
+            queues.retain(|(q, _)| q.exists());
+            if queues.is_empty() {
+                continue;
+            }
+            let started: HashSet<String> = records
+                .iter()
+                .flat_map(|r| read_log(&s.log_path(&r.id)))
+                .filter_map(|e| e["message_id"].as_str().map(str::to_string))
+                .collect();
+            for (q, id) in queues {
+                messages::remove(&q, &started);
+                if !messages::waiting(&q).is_empty() {
+                    waiting.push((s.clone(), id));
                 }
             }
         }
+        waiting
+    }
+
+    /// When `dk serve` starts: try once to run each session and bot that has messages waiting. What fails waits, as
+    /// after any failure.
+    pub async fn deliver_waiting(self: Arc<Self>, list: Vec<(Space, Option<String>)>) {
+        let mut tasks = tokio::task::JoinSet::new();
+        for (space, id) in list {
+            while tasks.len() >= 4 {
+                tasks.join_next().await;
+            }
+            let host = self.clone();
+            tasks.spawn(async move {
+                let r = match &id {
+                    None => host.ensure_main(&space, &space.label()).await.map(|_| ()),
+                    Some(id) => host.deliver_to_session(&space, id).await,
+                };
+                if let Err(e) = r {
+                    paths::log(&format!(
+                        "messages wait for {}: {e:#}",
+                        id.unwrap_or_else(|| space.label())
+                    ));
+                }
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+    }
+
+    async fn deliver_to_session(self: &Arc<Self>, space: &Space, id: &str) -> Result<()> {
+        let sess = self.sess(space, id)?;
+        let record = sess.record().await;
+        if messages::refuses(&record.state) {
+            // An earlier dk serve died before it could say so.
+            undelivered(space, &record, false);
+            return Ok(());
+        }
+        self.ensure_running(&sess).await?;
+        self.kick(&sess).await;
+        Ok(())
     }
 
     /// The runtime of a session, made on first use from its record.
@@ -569,7 +774,11 @@ impl Host {
                 running: None,
                 open: None,
                 stopping: false,
+                paused: false,
+                exited: 0,
             }),
+            life: Mutex::new(()),
+            give_up: Notify::new(),
             status,
             bcast,
             last_pgid: AtomicU32::new(0),
@@ -664,6 +873,7 @@ impl Host {
         cmd.args(args)
             .current_dir(&sess.space.dir)
             .envs(session_env(&sess.space, record))
+            .env("PATH", path_with_dk())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -683,7 +893,7 @@ impl Host {
             let loading = loading.clone();
             let prompt_ids: Arc<StdMutex<HashSet<u64>>> = Arc::default();
             let req_ids: Arc<StdMutex<HashSet<String>>> = Arc::default();
-            conn.set_tap(Box::new(move |dir, msg| {
+            conn.set_tap(Box::new(move |dir, msg, meta| {
                 let method = msg.get("method").and_then(|m| m.as_str());
                 let id = msg.get("id");
                 let log = match (dir, method) {
@@ -711,7 +921,11 @@ impl Host {
                     _ => false,
                 };
                 if log {
-                    log_entry(&path, dir, msg);
+                    let mut fields = vec![("message", msg)];
+                    if let Some(m) = meta.as_object() {
+                        fields.extend(m.iter().map(|(k, v)| (k.as_str(), v)));
+                    }
+                    log_entry(&path, dir, &fields);
                 }
             }));
         }
@@ -835,10 +1049,12 @@ impl Host {
 
     async fn on_exit(&self, sess: &Arc<Sess>, gen: u64) {
         let mut i = sess.inner.lock().await;
+        i.exited = i.exited.max(gen);
         if i.proc.as_ref().map(|p| p.gen) != Some(gen) {
             return;
         }
         i.proc = None;
+        i.paused = true;
         if i.stopping {
             return;
         }
@@ -846,6 +1062,7 @@ impl Host {
             i.record.state = "interrupted".into();
             let _ = sess.space.write_record(&i.record);
             if let Some(mut r) = i.running.take() {
+                log_note(&sess.space.log_path(&sess.id), TURN_LOST);
                 if let Some(d) = r.done.take() {
                     let _ = d.send(PromptEnd::Stop("cancelled".into()));
                 }
@@ -912,6 +1129,7 @@ impl Host {
         i.record.state = "error".into();
         i.record.ended = Some(paths::now_rfc3339());
         let _ = sess.space.write_record(&i.record);
+        undelivered(&sess.space, &i.record, false);
         sess.publish(&i);
         let record = i.record.clone();
         drop(i);
@@ -930,7 +1148,6 @@ impl Host {
         space: &Space,
         harness: Option<&str>,
         caller: &str,
-        prompt: Option<String>,
     ) -> Result<String> {
         let harness = resolve_harness(space, harness)?;
         let launcher = resolve_launcher(space, &harness)?;
@@ -985,6 +1202,10 @@ impl Host {
         };
         {
             let mut i = sess.inner.lock().await;
+            if i.record.state != "starting" {
+                kill_group(pgid);
+                return Err(Self::state_error(&r.id, &i.record.state.clone()));
+            }
             i.record.acp_session_id = acp_id;
             i.record.state = "active".into();
             sess.space.write_record(&i.record)?;
@@ -998,15 +1219,33 @@ impl Host {
         }
         let record = sess.record().await;
         events::emit("session.started", Some(space), Some(&record), json!({}));
-        if let Some(p) = prompt {
-            self.send(&sess, json!([{"type": "text", "text": p}]), None, None)
-                .await?;
-        }
         Ok(r.id)
     }
 
-    /// Resume an `interrupted` session in a new launcher process.
+    /// Make sure a session runs, resuming it when it is `interrupted`; one that is `starting` is waited for. A session
+    /// in any other state fails.
+    async fn ensure_running(self: &Arc<Self>, sess: &Arc<Sess>) -> Result<()> {
+        let mut status = sess.subscribe_status();
+        let _ = tokio::time::timeout(
+            paths::timeout(120),
+            status.wait_for(|s| s.state != "starting"),
+        )
+        .await;
+        let _life = sess.life.lock().await;
+        let (state, running) = {
+            let i = sess.inner.lock().await;
+            (i.record.state.clone(), i.proc.is_some())
+        };
+        match state.as_str() {
+            "active" if running => Ok(()),
+            "active" | "interrupted" => self.resume(sess).await,
+            s => Err(Self::state_error(&sess.id, s)),
+        }
+    }
+
+    /// Resume an `interrupted` session in a new launcher process. The caller holds `life`.
     async fn resume(self: &Arc<Self>, sess: &Arc<Sess>) -> Result<()> {
+        let gave_up = sess.give_up.notified();
         check_sessions_start(&sess.space)?;
         let record = sess.record().await;
         let attempt = async {
@@ -1035,10 +1274,19 @@ impl Host {
                 }
             }
         };
-        match tokio::time::timeout(paths::timeout(120), attempt).await {
+        let attempt = tokio::time::timeout(paths::timeout(120), attempt);
+        let attempt = tokio::select! {
+            r = attempt => r,
+            _ = gave_up => {
+                kill_group(sess.last_pgid.load(Ordering::SeqCst));
+                bail!("session {} is being stopped", handle_of(&sess.id));
+            }
+        };
+        match attempt {
             Ok(Ok((conn, caps, pgid, gen, _loading))) => {
                 let mut i = sess.inner.lock().await;
                 i.record.state = "active".into();
+                i.paused = false;
                 sess.space.write_record(&i.record)?;
                 i.proc = Some(Proc {
                     conn,
@@ -1047,7 +1295,16 @@ impl Host {
                     gen,
                 });
                 sess.publish(&i);
+                let died = i.exited == gen;
                 drop(i);
+                if died {
+                    self.on_exit(sess, gen).await;
+                    bail!(
+                        "the agent of session {} exited as it was resumed\n{}",
+                        handle_of(&sess.id),
+                        sess.tail()
+                    );
+                }
                 let _ = sess.bcast.send(Push::State("active".into()));
                 Ok(())
             }
@@ -1082,29 +1339,73 @@ impl Host {
         origin: Option<u64>,
         done: Option<oneshot::Sender<PromptEnd>>,
     ) -> Result<()> {
-        let (state, running) = {
-            let i = sess.inner.lock().await;
-            (i.record.state.clone(), i.proc.is_some())
-        };
-        match state.as_str() {
-            "active" | "starting" if running => {}
-            "active" | "interrupted" => self.resume(sess).await?,
-            s => return Err(Self::state_error(&sess.id, s)),
-        }
+        self.ensure_running(sess).await?;
         {
             let mut i = sess.inner.lock().await;
             if i.record.state != "active" {
                 return Err(Self::state_error(&sess.id, &i.record.state.clone()));
             }
             i.queue.push_back(Prompt {
+                seq: messages::next_seq(),
                 blocks,
                 origin,
                 done,
             });
+            i.paused = false;
             sess.publish(&i);
         }
         self.kick(sess).await;
         Ok(())
+    }
+
+    /// Send a message to a session by its ID; once this returns, the message is accepted.
+    pub async fn message_session(
+        self: &Arc<Self>,
+        space: &Space,
+        id: &str,
+        draft: &Draft,
+    ) -> Result<()> {
+        let sess = self.sess(space, id)?;
+        // A thread of a bot that takes no messages: the bot may.
+        let hint = |e: anyhow::Error, state: &str| {
+            if space.kind == Kind::Bot
+                && messages::refuses(state)
+                && space.main_session().as_deref() != Some(id)
+            {
+                anyhow!("{e:#}; its bot is {}", space.label())
+            } else {
+                e
+            }
+        };
+        if let Err(e) = self.ensure_running(&sess).await {
+            let state = sess.record().await.state;
+            return Err(hint(e, &state));
+        }
+        {
+            let mut i = sess.inner.lock().await;
+            let state = i.record.state.clone();
+            if state != "active" {
+                return Err(hint(Self::state_error(id, &state), &state));
+            }
+            messages::add(space, &messages::session_queue(space, id), &draft.to(id))?;
+            i.paused = false;
+            sess.publish(&i);
+        }
+        self.kick(&sess).await;
+        Ok(())
+    }
+
+    /// Send a message to `bot:<name>`: it is accepted once it is in the bot's queue, and only then is the main session
+    /// resumed or started. Returns the main session's ID, or why the bot cannot run now.
+    pub async fn message_bot(
+        self: &Arc<Self>,
+        bot: &Space,
+        caller: &str,
+        draft: &Draft,
+    ) -> Result<Result<String>> {
+        let _main = self.main_lock(bot).await;
+        messages::add(bot, &messages::bot_queue(bot), &draft.to(&bot.label()))?;
+        Ok(self.ensure_main_locked(bot, caller).await)
     }
 
     /// Start the next turn when none runs.
@@ -1113,27 +1414,50 @@ impl Host {
         sess: &'a Arc<Sess>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            let (conn, acp_id, blocks, origin, record) = {
+            let (conn, request, turn, blocks, origin, meta, record) = {
                 let mut i = sess.inner.lock().await;
                 if i.running.is_some() || i.stopping {
                     return;
                 }
                 let Some(proc) = &i.proc else { return };
                 let conn = proc.conn.clone();
-                let Some(p) = i.queue.pop_front() else { return };
-                i.running = Some(Running { done: p.done });
+                // The oldest of the clients' prompts and the messages; messages wait while paused.
+                let message = if i.paused { None } else { sess.next_message() };
+                let prompt_first = match (i.queue.front(), &message) {
+                    (Some(p), Some((_, m))) => p.seq < m.seq,
+                    (p, _) => p.is_some(),
+                };
+                let (blocks, origin, done, message) = if prompt_first {
+                    let p = i.queue.pop_front().expect("a prompt is first");
+                    (p.blocks, p.origin, p.done, None)
+                } else {
+                    let Some((queue, m)) = message else {
+                        sess.publish(&i);
+                        return;
+                    };
+                    let blocks = json!([{"type": "text", "text": m.text}]);
+                    (blocks, None, None, Some((queue, m)))
+                };
+                let meta = message.as_ref().map(|(_, m)| m.meta()).unwrap_or_default();
+                // Logged here, and the message removed from its queue, before the lock is given up: whoever looks sees
+                // it waiting or started, never both or neither.
+                let request = conn.prepare(
+                    "session/prompt",
+                    json!({"sessionId": i.record.acp_session_id, "prompt": blocks}),
+                    &meta,
+                );
+                if let Some((queue, m)) = message {
+                    messages::remove(&queue, &HashSet::from([m.id]));
+                }
+                let turn = self.next_turn.fetch_add(1, Ordering::SeqCst);
+                i.running = Some(Running { turn, done });
                 sess.publish(&i);
-                (
-                    conn,
-                    i.record.acp_session_id.clone(),
-                    p.blocks,
-                    p.origin,
-                    i.record.clone(),
-                )
+                (conn, request, turn, blocks, origin, meta, i.record.clone())
             };
             let _ = sess.bcast.send(Push::UserPrompt {
                 origin,
-                blocks: blocks.clone(),
+                blocks,
+                meta,
             });
             events::emit(
                 "session.working",
@@ -1144,16 +1468,21 @@ impl Host {
             let host = self.clone();
             let sess = sess.clone();
             tokio::spawn(async move {
-                let res = conn
-                    .request(
-                        "session/prompt",
-                        json!({"sessionId": acp_id, "prompt": blocks}),
-                    )
-                    .await;
+                let res = conn.send_prepared(request).await;
                 let (running, record) = {
                     let mut i = sess.inner.lock().await;
-                    let r = i.running.take();
-                    sess.status.send_modify(|s| s.turns += 1);
+                    // on_exit may have ended this turn already, and another one may run by now.
+                    let mine = i.running.as_ref().is_some_and(|r| r.turn == turn);
+                    let r = if mine { i.running.take() } else { None };
+                    if mine {
+                        if let Err(e) = &res {
+                            i.paused = true;
+                            if agent_gone(e) {
+                                log_note(&sess.space.log_path(&sess.id), TURN_LOST);
+                            }
+                        }
+                        sess.status.send_modify(|s| s.turns += 1);
+                    }
                     sess.publish(&i);
                     (r, i.record.clone())
                 };
@@ -1162,12 +1491,7 @@ impl Host {
                         Ok(v) => PromptEnd::Stop(
                             v["stopReason"].as_str().unwrap_or("end_turn").to_string(),
                         ),
-                        Err(e)
-                            if e.to_string().contains("exited")
-                                || e.to_string().contains("gone") =>
-                        {
-                            PromptEnd::Stop("cancelled".into())
-                        }
+                        Err(e) if agent_gone(e) => PromptEnd::Stop("cancelled".into()),
                         Err(e) => PromptEnd::Error(format!("{e:#}")),
                     };
                     let data = match &end {
@@ -1293,7 +1617,14 @@ impl Host {
 
     /// `dk session stop`: cancel, close, end the launcher, mark `ended`.
     pub async fn stop(self: &Arc<Self>, space: &Space, id: &str) -> Result<()> {
+        self.stop_for(space, id, false).await
+    }
+
+    /// `stop`, saying whether the space is being deleted: then its waiting messages go without an event.
+    pub async fn stop_for(self: &Arc<Self>, space: &Space, id: &str, deleting: bool) -> Result<()> {
         let sess = self.sess(space, id)?;
+        sess.give_up.notify_waiters();
+        let _life = sess.life.lock().await;
         let state = sess.record().await.state;
         if state == "ended" {
             return Ok(());
@@ -1315,6 +1646,7 @@ impl Host {
         i.record.state = "ended".into();
         i.record.ended = Some(paths::now_rfc3339());
         sess.space.write_record(&i.record)?;
+        undelivered(&sess.space, &i.record, deleting);
         i.stopping = false;
         sess.publish(&i);
         let record = i.record.clone();
@@ -1330,7 +1662,6 @@ impl Host {
         space: &Space,
         source: &str,
         caller: &str,
-        prompt: Option<String>,
     ) -> Result<String> {
         check_sessions_start(space)?;
         let src = self.sess(space, source)?;
@@ -1439,6 +1770,10 @@ impl Host {
             };
         {
             let mut i = sess.inner.lock().await;
+            if i.record.state != "starting" {
+                kill_group(pgid);
+                return Err(Self::state_error(&r.id, &i.record.state.clone()));
+            }
             i.record.acp_session_id = new_acp;
             i.record.state = "active".into();
             sess.space.write_record(&i.record)?;
@@ -1457,10 +1792,6 @@ impl Host {
             Some(&record),
             json!({"forked_from": src_rec.id}),
         );
-        if let Some(p) = prompt {
-            self.send(&sess, json!([{"type": "text", "text": p}]), None, None)
-                .await?;
-        }
         Ok(r.id)
     }
 
@@ -1482,7 +1813,11 @@ impl Host {
                 running: None,
                 open: None,
                 stopping: true,
+                paused: false,
+                exited: 0,
             }),
+            life: Mutex::new(()),
+            give_up: Notify::new(),
             status,
             bcast,
             last_pgid: AtomicU32::new(0),
@@ -1494,6 +1829,7 @@ impl Host {
     /// Returns what the CLI needs to run the TUI.
     pub async fn handover(self: &Arc<Self>, space: &Space, id: &str) -> Result<Value> {
         let sess = self.sess(space, id)?;
+        let _life = sess.life.lock().await;
         let rec = sess.record().await;
         let Some(tui) = rec.launcher.tui.clone() else {
             bail!(
@@ -1507,7 +1843,7 @@ impl Host {
                 if i.record.state != "active" && i.record.state != "interrupted" {
                     return Err(Self::state_error(id, &i.record.state.clone()));
                 }
-                if i.running.is_some() || !i.queue.is_empty() {
+                if i.running.is_some() || sess.has_next(&i) {
                     bail!("session {} is working; wait or stop it", handle_of(id));
                 }
             }
@@ -1517,6 +1853,7 @@ impl Host {
             i.record.state = "handed_over".into();
             sess.space.write_record(&i.record)?;
             log_note(&space.log_path(id), "handed to its TUI");
+            undelivered(space, &i.record, false);
             i.open = None;
             i.stopping = false;
             sess.publish(&i);
@@ -1532,6 +1869,7 @@ impl Host {
             "tui": tui,
             "dir": space.dir,
             "env": env.into_iter().collect::<HashMap<_, _>>(),
+            "bin": bin_dir(),
         }))
     }
 
@@ -1613,25 +1951,51 @@ impl Host {
         Ok(())
     }
 
-    /// Resume or start a bot's main session; returns its ID. A main session in `ended` or `error` counts as none.
+    /// The lock of a bot's main session.
+    async fn main_lock(&self, bot: &Space) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .mains
+            .lock()
+            .unwrap()
+            .entry(bot.dir.clone())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+
+    /// Resume or start a bot's main session; returns its ID. A main session in `ended` or `error` counts as none. The
+    /// messages waiting for the bot are then delivered.
     pub async fn ensure_main(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
+        let _main = self.main_lock(bot).await;
+        self.ensure_main_locked(bot, caller).await
+    }
+
+    async fn ensure_main_locked(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
         if let Some(id) = bot.main_session() {
             if let Ok(rec) = bot.record(&id) {
                 match rec.state.as_str() {
                     "handed_over" => return Err(Self::state_error(&id, "handed_over")),
                     "active" | "starting" | "interrupted" => {
                         let sess = self.sess(bot, &id)?;
-                        let running = sess.inner.lock().await.proc.is_some();
-                        if running {
-                            return Ok(id);
-                        }
-                        match self.resume(&sess).await {
-                            Ok(()) => return Ok(id),
+                        match self.ensure_running(&sess).await {
+                            Ok(()) => {
+                                let mut i = sess.inner.lock().await;
+                                i.paused = false;
+                                sess.publish(&i);
+                                drop(i);
+                                self.kick(&sess).await;
+                                return Ok(id);
+                            }
                             Err(e) => {
                                 paths::log(&format!(
                                     "main session {id} of bot {}: {e:#}",
                                     bot.name
                                 ));
+                                // Handed over while we waited for it: not replaced.
+                                let state = sess.record().await.state;
+                                if state == "handed_over" {
+                                    return Err(e);
+                                }
                             }
                         }
                     }
@@ -1639,47 +2003,44 @@ impl Host {
                 }
             }
         }
-        let id = self.start_new(bot, None, caller, None).await?;
+        self.start_main(bot, caller).await
+    }
+
+    /// Start a new main session, which delivers the messages waiting for the bot. The caller holds the main lock.
+    async fn start_main(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
+        let id = self.start_new(bot, None, caller).await?;
         bot.set_main(&id)?;
+        self.kick(&self.sess(bot, &id)?).await;
         Ok(id)
     }
 
-    /// `dk bot start`.
+    /// `dk bot start`: its prompt is a message to the bot, sent once the main session runs.
     pub async fn bot_start(
         self: &Arc<Self>,
         bot: &Space,
         caller: &str,
-        prompt: Option<String>,
+        prompt: Option<Draft>,
     ) -> Result<String> {
-        let id = self.ensure_main(bot, caller).await?;
-        if let Some(p) = prompt {
+        let _main = self.main_lock(bot).await;
+        let id = self.ensure_main_locked(bot, caller).await?;
+        if let Some(d) = prompt {
             let sess = self.sess(bot, &id)?;
-            self.send(&sess, json!([{"type": "text", "text": p}]), None, None)
-                .await?;
+            messages::add(bot, &messages::bot_queue(bot), &d.to(&bot.label()))?;
+            sess.publish(&*sess.inner.lock().await);
+            self.kick(&sess).await;
         }
         Ok(id)
     }
 
     /// `dk bot clear`.
     pub async fn bot_clear(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
+        let _main = self.main_lock(bot).await;
         if let Some(id) = bot.main_session() {
             if bot.record(&id).is_ok() {
                 self.stop(bot, &id).await?;
             }
         }
-        let id = self.start_new(bot, None, caller, None).await?;
-        bot.set_main(&id)?;
-        Ok(id)
-    }
-
-    /// Send a message into a bot's main session, starting it if needed.
-    pub async fn message_bot(self: &Arc<Self>, name: &str, text: &str) -> Result<()> {
-        let cfg = config::load_user()?;
-        let bot = space::find_bot_space(&cfg, name)?;
-        let id = self.ensure_main(&bot, &format!("bot:{name}")).await?;
-        let sess = self.sess(&bot, &id)?;
-        self.send(&sess, json!([{"type": "text", "text": text}]), None, None)
-            .await
+        self.start_main(bot, caller).await
     }
 
     /// Kill every launcher process, for shutting down. Records stay as they are.
@@ -1834,6 +2195,9 @@ pub fn render_log(entries: &[Value], all: bool) -> String {
         if let Some(n) = e["note"].as_str() {
             flush(&mut out, &mut text);
             out.push_str(&format!("({n})\n"));
+            if let (true, Some(t)) = (all, e["text"].as_str()) {
+                out.push_str(&format!("> {t}\n"));
+            }
             continue;
         }
         match m["method"].as_str() {

@@ -39,6 +39,7 @@ dk ws new --pr https://github.com/acme/api/pull/42   # pr-42, on the PR's branch
 dk session new fix-login --prompt "Find why login fails on Safari"
 dk session ls
 dk session wait <id>; dk session read <id>
+dk send <id> "Now add a test"              # or dk send bot:po "…"
 dk session answer <id> 1                   # a permission request or a question
 dk session open <id>                       # hand the session to the harness's own TUI, for good
 
@@ -49,6 +50,10 @@ dk bot start po --prompt "Look at the open issues of acme/api"
 
 dk ws rm fix-login                         # stops its sessions, runs before_delete hooks, removes it
 ```
+
+Agents use `dk` too: a bot starts an agent with `dk session new`, and the agent reports back with `dk send`. Every
+message says who sent it and where to reply ([docs/specs/messages.md](docs/specs/messages.md)). The skill in
+[skills/dk](skills/dk/SKILL.md) teaches agents to start such work; install it like any skill.
 
 docket uses the git you have configured and never asks for a password: `git ls-remote <url>` must work without
 asking anything. New bots and projects go to `bots_dir` and `projects_dir` in `~/.config/docket/config.toml`, by

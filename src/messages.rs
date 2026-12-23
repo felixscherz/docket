@@ -1,0 +1,335 @@
+//! Messages between sessions (docs/specs/messages.md): the header a message starts with, and the queues it waits in.
+//!
+//! A queue is a file with one message per line, and the file is the truth: it is read whenever it is needed and
+//! written whole. Only `dk serve` touches it.
+
+use crate::space::{Kind, SessionRecord, Space};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+/// A message waiting for its turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    /// Its place among everything sent to sessions: later is larger, also after a restart.
+    pub seq: u64,
+    /// The address it was sent to: a session ID, or `bot:<name>`.
+    pub to: String,
+    /// `me`, `docket`, or the sender's own address.
+    pub from: String,
+    /// The address its header tells the receiver to reply to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// What the agent gets, header included.
+    pub text: String,
+}
+
+impl Message {
+    /// What a log entry and an attached client get beside the prompt.
+    pub fn meta(&self) -> Value {
+        json!({"message_id": self.id, "from": self.from, "reply_to": self.reply_to})
+    }
+}
+
+/// Who sends a message.
+#[derive(Clone, Debug)]
+pub enum Sender {
+    Me,
+    Docket,
+    /// A session, with whether it is its bot's main session.
+    Session {
+        space: Space,
+        record: Box<SessionRecord>,
+        main: bool,
+    },
+}
+
+/// A message before it has an address: who sends it, what it says, and where the reply goes when not to the sender.
+#[derive(Clone, Debug)]
+pub struct Draft {
+    pub sender: Sender,
+    pub text: String,
+    pub reply_to: Option<String>,
+}
+
+impl Draft {
+    pub fn from_docket(text: String) -> Draft {
+        Draft {
+            sender: Sender::Docket,
+            text,
+            reply_to: None,
+        }
+    }
+
+    pub fn to(&self, address: &str) -> Message {
+        let (header, from, reply_to) = header(&self.sender, self.reply_to.as_deref());
+        Message {
+            id: crate::names::new_id(),
+            seq: next_seq(),
+            to: address.to_string(),
+            from,
+            reply_to,
+            text: match header {
+                Some(h) => format!("{h}\n{}", self.text),
+                None => self.text.clone(),
+            },
+        }
+    }
+}
+
+/// The states in which a session takes no messages.
+pub fn refuses(state: &str) -> bool {
+    matches!(state, "error" | "ended" | "handed_over")
+}
+
+/// The header line (none for a message from me without a reply address), who it is from, and the reply address.
+fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, Option<String>) {
+    let (who, from, own) = match sender {
+        Sender::Me => ("the user".to_string(), "me".to_string(), None),
+        Sender::Docket => ("docket".to_string(), "docket".to_string(), None),
+        Sender::Session {
+            space,
+            record,
+            main,
+        } => {
+            let id = &record.id;
+            let address = if *main { space.label() } else { id.clone() };
+            let project = || {
+                space
+                    .project
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|f| one_line(&f.to_string_lossy()))
+                    .unwrap_or_default()
+            };
+            let who = match space.kind {
+                Kind::Bot => format!("bot:{}, session {id}", space.name),
+                Kind::Workspace => format!(
+                    "session {id} in workspace {} of project {}",
+                    space.name,
+                    project()
+                ),
+                Kind::Project => format!("session {id} in project {}", project()),
+            };
+            let own = (!refuses(&record.state)).then(|| address.clone());
+            (who, address, own)
+        }
+    };
+    let reply = reply_to.map(str::to_string).or(own);
+    if matches!(sender, Sender::Me) && reply.is_none() {
+        return (None, from, None);
+    }
+    let how = match &reply {
+        Some(a) => format!("To reply: dk send {a} \"<text>\""),
+        None => "It cannot receive replies.".to_string(),
+    };
+    (
+        Some(format!("[docket: message from {who}. {how}]")),
+        from,
+        reply,
+    )
+}
+
+fn one_line(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// A place after every earlier one: the time in microseconds, moved on when two come at once.
+pub fn next_seq() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64;
+    let last = LAST
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |l| Some(now.max(l + 1)))
+        .unwrap_or(0);
+    now.max(last + 1)
+}
+
+/// The queue of messages sent to a session's ID.
+pub fn session_queue(space: &Space, id: &str) -> PathBuf {
+    space.sessions_dir().join(format!("{id}.queue.jsonl"))
+}
+
+/// The queue of messages sent to `bot:<name>`.
+pub fn bot_queue(bot: &Space) -> PathBuf {
+    bot.docket_dir().join("queue.jsonl")
+}
+
+/// Held while a queue file is read or written. It holds the messages to spaces whose folder is gone while a session there
+/// still runs (docs/specs/project-sessions.md, "When the project becomes unavailable"): they wait in memory, since
+/// docket writes nothing into such a folder.
+static FILES: Mutex<BTreeMap<PathBuf, Vec<Message>>> = Mutex::new(BTreeMap::new());
+
+fn load(path: &Path) -> Vec<Message> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn save(path: &Path, list: &[Message]) -> Result<()> {
+    if list.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    let mut text = String::new();
+    for m in list {
+        text.push_str(&serde_json::to_string(m)?);
+        text.push('\n');
+    }
+    crate::paths::write_atomic(path, &text)?;
+    Ok(())
+}
+
+/// The messages waiting in a queue, oldest first.
+pub fn waiting(path: &Path) -> Vec<Message> {
+    let memory = FILES.lock().unwrap();
+    let mut list = load(path);
+    list.extend(memory.get(path).into_iter().flatten().cloned());
+    list.sort_by_key(|m| m.seq);
+    list
+}
+
+/// Add a message to a queue of a space: once this returns, it is on disk, or in memory when the space's folder is gone,
+/// which is never made again.
+pub fn add(space: &Space, path: &Path, m: &Message) -> Result<()> {
+    let mut memory = FILES.lock().unwrap();
+    if crate::space::gone(&space.dir) {
+        memory
+            .entry(path.to_path_buf())
+            .or_default()
+            .push(m.clone());
+        return Ok(());
+    }
+    let mut list = load(path);
+    list.push(m.clone());
+    list.sort_by_key(|m| m.seq);
+    save(path, &list).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Remove the messages with these IDs from a queue.
+pub fn remove(path: &Path, ids: &HashSet<String>) {
+    let mut memory = FILES.lock().unwrap();
+    if let Some(l) = memory.get_mut(path) {
+        l.retain(|m| !ids.contains(&m.id));
+        if l.is_empty() {
+            memory.remove(path);
+        }
+    }
+    let mut list = load(path);
+    let before = list.len();
+    list.retain(|m| !ids.contains(&m.id));
+    if list.len() != before {
+        if let Err(e) = save(path, &list) {
+            crate::paths::log(&format!("writing {}: {e:#}", path.display()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sender(kind: Kind, name: &str, project: Option<&str>, main: bool, state: &str) -> Sender {
+        let record: SessionRecord =
+            serde_json::from_value(json!({"id": "3f9a1c2b7d10", "harness": "fake",
+            "launcher": {"acp": ["x"]}, "started_by": "me", "created": "", "state": state}))
+            .unwrap();
+        Sender::Session {
+            space: Space {
+                kind,
+                name: name.into(),
+                dir: "/x".into(),
+                project: project.map(Into::into),
+            },
+            record: Box::new(record),
+            main,
+        }
+    }
+
+    fn line(s: &Sender, reply_to: Option<&str>) -> String {
+        header(s, reply_to).0.unwrap_or_default()
+    }
+
+    #[test]
+    fn the_header_for_each_sender_and_reply_address() {
+        let thread = sender(Kind::Bot, "po", None, false, "active");
+        assert_eq!(
+            line(&thread, None),
+            "[docket: message from bot:po, session 3f9a1c2b7d10. To reply: dk send 3f9a1c2b7d10 \"<text>\"]"
+        );
+        let main = sender(Kind::Bot, "po", None, true, "active");
+        assert_eq!(
+            line(&main, None),
+            "[docket: message from bot:po, session 3f9a1c2b7d10. To reply: dk send bot:po \"<text>\"]"
+        );
+        let ws = sender(Kind::Workspace, "w", Some("/p/ac\nme"), false, "active");
+        assert_eq!(
+            line(&ws, None),
+            "[docket: message from session 3f9a1c2b7d10 in workspace w of project ac me. To reply: dk send 3f9a1c2b7d10 \"<text>\"]"
+        );
+        let proj = sender(Kind::Project, "acme", Some("/p/acme"), false, "active");
+        assert_eq!(
+            line(&proj, Some("bot:reviewer")),
+            "[docket: message from session 3f9a1c2b7d10 in project acme. To reply: dk send bot:reviewer \"<text>\"]"
+        );
+        assert_eq!(line(&Sender::Me, None), "");
+        assert_eq!(
+            line(&Sender::Me, Some("bot:po")),
+            "[docket: message from the user. To reply: dk send bot:po \"<text>\"]"
+        );
+        assert_eq!(
+            line(&Sender::Docket, None),
+            "[docket: message from docket. It cannot receive replies.]"
+        );
+        for state in ["handed_over", "ended", "error"] {
+            let gone = sender(Kind::Bot, "po", None, false, state);
+            assert_eq!(
+                line(&gone, None),
+                "[docket: message from bot:po, session 3f9a1c2b7d10. It cannot receive replies.]"
+            );
+            assert!(line(&gone, Some("bot:po")).contains("To reply: dk send bot:po "));
+        }
+    }
+
+    #[test]
+    fn places_only_grow() {
+        let a: Vec<u64> = (0..1000).map(|_| next_seq()).collect();
+        assert!(a.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn a_queue_keeps_order_drops_broken_lines_and_leaves_no_empty_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let space = crate::space::project_space(tmp.path());
+        let q = session_queue(&space, "abc");
+        let d = Draft::from_docket("x".into());
+        let (a, b) = (d.to("abc"), d.to("abc"));
+        add(&space, &q, &b).unwrap();
+        add(&space, &q, &a).unwrap();
+        assert_eq!(waiting(&q), vec![a.clone(), b.clone()]);
+        std::fs::write(&q, format!("{}\n{{\"id\": \"cut", json!(a))).unwrap();
+        assert_eq!(waiting(&q), vec![a.clone()]);
+        remove(&q, &HashSet::from([a.id]));
+        assert!(!q.exists());
+        let gone = crate::space::project_space(&tmp.path().join("gone"));
+        // With the folder gone, it waits in memory and the folder stays gone.
+        let q = session_queue(&gone, "abc");
+        add(&gone, &q, &b).unwrap();
+        assert_eq!(waiting(&q), vec![b.clone()]);
+        remove(&q, &HashSet::from([b.id]));
+        assert!(waiting(&q).is_empty() && !gone.dir.exists());
+    }
+}

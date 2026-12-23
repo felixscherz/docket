@@ -409,17 +409,17 @@ fn resuming_and_forking_count_as_starting_while_running_sessions_go_on() {
     // `stopped` becomes interrupted when dk serve restarts; `running` is resumed first.
     e.kill_serve();
     e.start_serve();
-    e.dk(&["session", "send", &running, "hello"]).ok();
+    e.dk(&["send", &running, "hello"]).ok();
     setup_script(&e, &p);
     touch(&e, "setup-hang");
     e.dk_in(&p, &["ws", "setup", "w", "--no-wait"]).ok();
     let w = p.join("workspaces/w");
     assert_eq!(state(&w), "setting_up");
     // A running session keeps taking prompts.
-    e.dk(&["session", "send", &running, "again"]).ok();
+    e.dk(&["send", &running, "again"]).ok();
     e.dk(&["session", "wait", &running]).ok();
     // Resuming and forking are refused.
-    let out = e.dk(&["session", "send", &stopped, "hello"]);
+    let out = e.dk(&["send", &stopped, "hello"]);
     out.fails();
     assert!(
         out.stderr.contains("workspace w is setting_up"),

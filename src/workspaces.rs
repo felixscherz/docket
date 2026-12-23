@@ -6,6 +6,7 @@ use crate::events;
 use crate::forge;
 use crate::git::{self, fetch_origin, git, git_ok};
 use crate::host::Host;
+use crate::messages::Draft;
 use crate::paths;
 use crate::protocol::RepoArg;
 use crate::setup::{self, say, Out};
@@ -1417,7 +1418,9 @@ pub async fn ws_rm(
             let host = host.clone();
             let space = space.clone();
             let id = r.id.clone();
-            stops.push(tokio::spawn(async move { host.stop(&space, &id).await }));
+            stops.push(tokio::spawn(async move {
+                host.stop_for(&space, &id, true).await
+            }));
         }
         for s in stops {
             let _ = s.await;
@@ -1468,8 +1471,17 @@ pub async fn ws_rm(
             .unwrap_or_default();
         for b in bots {
             let text = format!("workspace {slug} of {pname} was deleted by {caller}");
-            if let Err(e) = host.message_bot(&b, &text).await {
-                paths::log(&format!("not told bot {b} about deleting {slug}: {e:#}"));
+            let told = async {
+                let bot = space::find_bot_space(&config::load_user()?, &b)?;
+                let draft = Draft::from_docket(text);
+                host.message_bot(&bot, &bot.label(), &draft).await
+            };
+            match told.await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    paths::log(&format!("bot {b} hears later about deleting {slug}: {e:#}"))
+                }
+                Err(e) => paths::log(&format!("not told bot {b} about deleting {slug}: {e:#}")),
             }
         }
     }

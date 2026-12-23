@@ -137,7 +137,7 @@ fn events_and_snapshots_follow_a_session() {
         snapshot_with(&id, |s| s["activity"] == "idle"),
     );
 
-    e.dk(&["session", "send", &id, "sleep 1"]).ok();
+    e.dk(&["send", &id, "sleep 1"]).ok();
     w.wait_for(
         "working",
         snapshot_with(&id, |s| s["activity"] == "working"),
@@ -147,7 +147,7 @@ fn events_and_snapshots_follow_a_session() {
         snapshot_with(&id, |s| s["activity"] == "idle"),
     );
 
-    e.dk(&["session", "send", &id, "permission"]).ok();
+    e.dk(&["send", &id, "permission"]).ok();
     let ev = w.wait_for("session.waiting", |v| {
         v["type"] == "event" && v["event"]["event"] == "session.waiting"
     });
@@ -259,7 +259,7 @@ fn the_snapshot_gives_each_available_project_its_sessions() {
     // An unavailable project has none, even with a session still running there.
     let gid = Env::id(&e.dk(&["session", "new", "project:gone"]));
     std::fs::remove_file(gone.join("docket.toml")).unwrap();
-    e.dk(&["session", "send", &gid, "hi"]).ok();
+    e.dk(&["send", &gid, "hi"]).ok();
     let snap = w.wait_for("gone unavailable", |v| {
         v["type"] == "snapshot" && v["snapshot"]["projects"][1]["available"] == false
     });

@@ -46,8 +46,7 @@ fn a_session_shows_the_model_its_agent_reports_and_its_launcher() {
     );
     assert_eq!(s["launcher"][0], e.launcher().display().to_string());
     // From a config_option_update, with the name found inside an option group.
-    e.dk_in(&p, &["session", "send", &id, "model fake/large"])
-        .ok();
+    e.dk_in(&p, &["send", &id, "model fake/large"]).ok();
     e.dk_in(&p, &["session", "wait", &id]).ok();
     assert_eq!(
         session_in(&e, &id)["model"],
