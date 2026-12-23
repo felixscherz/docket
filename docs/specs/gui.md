@@ -1,6 +1,6 @@
 # The GUI: `dk-web`
 
-Status: Accepted (revision 4; revision 1 and the chat additions of revision 3 are implemented)
+Status: Accepted (revision 5; everything but the operations marked "Proposed" is implemented)
 Date: 2026-12-19, revised the same day after the first test drive (see Changes)
 
 A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
@@ -87,10 +87,10 @@ A new streaming operation on the socket, and a CLI command over it.
   {
     "bots": [
       { "name": "po", "path": "/…/bots/po", "project": "/…/acme", "main": "3f9a1c2b7d10",
-        "status": "ok", "sessions": [ SESSION, … ] }
+        "status": "ok", "icon": ICON, "sessions": [ SESSION, … ] }
     ],
     "projects": [
-      { "path": "/…/acme", "name": "acme", "available": true,
+      { "path": "/…/acme", "name": "acme", "available": true, "icon": ICON,
         "workspaces": [
           { "slug": "acme-7042", "title": "…", "state": "active", "created_by": "bot:po",
             "repos": { "api": { "checkout": "api", "branch": "acme-7042" } }, "sessions": [ SESSION, … ] }
@@ -99,7 +99,7 @@ A new streaming operation on the socket, and a CLI command over it.
   }
   ```
 
-  `SESSION` is the object the `session_ls` operation gives for a session (`id`, `handle`, `harness`, `started_by`,
+  `ICON` is the resolved icon ([icons.md](icons.md)). `SESSION` is the object the `session_ls` operation gives for a session (`id`, `handle`, `harness`, `started_by`,
   `state`, `activity`, `space`, `main`, `model`, `launcher`), plus `request`: the open request as
   `{"rid", "method", "params"}`, or `null`. `model` is the model the session's agent last reported, as
   `{"id", "name"}`, or `null` (see "Harness and model"); `launcher` is the `acp` command the session was started with.
@@ -133,6 +133,8 @@ A new streaming operation on the socket, and a CLI command over it.
   line to `dk serve`. When `dk serve` closes the connection, `dk-web` closes the WebSocket; when the page closes the
   WebSocket, `dk-web` closes the connection. When `dk serve` is not reachable, `dk-web` sends
   `{"type": "fatal", "message": "dk serve is not running; start it with dk serve"}` and closes.
+- `GET /api/icon?space=<space>&v=<token>`: the image of a bot's or project's icon, from `icon_read`, with the headers
+  [icons.md](icons.md) gives.
 - `dk-web` forwards every operation; it holds no state about sessions.
 
 ### Security (NORMATIVE)
@@ -204,7 +206,10 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   sidebar on hover, send `session_stop`, so the session becomes `ended`, leaves the sidebar, and its tab closes.
   When its `activity` is `working` or `waiting`, the page asks first, since the turn or the request is lost.
   A bot's main session has no "Done"; "Clear" replaces it. A failure shows the core's error where I clicked.
-- **Bots.** "Start" (`bot_start`) when it has no main session, and "Clear" (`bot_clear`).
+- **Bots.** "Start" (`bot_start`) when it has no main session, and "Clear" (`bot_clear`), which asks first.
+- **Icons, the chat header and row buttons** are in [icons.md](icons.md), "The page": every bot and project has an
+  icon, a chat's header says where it is and its session's state, and a row shows its buttons only while hovered,
+  focused from the keyboard or active.
 - **Project details.** A tab with what `project_show` gives: the folder, `docket.toml` (its path and text), the
   inventory entry and the user configuration it is in, each repository from `docket.toml` with its path, remote,
   base, forge, checkout path and whether it is cloned, the number of workspaces, and the harnesses with their
@@ -227,14 +232,16 @@ built yet; the rest is built.
 | `session_ls`, `session_read`, `session_wait`, `session_send` | `dk session ls/read/wait/send` | not as such: the sidebar and the chat show and send the same |
 | `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
 | `session_export` | `dk session export` | no: an export is a file for scripts |
-| `bot_start`, `bot_clear` | `dk bot start/clear` | "Start" and "Clear" on a bot |
+| `bot_start`, `bot_clear` | `dk bot start/clear` | "Start" and "Clear" on a bot; "Clear" asks first |
+| `icon_show`, `icon_read` | `dk bot icon`, `dk project icon` | the icons, and the settings in the project tab ([icons.md](icons.md)) |
+| `icon_set` | `dk bot icon`, `dk project icon` with flags | no: from the CLI for now |
 | `bot_new` | `dk bot new` | Proposed: "New bot" under Bots: a name, a folder, a project and a harness (optional) |
 | `bot_add`, `bot_rm`, `bot_ls` | `dk bot add/rm/ls` | no: rare, and `bot_rm` is better done where its folder is |
 | `project_ls` | `dk project ls` | the sidebar (from `watch`) |
 | `project_show` | `dk project show` | the project tab |
 | `init` | `dk init` | no: it starts from a folder on disk |
 | `repo_add` | `dk repo add` | Proposed: "Add repository" in the project tab: a URL |
-| `harness_ls` | `dk harness ls` | the harness list in "New session" and the project tab |
+| `harness_ls` | `dk harness ls` | the harness list in "New session", "New bot" and the project tab |
 | `ws_new` | `dk ws new` | "New workspace" on a project |
 | `ws_ls` | `dk ws ls` | the sidebar (from `watch`) |
 | `ws_add` | `dk ws add` | Proposed: "Add repositories" in the workspace tab |
@@ -247,7 +254,25 @@ built yet; the rest is built.
 
 Proposed with them: a **workspace tab**, opened by clicking a workspace: its slug, title, folder, who created it,
 its repositories with their checkout path, branch and base, its sessions, the end of `setup.log`, and the
-operations above. The spikes' operations
+operations above. How they work:
+
+- The workspace tab is read again (`ws_show`) each time it is shown and when the workspace's state or repositories
+  change. When the workspace cannot be read, it shows the core's error.
+- "Add repositories" shows in `active` and `setup_failed` only. It lists the project's cloned repositories that the
+  workspace does not have, each with an optional existing branch, and sends `ws_add` over `/api/stream`.
+- "Delete workspace" shows in every state. Its confirmation names the workspace's sessions and says that unpushed and
+  uncommitted work is lost; it does not count that work. When the workspace is deleted, its tab and the tabs of its
+  sessions and terminals close; when it fails, the core's error stays in the tab.
+- "Add repository" takes a URL and an optional name. The page refuses what is not a URL (no `://` and no
+  `user@host:path`), since the core would read it as a path from the home folder. `repo_add` answers with `exit` 1 and
+  the reason when a repository was not added, which the page shows as an error.
+- "New bot" takes a name and a folder, and optionally a project and a harness. A relative folder starts from the home
+  folder. The bot is not started, and its icon is set with `dk bot icon`.
+- NORMATIVE. `harness_ls` takes `user: true` (`dk harness ls --user`), not combined with a space or a project: the
+  harnesses of the user configuration and the built-in ones, with the user configuration's default. "New bot" offers
+  these, since a project's launchers do not start a bot's sessions.
+
+The spikes' operations
 (`pr_ls`, `term_*`) are in the GUI as their notes describe, outside this table.
 
 ### Failures (NORMATIVE)
@@ -299,6 +324,11 @@ None for this build.
 
 ## Changes
 
+- 2026-12-22, with [icons.md](icons.md), implemented: the snapshot's `icon`; `icon_show`, `icon_set` and `icon_read`;
+  `GET /api/icon`; the chat header, which takes over the state from the footer; quieter rows; "Clear" asks first.
+- 2026-12-22, revision 5, settled with me before building the proposed operations: how the workspace tab, "Add
+  repositories", "Delete workspace", "Add repository" and "New bot" work, and `harness_ls` with `user`. The status
+  now says what is built.
 - 2026-12-21, with [project-sessions.md](project-sessions.md), whose "The GUI" section changes this spec: the
   snapshot gives each available project its own `sessions`; the sidebar lists them under the project, above its
   workspaces, with the project row showing their activity; the project tab has "New session", sending

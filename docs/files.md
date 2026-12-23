@@ -48,7 +48,7 @@ on stdin.
 ## Project: `<project>/docket.toml` and `<project>/.docket/`
 
 `docket.toml`'s settings are in [specs/projects.md](specs/projects.md), "`docket.toml`": the top-level `harness`,
-`workspaces`, `setup`, `forge`, `[launchers]`, `[[on]]` and `[[before_delete]]`, and a `[repos.<name>]` table per
+`workspaces`, `setup`, `forge`, `[launchers]`, `[[on]]`, `[[before_delete]]` and `[icon]` ([specs/icons.md](specs/icons.md)), and a `[repos.<name>]` table per
 repository with `path`, `url`, `base`, `checkout`, `include` and `forge`. Any other setting makes the project
 unreadable.
 
@@ -90,6 +90,9 @@ base_commit = "…"
 ## Other files
 
 - `<bot>/.docket/main`: the main session's ID.
+- `<bot>/icon.<ext>`, `<project>/icon.<ext>`: an icon image copied in by `dk bot icon --image`, `dk project icon --image`
+  or `dk bot new --image`; `<ext>` is `png`, `jpg`, `gif`, `webp` or `svg`. While it is written, `.docket/icon.new`
+  and `.docket/icon.old` hold the new image and the one it replaces.
 - `<space>/.docket/lock`, `<project>/.docket/lock`: lock files for `flock`; their content is empty.
 - `<workspace>/.docket/removing`: written by `dk ws rm` before it removes worktrees, so a rerun after a failed
   removal goes on from there instead of stopping sessions, exporting and running hooks again.

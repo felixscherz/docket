@@ -3,6 +3,7 @@
 use crate::config::{self, UserConfig};
 use crate::events;
 use crate::host::{self, Answer, Host, PromptEnd, Push};
+use crate::icon;
 use crate::inventory::{self, BotStatus};
 use crate::paths;
 use crate::protocol::{AttachMsg, Ctx, Request, TermMsg};
@@ -146,6 +147,12 @@ enum Reply {
     Exit(Value, i32),
 }
 
+fn folder_name(dir: &Path) -> String {
+    dir.file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
 fn data(v: impl Into<Value>) -> Result<Reply> {
     Ok(Reply::Data(v.into()))
 }
@@ -260,7 +267,44 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             name,
             project,
             harness,
-        } => data(bot_new(&path, &name, project, harness, ctx).await?),
+            color,
+            text,
+            image,
+        } => {
+            let icon = icon::Change {
+                color,
+                text,
+                image,
+                clear: Vec::new(),
+            };
+            data(bot_new(&path, &name, project, harness, icon, ctx).await?)
+        }
+        Request::IconShow { space } => {
+            let sp = icon_space(&space, ctx)?;
+            let (owner, icon) = icon_of(&sp)?;
+            data(icon::show(&sp.dir, owner, &sp.name, icon.as_ref()))
+        }
+        Request::IconRead { space } => {
+            let sp = icon_space(&space, ctx)?;
+            let (owner, icon) = icon_of(&sp)?;
+            data(icon::read(&sp.dir, owner, icon.as_ref())?)
+        }
+        Request::IconSet {
+            space,
+            color,
+            text,
+            image,
+            clear,
+        } => {
+            let change = icon::Change {
+                color,
+                text,
+                image,
+                clear,
+            };
+            let sp = icon_space(&space, ctx)?;
+            data(icon_set(&sp, change, ctx).await?)
+        }
         Request::BotAdd { path } => {
             let dir = paths::absolute(&ctx.cwd, Path::new(&path));
             let b = config::load_bot(&dir)?;
@@ -645,6 +689,7 @@ async fn bot_new(
     name: &str,
     project: Option<String>,
     harness: Option<String>,
+    icon: icon::Change,
     ctx: &Ctx,
 ) -> Result<String> {
     let dir = paths::absolute(&ctx.cwd, Path::new(path));
@@ -658,6 +703,7 @@ async fn bot_new(
     if inventory::find_bot(&cfg, &name).is_ok() {
         bail!("a bot named {name} is already in the inventory");
     }
+    let icon = icon::check(&dir, icon::Owner::Bot, icon, &ctx.cwd)?;
     let result: Result<()> = (|| {
         std::fs::create_dir_all(dir.join("memory"))?;
         let mut toml = format!("name = {:?}\n", name);
@@ -667,7 +713,7 @@ async fn bot_new(
         if let Some(h) = &harness {
             toml.push_str(&format!("harness = {:?}\n", h));
         }
-        std::fs::write(dir.join("bot.toml"), toml)?;
+        icon::write(&dir, "bot.toml", &toml, None, &icon)?;
         std::fs::write(dir.join("AGENTS.md"), starter_agents_md(&name))?;
         std::os::unix::fs::symlink("AGENTS.md", dir.join("CLAUDE.md"))?;
         std::fs::write(dir.join(".gitignore"), ".docket/\n")?;
@@ -699,6 +745,44 @@ async fn bot_new(
     Ok(format!("created bot {name} in {}", dir.display()))
 }
 
+/// The bot or project an icon request names.
+fn icon_space(space: &str, ctx: &Ctx) -> Result<Space> {
+    if !space.starts_with("bot:") && !space.starts_with("project:") {
+        bail!("icons are for bots and projects: name bot:<name> or project:<name|path>");
+    }
+    space::parse_space(&user()?, space, None, &ctx.cwd)
+}
+
+/// A bot's or project's `icon` setting; none for a project whose `docket.toml` cannot be read.
+fn icon_of(sp: &Space) -> Result<(icon::Owner, Option<toml::Value>)> {
+    Ok(match sp.kind {
+        Kind::Bot => (icon::Owner::Bot, config::load_bot(&sp.dir)?.icon),
+        _ => (
+            icon::Owner::Project,
+            config::load_project(&sp.dir).ok().and_then(|p| p.icon),
+        ),
+    })
+}
+
+/// `icon_set`: check, then write under the space's lock; what `icon_show` gives afterwards.
+async fn icon_set(sp: &Space, change: icon::Change, ctx: &Ctx) -> Result<Value> {
+    let _l = host::lock_space(sp).await?;
+    let (owner, file) = match sp.kind {
+        Kind::Bot => (icon::Owner::Bot, "bot.toml"),
+        _ => (icon::Owner::Project, "docket.toml"),
+    };
+    let text = std::fs::read_to_string(sp.dir.join(file))?;
+    let current = match owner {
+        icon::Owner::Bot => config::load_bot(&sp.dir)?.icon,
+        icon::Owner::Project => config::load_project(&sp.dir)?.icon,
+    };
+    let change = icon::check(&sp.dir, owner, change, &ctx.cwd)?;
+    icon::write(&sp.dir, file, &text, current.as_ref(), &change)?;
+    events::changed();
+    let (_, icon) = icon_of(sp)?;
+    Ok(icon::show(&sp.dir, owner, &sp.name, icon.as_ref()))
+}
+
 fn starter_agents_md(name: &str) -> String {
     format!(
         "# {name}\n\n\
@@ -716,11 +800,7 @@ fn project_ls() -> Result<Value> {
     let cfg = user()?;
     let mut out = Vec::new();
     for p in inventory::projects(&cfg) {
-        let name = p
-            .path
-            .file_name()
-            .map(|f| f.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let name = folder_name(&p.path);
         if !p.available {
             out.push(json!({"name": name, "path": p.path, "status": "missing", "reason": "no docket.toml"}));
             continue;
@@ -1209,7 +1289,12 @@ async fn snapshot(host: &Arc<Host>) -> Value {
     let ids = host::session_ids(&cfg);
     let mut bots = Vec::new();
     for b in inventory::bots(&cfg) {
-        bots.push(match b.status {
+        // A bot that is not available has the default icon of its folder's name (docs/specs/icons.md).
+        let icon = match &b.status {
+            BotStatus::Ok(c) => icon::resolve(&b.path, icon::Owner::Bot, &c.name, c.icon.as_ref()),
+            _ => icon::resolve(&b.path, icon::Owner::Bot, &folder_name(&b.path), None),
+        };
+        let mut bot = match b.status {
             BotStatus::Ok(c) => {
                 let sp = space::bot_space(&cfg, &b.path, &c);
                 json!({"name": c.name, "path": b.path, "project": c.project, "main": sp.main_session(),
@@ -1220,18 +1305,18 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                 json!({"path": b.path, "status": "unavailable", "reason": why, "sessions": []})
             }
             BotStatus::Conflict(paths) => {
-                let name = config::load_bot(&b.path).map(|c| c.name).unwrap_or_default();
+                let name = config::load_bot(&b.path)
+                    .map(|c| c.name)
+                    .unwrap_or_default();
                 json!({"name": name, "path": b.path, "status": "conflict", "reason": paths, "sessions": []})
             }
-        });
+        };
+        bot["icon"] = icon;
+        bots.push(bot);
     }
     let mut projects = Vec::new();
     for p in inventory::projects(&cfg) {
-        let name = p
-            .path
-            .file_name()
-            .map(|f| f.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let name = folder_name(&p.path);
         let mut list = Vec::new();
         // The project's own sessions; an unavailable project has none (docs/specs/project-sessions.md).
         let mut own = Vec::new();
@@ -1249,8 +1334,10 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                 });
             }
         }
+        let icon = config::load_project(&p.path).ok().and_then(|pc| pc.icon);
+        let icon = icon::resolve(&p.path, icon::Owner::Project, &name, icon.as_ref());
         projects.push(
-            json!({"path": p.path, "name": name, "available": p.available, "sessions": own,
+            json!({"path": p.path, "name": name, "available": p.available, "icon": icon, "sessions": own,
                 "workspaces": list}),
         );
     }

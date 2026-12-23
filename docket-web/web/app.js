@@ -1,7 +1,7 @@
 // docket's GUI (docs/specs/gui.md). Everything goes through dk-web's bridge to dk serve:
 // POST /api/op for one request, a WebSocket on /api/stream for `watch` and `attach`.
 
-import { html, render, useState, useEffect, useRef, useMemo } from '/vendor/preact-htm.js';
+import { html, render, createContext, useContext, useState, useEffect, useRef, useMemo } from '/vendor/preact-htm.js';
 import { marked } from '/vendor/marked.js';
 import DOMPurify from '/vendor/purify.js';
 
@@ -91,6 +91,53 @@ function Activity({ activity }) {
   return html`<span class="act"></span>`;
 }
 
+// ---------- icons (docs/specs/icons.md) ----------
+
+// The bots and projects of the last snapshot, for icons far from the sidebar.
+const Snap = createContext(null);
+
+function luminance(hex) {
+  const c = [1, 3, 5].map((i) => {
+    const x = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+}
+// White when it reaches 4.5:1 against the colour, else white or black, whichever contrasts more.
+function textOn(hex) {
+  const l = luminance(hex) + 0.05;
+  const white = 1.05 / l;
+  return white >= 4.5 || white >= l / 0.05 ? '#fff' : '#000';
+}
+
+// Whose icon to draw, from a snapshot's bot or project.
+const botOwner = (b) => ({ kind: 'bot', space: `bot:${b.name}`, name: b.name || b.path, icon: b.icon });
+const projectOwner = (p) => ({ kind: 'project', space: `project:${p.path}`, name: p.name, icon: p.icon });
+const findBot = (snap, name) => (snap?.bots || []).find((b) => b.name === name && b.status === 'ok');
+const findProject = (snap, path) => (snap?.projects || []).find((p) => p.path === path);
+
+function Icon({ owner, size, title }) {
+  const [broken, setBroken] = useState(null); // the token of an image that did not load
+  const icon = owner?.icon;
+  if (!icon) return null;
+  const hint = [title, icon.problem].filter(Boolean).join('\n');
+  return html`<span class=${`icon ${owner.kind}`} title=${hint || null} data-testid="icon"
+      style=${{ '--size': `${size}px`, background: icon.color, color: textOn(icon.color) }}>
+    ${icon.image && broken !== icon.image
+      ? html`<img alt="" draggable=${false} onError=${() => setBroken(icon.image)}
+          src=${`/api/icon?space=${encodeURIComponent(owner.space)}&v=${icon.image}`} />`
+      : html`<span class="t">${icon.text}</span>`}
+    ${icon.problem && html`<span class="dot" data-testid="icon-problem"></span>`}
+  </span>`;
+}
+
+// Who created or started something: a bot's icon, or the text.
+function By({ who }) {
+  const snap = useContext(Snap);
+  const bot = who?.startsWith('bot:') && findBot(snap, who.slice(4));
+  return bot ? html`<${Icon} owner=${botOwner(bot)} size=${13} title=${who} />` : who;
+}
+
 function StateTag({ state }) {
   return ['interrupted', 'error', 'handed_over'].includes(state)
     ? html`<span class="state">${state.replace('_', ' ')}</span>`
@@ -107,17 +154,19 @@ function requestSummary(r) {
   return `Question: ${r.params?.message || ''}`;
 }
 
-// Every session in a snapshot, by ID, with where it is.
+// Every session in a snapshot, by ID, with where it is (`where`, for the chat header) and whose icon it has.
 function indexSessions(snap) {
   const map = {};
   if (!snap) return map;
   for (const b of snap.bots || []) {
-    for (const s of b.sessions || []) map[s.id] = { ...s, bot: b.name, title: s.main ? b.name : `${b.name} · ${s.handle}` };
+    for (const s of b.sessions || []) map[s.id] = { ...s, bot: b.name, owner: botOwner(b), where: [b.name, s.handle], title: s.main ? b.name : `${b.name} · ${s.handle}` };
   }
   for (const p of snap.projects || []) {
-    for (const s of p.sessions || []) map[s.id] = { ...s, project: p.path, title: `${p.name} · ${s.handle}` };
+    for (const s of p.sessions || []) map[s.id] = { ...s, project: p.path, owner: projectOwner(p), where: [p.name, s.handle], title: `${p.name} · ${s.handle}` };
     for (const w of p.workspaces || []) {
-      for (const s of w.sessions || []) map[s.id] = { ...s, project: p.path, slug: w.slug, title: `${w.slug} · ${s.handle}` };
+      for (const s of w.sessions || []) {
+        map[s.id] = { ...s, project: p.path, slug: w.slug, owner: projectOwner(p), where: [p.name, w.slug, s.handle], title: `${w.slug} · ${s.handle}` };
+      }
     }
   }
   return map;
@@ -128,11 +177,11 @@ function indexTerminals(snap) {
   const map = {};
   if (!snap) return map;
   for (const b of snap.bots || []) {
-    for (const t of b.terminals || []) map[`term:${t.id}`] = { ...t, title: `${b.name} · terminal` };
+    for (const t of b.terminals || []) map[`term:${t.id}`] = { ...t, owner: botOwner(b), title: `${b.name} · terminal` };
   }
   for (const p of snap.projects || []) {
     for (const w of p.workspaces || []) {
-      for (const t of w.terminals || []) map[`term:${t.id}`] = { ...t, title: `${w.slug} · terminal` };
+      for (const t of w.terminals || []) map[`term:${t.id}`] = { ...t, owner: projectOwner(p), title: `${w.slug} · terminal` };
     }
   }
   return map;
@@ -218,7 +267,9 @@ function App() {
   const up = conn === 'up';
   const banner = conn === 'login' ? LOGIN : conn === 'down' ? NOT_RUNNING : '';
 
-  return html`
+  const projectOf = (k) => { const p = findProject(snap, k.slice(8)); return p && projectOwner(p); };
+
+  return html`<${Snap.Provider} value=${snap}>
     <div class="layout">
       <div class="banner" data-testid="banner">${banner}</div>
       <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needs.length + notices.length} up=${up} />
@@ -227,9 +278,9 @@ function App() {
           ${tabs.map((k) => html`
             <div class=${`tab ${k === active ? 'active' : ''}`} onClick=${() => setActive(k)} key=${k} data-testid="tab">
               ${k === 'needs' ? 'Needs you'
-                : isTerm(k) ? html`<span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${k.slice(5)}`}`
-                : isProject(k) ? html`<span class="termicon">▤</span> ${k.slice(8).split('/').pop()}`
-                : html`<${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || k.slice(0, 8)}`}
+                : isTerm(k) ? html`<${Icon} owner=${terminals[k]?.owner} size=${15} /> <span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${k.slice(5)}`}`
+                : isProject(k) ? html`<${Icon} owner=${projectOf(k)} size=${15} /> ${k.slice(8).split('/').pop()}`
+                : html`<${Icon} owner=${sessions[k]?.owner} size=${15} /> <${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || k.slice(0, 8)}`}
               <span class="x" title="Close" onClick=${(e) => { e.stopPropagation(); close(k); }}>×</span>
             </div>`)}
         </div>
@@ -247,7 +298,7 @@ function App() {
             </div>`)}
         </div>
       </div>
-    </div>`;
+    </div><//>`;
 }
 
 // ---------- sidebar ----------
@@ -273,10 +324,11 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
           <div class=${`row l1 ${active === `project:${p.path}` ? 'active' : ''}`} title=${p.path} data-testid=${`project-${p.name}`}
               onClick=${() => open(`project:${p.path}`)}>
             ${p.available && html`<${Activity} activity=${busiest(p.sessions || [])} />`}
+            <${Icon} owner=${projectOwner(p)} size=${18} />
             <span class="name">${p.name}</span>
             ${!p.available && html`<span class="meta">unavailable</span>`}
-            ${p.available && html`<button class="mini" disabled=${!up} title="New workspace" data-testid="new-workspace-button"
-                onClick=${(e) => { e.stopPropagation(); setForm(form === `ws:${p.path}` ? null : `ws:${p.path}`); }}>+</button>`}
+            ${p.available && html`<span class="acts"><button class="mini" disabled=${!up} title="New workspace" data-testid="new-workspace-button"
+                onClick=${(e) => { e.stopPropagation(); setForm(form === `ws:${p.path}` ? null : `ws:${p.path}`); }}>+</button></span>`}
           </div>
           ${form === `ws:${p.path}` && html`<${NewWorkspace} project=${p.path} up=${up} done=${() => setForm(null)} />`}
           ${(p.sessions || []).map((s) => html`<${SessionRow} s=${s} cls="l2" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
@@ -287,9 +339,10 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
                 <span class="name">${w.slug}</span>
                 ${w.state !== 'active' && html`<span class=${`meta ws-state ${w.state}`} data-testid="ws-state"
                     title=${WS_STATE_TITLE[w.state] || ''}>${w.state.replace('_', ' ')}</span>`}
-                ${startsIn(w.state) && html`<${TermButton} req=${{ space: w.slug, project: p.path }} up=${up} open=${open} />`}
-                ${startsIn(w.state) && html`<button class="mini" disabled=${!up} title="New session"
-                    onClick=${() => setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`)}>+</button>`}
+                ${w.created_by?.startsWith('bot:') && html`<span class="meta"><${By} who=${w.created_by} /></span>`}
+                ${startsIn(w.state) && html`<span class="acts"><${TermButton} req=${{ space: w.slug, project: p.path }} up=${up} open=${open} />
+                  <button class="mini" disabled=${!up} title="New session"
+                    onClick=${() => setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`)}>+</button></span>`}
               </div>
               <${Prs} prs=${w.prs} />
               ${form === `${p.path}/${w.slug}` && html`<${NewSession} project=${p.path} slug=${w.slug} up=${up}
@@ -316,17 +369,26 @@ function SessionRow({ s, cls, active, open, close, up, label }) {
       <${Activity} activity=${s.activity} />
       <span class="name">${label || s.handle}</span>
       <${StateTag} state=${s.state} />
-      <span class="meta">${s.harness} · ${s.started_by}</span>
-      ${canFinish(s) && html`<button class="mini done" disabled=${!up || busy} title="Done: end this session"
-          onClick=${done} data-testid="session-done">✓</button>`}
+      <span class="meta">${s.harness} · <${By} who=${s.started_by} /></span>
+      ${canFinish(s) && html`<span class="acts"><button class="mini" disabled=${!up || busy} title="Done: end this session"
+          onClick=${done} data-testid="session-done">✓</button></span>`}
     </div>`;
 }
 
 function BotRows({ b, active, open, close, up, formOpen, toggleForm, closeForm }) {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  // "Clear" asks first; leaving the row, with the pointer and with the focus, takes the question back.
+  const [asking, setAsking] = useState(false);
+  const row = useRef(null);
+  const no = useRef(null);
+  useEffect(() => { if (asking) no.current?.focus(); }, [asking]);
+  const left = () => setTimeout(() => {
+    const el = row.current;
+    if (!el || !(el.matches(':hover') || el.contains(document.activeElement))) setAsking(false);
+  });
   if (b.status !== 'ok') {
-    return html`<div class="row l1" title=${JSON.stringify(b.reason)}><span class="name">${b.name || b.path}</span><span class="meta">${b.status}</span></div>`;
+    return html`<div class="row l1" title=${JSON.stringify(b.reason)}><${Activity} /><${Icon} owner=${botOwner(b)} size=${18} /><span class="name">${b.name || b.path}</span><span class="meta">${b.status}</span></div>`;
   }
   const main = b.sessions.find((s) => s.main);
   const act = async (req) => {
@@ -337,15 +399,22 @@ function BotRows({ b, active, open, close, up, formOpen, toggleForm, closeForm }
   };
   return html`
     <div>
-      <div class=${`row l1 ${main && active === main.id ? 'active' : ''}`} onClick=${() => main && open(main.id)} title=${b.path} data-testid=${`bot-${b.name}`}>
+      <div class=${`row l1 ${main && active === main.id ? 'active' : ''}`} onClick=${() => main && open(main.id)} title=${b.path} data-testid=${`bot-${b.name}`}
+          ref=${row} onMouseLeave=${() => setAsking(false)} onfocusout=${left}>
         <${Activity} activity=${busiest(b.sessions)} />
+        <${Icon} owner=${botOwner(b)} size=${18} />
         <span class="name">${b.name}</span>
+        <span class=${`acts ${asking ? 'asking' : ''}`}>${asking ? html`
+          <span data-testid="clear-question">Clear main session?</span>
+          <button class="mini" disabled=${!up || busy}
+              onClick=${(e) => { e.stopPropagation(); setAsking(false); act({ op: 'bot_clear', name: b.name }); }}>Yes</button>
+          <button class="mini" ref=${no} onClick=${(e) => { e.stopPropagation(); setAsking(false); }}>No</button>` : html`
         ${!main && html`<button class="mini" disabled=${!up || busy} onClick=${(e) => { e.stopPropagation(); act({ op: 'bot_start', name: b.name }); }}>Start</button>`}
         ${main && html`<button class="mini" disabled=${!up || busy} title="Start a new main session"
-            onClick=${(e) => { e.stopPropagation(); act({ op: 'bot_clear', name: b.name }); }}>Clear</button>`}
+            onClick=${(e) => { e.stopPropagation(); setAsking(true); }}>Clear</button>`}
         <${TermButton} req=${{ space: `bot:${b.name}` }} up=${up} open=${open} />
         <button class="mini" disabled=${!up} title="New session with this bot" data-testid="new-bot-session"
-            onClick=${(e) => { e.stopPropagation(); toggleForm(); }}>+</button>
+            onClick=${(e) => { e.stopPropagation(); toggleForm(); }}>+</button>`}</span>
       </div>
       ${err && html`<div class="row l2 state">${err}</div>`}
       ${formOpen && html`<${NewSession} space=${`bot:${b.name}`} main=${main?.id} up=${up}
@@ -616,19 +685,23 @@ function ProjectView({ path, up, visible, open }) {
   const [info, setInfo] = useState(null);
   const [err, setErr] = useState('');
   const [newSession, setNewSession] = useState(false);
+  const [icon, setIcon] = useState(null);
   const load = async () => {
-    const r = await op({ op: 'project_show', project: path });
+    const [r, i] = await Promise.all([op({ op: 'project_show', project: path }), op({ op: 'icon_show', space: `project:${path}` })]);
     if (r.ok) { setInfo(r.data); setErr(''); } else setErr(r.error);
+    if (i.ok) setIcon(i.data);
   };
   // Configuration is re-read on every use, so show it fresh each time the tab is shown.
-  useEffect(() => { if (visible && up) load(); }, [path, visible, up]);
+  const project = findProject(useContext(Snap), path);
+  const drawn = JSON.stringify(project?.icon);
+  useEffect(() => { if (visible && up) load(); }, [path, visible, up, drawn]);
   if (err) return html`<div class="empty state">${err}</div>`;
   if (!info) return html`<div class="empty">Loading…</div>`;
   // An unreadable project has no harnesses to show.
   const hs = info.harnesses || { default: '—', harnesses: [] };
   return html`
     <div class="details" data-testid="project-view">
-      <h2>${info.name} <button class="mini" onClick=${load} title="Read the configuration again">Reload</button>
+      <h2>${project && html`<${Icon} owner=${projectOwner(project)} size=${40} />`} ${info.name} <button class="mini" onClick=${load} title="Read the configuration again">Reload</button>
         <button class="mini" disabled=${!up} onClick=${() => setNewSession(!newSession)} data-testid="new-project-session"
             title="A session in the project folder">New session</button></h2>
       ${newSession && html`<${NewSession} space=${`project:${info.path}`} up=${up}
@@ -640,6 +713,10 @@ function ProjectView({ path, up, visible, open }) {
         <tr><th>Workspaces folder</th><td><code>${info.workspaces_dir || '—'}</code></td></tr>
         <tr><th>Setup</th><td>${info.setup ? html`<code>${info.setup}</code>` : '—'}</td></tr>
         ${info.unreadable && html`<tr><th>Unreadable</th><td class="state" data-testid="project-unreadable">${info.unreadable}</td></tr>`}
+        ${icon && html`<tr><th>Icon</th><td data-testid="project-icon">
+          ${['color', 'text', 'image'].map((k) => html`<div key=${k}>${k} ${icon.settings[k] === null ? (k === 'image' ? 'none' : 'default') : html`<code>${String(icon.settings[k])}</code>`}</div>`)}
+          ${icon.icon.problem && html`<div class="state">${icon.icon.problem}</div>`}
+          <div class="hint">Set it with <code>dk project icon ${info.name} --color … --text … --image …</code></div></td></tr>`}
         <tr><th>Default harness</th><td data-testid="project-harness">${hs.default}</td></tr>
       </table>
       <h3>Harnesses</h3>
@@ -667,6 +744,12 @@ function ProjectView({ path, up, visible, open }) {
 // ---------- needs you ----------
 
 function Needs({ needs, notices, open, dismiss }) {
+  const snap = useContext(Snap);
+  const ownerOf = (space) => {
+    const bot = space?.kind === 'bot' && findBot(snap, space.name);
+    const project = space && space.kind !== 'bot' && findProject(snap, space.kind === 'project' ? space.dir : space.project);
+    return bot ? botOwner(bot) : project ? projectOwner(project) : null;
+  };
   if (needs.length === 0 && notices.length === 0) {
     return html`<div class="empty">Nothing needs you.</div>`;
   }
@@ -674,14 +757,16 @@ function Needs({ needs, notices, open, dismiss }) {
     <div class="needs-list">
       ${needs.map((s) => html`
         <div class="entry" onClick=${() => open(s.id)} key=${s.id} data-testid="needs-entry">
-          <div class="where">${s.title} · ${s.harness}</div>
-          <div class="what">${requestSummary(s.request)}</div>
+          <${Icon} owner=${s.owner} size=${28} />
+          <div class="body"><div class="where">${s.title} · ${s.harness}</div>
+          <div class="what">${requestSummary(s.request)}</div></div>
         </div>`)}
       ${notices.map((n) => html`
         <div class="entry" key=${n.key} data-testid="notice">
-          <span class="actions"><button class="mini" onClick=${() => dismiss(n.key)}>Dismiss</button></span>
-          <div class="where">${n.from || 'notify'}${n.space ? ` · ${n.space.name}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
-          <div class="what">${n.text}</div>
+          <${Icon} owner=${ownerOf(n.space)} size=${28} />
+          <div class="body"><div class="where">${n.from || 'notify'}${n.space ? ` · ${n.space.name}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
+          <div class="what">${n.text}</div></div>
+          <button class="mini" onClick=${() => dismiss(n.key)}>Dismiss</button>
         </div>`)}
     </div>`;
 }
@@ -907,6 +992,10 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
   }, [items]);
 
   const st = info?.state || state;
+  // A session that ended has left the snapshot: its header keeps saying where it was.
+  const last = useRef(null);
+  if (info) last.current = info;
+  const at = info || last.current;
   const readOnly = READ_ONLY[st] || '';
   const canSend = up && conn === 'up' && !READ_ONLY[st];
   const working = info?.activity === 'working';
@@ -950,7 +1039,14 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
   };
 
   if (fatal) return html`<div class="empty state">${fatal}</div>`;
+  const setIcon = !at ? '' : `Set with dk ${at.owner.kind} icon ${at.where[0]}`;
   return html`
+    <div class="chat-head" data-testid="chat-header">
+      <${Icon} owner=${at?.owner} size=${28} title=${setIcon} />
+      <span class="where" data-testid="chat-where">${at ? at.where.join(' › ') : id.slice(0, 8)}</span>
+      <span class="now" data-testid="chat-state"><${Activity} activity=${info?.activity} />
+        ${(st || '').replace('_', ' ')}${info?.activity && info.activity !== 'idle' ? ` · ${info.activity}` : ''}</span>
+    </div>
     <div class="chat" ref=${scroller} data-testid="chat">
       ${items.length === 0 && conn === 'up' && html`<div class="msg note">No messages yet.</div>`}
       ${items.map((it, n) => html`<${Item} it=${it} key=${n} sessionId=${id} up=${up} tools=${items}
@@ -975,8 +1071,8 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
         <button class="primary" disabled=${!canSend || !text.trim()} onClick=${send} data-testid="send">Send</button>
       </div>
       <div class="info" data-testid="chat-info" title=${(info?.launcher || []).join(' ')}>${info
-        ? html`<b>${info.harness}</b>${info.model ? html` · <b data-testid="chat-model">${modelName(info.model)}</b>` : ''} · started by ${info.started_by} · ${st}`
-        : st || ''}
+        ? html`<b>${info.harness}</b>${info.model ? html` · <b data-testid="chat-model">${modelName(info.model)}</b>` : ''} · started by ${info.started_by}`
+        : ''}
         ${canFinish(info) && html`<button class="mini done" disabled=${!up || finishing} title="End this session; it leaves the sidebar"
             onClick=${markDone} data-testid="done">Done</button>`}</div>
     </div>`;

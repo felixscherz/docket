@@ -10,6 +10,7 @@ pub mod fake_agent;
 pub mod forge;
 pub mod git;
 pub mod host;
+pub mod icon;
 pub mod inventory;
 pub mod names;
 pub mod paths;

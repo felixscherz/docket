@@ -2,7 +2,7 @@
 
 use crate::client::{request, request_exit, request_stream};
 use crate::protocol::{RepoArg, Request};
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 
@@ -108,6 +108,39 @@ enum ProjectCmd {
         /// A project name or path; the project around the current folder when left out.
         project: Option<String>,
     },
+    /// Show a project's icon, or set it with flags.
+    Icon {
+        /// A project name or path; the project around the current folder when left out.
+        project: Option<String>,
+        #[command(flatten)]
+        icon: IconArgs,
+    },
+}
+
+/// The flags of `dk bot icon` and `dk project icon` (docs/specs/icons.md).
+#[derive(clap::Args)]
+struct IconArgs {
+    /// red, orange, amber, olive, green, teal, sky, blue, violet, pink, or #rrggbb.
+    #[arg(long)]
+    color: Option<String>,
+    /// One or two characters.
+    #[arg(long)]
+    text: Option<String>,
+    /// An image; one outside the folder is copied to icon.<ext> in it.
+    #[arg(long)]
+    image: Option<String>,
+    /// Go back to the default colour.
+    #[arg(long)]
+    no_color: bool,
+    /// Go back to the default text.
+    #[arg(long)]
+    no_text: bool,
+    /// Remove the image setting; the file stays.
+    #[arg(long)]
+    no_image: bool,
+    /// Print JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
@@ -253,6 +286,21 @@ enum BotCmd {
         project: Option<String>,
         #[arg(long)]
         harness: Option<String>,
+        /// The icon's colour: red, orange, amber, olive, green, teal, sky, blue, violet, pink, or #rrggbb.
+        #[arg(long)]
+        color: Option<String>,
+        /// The icon's text: one or two characters.
+        #[arg(long)]
+        text: Option<String>,
+        /// The icon's image, copied into the bot's folder.
+        #[arg(long)]
+        image: Option<String>,
+    },
+    /// Show a bot's icon, or set it with flags.
+    Icon {
+        name: String,
+        #[command(flatten)]
+        icon: IconArgs,
     },
     /// Add an existing bot folder to the inventory.
     Add { path: String },
@@ -745,8 +793,78 @@ fn term(cmd: TermCmd) -> Result<i32> {
     }
 }
 
+/// `dk bot icon` and `dk project icon`: set what the flags say, if any, and print the icon.
+fn icon(space: String, args: IconArgs) -> Result<i32> {
+    let clear: Vec<String> = [
+        (args.no_color, "color"),
+        (args.no_text, "text"),
+        (args.no_image, "image"),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, k)| k.to_string())
+    .collect();
+    let (color, text, image) = (args.color, args.text, args.image);
+    let v = if color.is_none() && text.is_none() && image.is_none() && clear.is_empty() {
+        request(Request::IconShow { space })?
+    } else {
+        request(Request::IconSet {
+            space,
+            color,
+            text,
+            image,
+            clear,
+        })?
+    };
+    if args.json {
+        print_data(&v);
+        return Ok(0);
+    }
+    let from = |k: &str| {
+        if v["settings"][k].is_null() {
+            " (default)"
+        } else {
+            ""
+        }
+    };
+    let icon = &v["icon"];
+    println!(
+        "text   {}{}",
+        icon["text"].as_str().unwrap_or(""),
+        from("text")
+    );
+    println!(
+        "color  {}{}",
+        icon["color"].as_str().unwrap_or(""),
+        from("color")
+    );
+    let image = match &v["settings"]["image"] {
+        Value::Null => "-".to_string(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    println!("image  {image}");
+    if let Some(p) = icon["problem"].as_str() {
+        println!("problem: {p}");
+    }
+    Ok(0)
+}
+
 fn project(cmd: ProjectCmd) -> Result<i32> {
     match cmd {
+        ProjectCmd::Icon {
+            project,
+            icon: args,
+        } => {
+            let p = match project {
+                Some(p) => p,
+                None => crate::inventory::find_project_from(&std::env::current_dir()?)?
+                    .ok_or_else(|| anyhow!("no project; run it in a project or name one"))?
+                    .display()
+                    .to_string(),
+            };
+            icon(format!("project:{p}"), args)
+        }
         ProjectCmd::Show { project } => simple(Request::ProjectShow { project }),
         ProjectCmd::Ls => {
             let v = request(Request::ProjectLs)?;
@@ -801,12 +919,19 @@ fn bot(cmd: BotCmd) -> Result<i32> {
             name,
             project,
             harness,
+            color,
+            text,
+            image,
         } => simple(Request::BotNew {
             path,
             name,
             project,
             harness,
+            color,
+            text,
+            image,
         }),
+        BotCmd::Icon { name, icon: args } => icon(format!("bot:{name}"), args),
         BotCmd::Add { path } => simple(Request::BotAdd { path }),
         BotCmd::Ls => {
             let v = request(Request::BotLs)?;

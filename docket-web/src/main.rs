@@ -4,8 +4,8 @@
 use anyhow::{anyhow, bail, Context, Result};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -15,6 +15,7 @@ use docket::client::NOT_RUNNING;
 use docket::protocol::{self, Ctx};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -91,6 +92,7 @@ async fn run(cli: Cli) -> Result<()> {
             get(|axum::extract::Path(p): axum::extract::Path<String>| file_owned(p)),
         )
         .route("/api/op", post(op))
+        .route("/api/icon", get(icon))
         .route("/api/stream", get(stream))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app);
@@ -288,35 +290,88 @@ async fn op(State(app): State<Arc<App>>, body: String) -> Response {
             json!({"ok": false, "error": "a streaming operation goes to /api/stream"}),
         );
     }
+    match ask(&app, &req).await {
+        Ok(resp) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            resp,
+        )
+            .into_response(),
+        Err((status, error)) => json_response(status, json!({"ok": false, "error": error})),
+    }
+}
+
+/// Send one request to `dk serve` and return its response line, or the status and error to answer with.
+async fn ask(app: &App, req: &Value) -> Result<String, (StatusCode, &'static str)> {
+    let down = (StatusCode::SERVICE_UNAVAILABLE, NOT_RUNNING);
     let Ok(stream) = UnixStream::connect(&app.sock).await else {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"ok": false, "error": NOT_RUNNING}),
-        );
+        return Err(down);
     };
     let (r, mut w) = stream.into_split();
     let mut line = req.to_string();
     line.push('\n');
     if w.write_all(line.as_bytes()).await.is_err() {
-        return json_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"ok": false, "error": NOT_RUNNING}),
-        );
+        return Err(down);
     }
     let mut resp = String::new();
     let _ = BufReader::new(r).read_line(&mut resp).await;
     if resp.trim().is_empty() {
-        return json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({"ok": false, "error": "dk serve closed the connection"}),
+        return Err((StatusCode::BAD_GATEWAY, "dk serve closed the connection"));
+    }
+    Ok(resp.trim_end().to_string())
+}
+
+/// `GET /api/icon?space=<space>&v=<token>`: a bot's or project's icon image (docs/specs/icons.md). The headers keep
+/// an SVG from running script in this origin.
+async fn icon(State(app): State<Arc<App>>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let mut resp = match icon_image(&app, &q).await {
+        Ok(r) => r,
+        Err((status, error)) => (status, format!("{error}\n")).into_response(),
+    };
+    let h = resp.headers_mut();
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
+async fn icon_image(
+    app: &App,
+    q: &HashMap<String, String>,
+) -> Result<Response, (StatusCode, String)> {
+    use base64::Engine;
+    let space = q.get("space").map(String::as_str).unwrap_or_default();
+    let req = with_ctx(&json!({"op": "icon_read", "space": space}).to_string())
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let resp = ask(app, &req).await.map_err(|(s, e)| (s, e.to_string()))?;
+    let bad = |e: String| (StatusCode::BAD_GATEWAY, e);
+    let resp: Value = serde_json::from_str(&resp).map_err(|e| bad(e.to_string()))?;
+    if resp["ok"] != true {
+        let e = resp["error"].as_str().unwrap_or("no icon image");
+        return Err((StatusCode::NOT_FOUND, e.to_string()));
+    }
+    let d = &resp["data"];
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(d["data"].as_str().unwrap_or_default())
+        .map_err(|e| bad(e.to_string()))?;
+    let mime = HeaderValue::from_str(d["mime"].as_str().unwrap_or_default())
+        .map_err(|e| bad(e.to_string()))?;
+    let mut r = Body::from(bytes).into_response();
+    r.headers_mut().insert(header::CONTENT_TYPE, mime);
+    if q.get("v").map(String::as_str) == d["v"].as_str() {
+        r.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=31536000, immutable"),
         );
     }
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/json")],
-        resp.trim_end().to_string(),
-    )
-        .into_response()
+    Ok(r)
 }
 
 /// `GET /api/stream`: a WebSocket for one streaming request (`watch`, `attach`, `term_attach`).
