@@ -647,4 +647,19 @@ fn cargos_own_build_knows_itself_without_the_tag() {
         .into();
     assert_eq!(out.code, 1);
     assert_eq!(out.json()["chosen_by"], "development build");
+    // One instance per target folder, whatever the profile.
+    let target = dk_bin().canonicalize().unwrap();
+    let target = target
+        .ancestors()
+        .find(|d| d.join("debug").is_dir())
+        .unwrap();
+    let holds = target
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let name: String = holds.chars().take(24).collect();
+    assert_eq!(out.json()["instance"], name);
 }

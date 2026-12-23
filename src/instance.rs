@@ -135,9 +135,13 @@ fn on_folders() -> Instance {
 
 /// The target folder this binary is in, if it is a development build: the one it was built in, or one Cargo tagged.
 fn target_folder(binary: &Path) -> Option<PathBuf> {
-    if let Ok(t) = Path::new(env!("DOCKET_TARGET_FOLDER")).canonicalize() {
-        if binary.starts_with(&t) {
-            return Some(t);
+    // Empty when the build could not tell, which would match every path.
+    let built_in = Path::new(env!("DK_BUILT_IN"));
+    if built_in.is_absolute() {
+        if let Ok(t) = built_in.canonicalize() {
+            if binary.starts_with(&t) {
+                return Some(t);
+            }
         }
     }
     binary

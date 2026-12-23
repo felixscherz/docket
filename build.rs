@@ -5,15 +5,18 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    // <target>[/<triple>]/<profile>/build/<package>-<hash>/out
+    // <target>[/<triple>]/<profile>/build/…/out; what is below `build` depends on Cargo's version.
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let mut target = out
+    let build = out
         .ancestors()
-        .nth(4)
+        .find(|d| d.file_name().is_some_and(|n| n == "build"));
+    let mut target = build
+        .and_then(|b| b.ancestors().nth(2))
         .map(PathBuf::from)
         .unwrap_or_default();
     if target.file_name() == std::env::var_os("TARGET").as_deref() {
         target.pop();
     }
-    println!("cargo:rustc-env=DOCKET_TARGET_FOLDER={}", target.display());
+    // Not named DOCKET_…: Cargo also sets it for what `cargo run` and `cargo test` start.
+    println!("cargo:rustc-env=DK_BUILT_IN={}", target.display());
 }
