@@ -15,7 +15,8 @@ async function openSession(page) {
   const id = d.dk(['session', 'new', 'w']);
   await page.goto(d.url);
   await page.getByTestId(`session-${id}`).click();
-  await expect(page.getByTestId('prompt')).toBeEnabled();
+  // Connected: Enter sends nothing before that, and the commands can come a moment earlier.
+  await expect(page.getByTestId('prompt')).toHaveAttribute('placeholder', /^Message/);
   return id;
 }
 
