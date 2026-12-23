@@ -4,7 +4,7 @@ docket is an agentic development environment (ADE): I direct agent work through 
 which create workspaces from my projects, start agents there over ACP and follow the work,
 and I can go into any workspace myself. `dk` is its CLI.
 
-docket was started over in December 2026. The earlier docket (goals, a web UI) is the release `v0.1.0`;
+docket was started over in December 2026. The earlier docket (goals, a web UI) is the tag `v0.1.0`;
 it is inspiration, not something to keep or migrate.
 
 ## Read before working

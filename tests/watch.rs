@@ -180,6 +180,7 @@ fn events_and_snapshots_follow_a_session() {
 fn snapshots_come_at_most_every_100_ms() {
     let e = Env::serving();
     let p = e.project("proj", &["api"]);
+    let start = Instant::now();
     let mut w = Watch::start(&e);
     w.wait_for("the first snapshot", |v| v["type"] == "snapshot");
     for i in 0..5 {
@@ -193,18 +194,28 @@ fn snapshots_come_at_most_every_100_ms() {
                 .map(|a| a.len() == 5)
                 .unwrap_or(false)
     });
-    // A snapshot can show the last workspace before its event comes.
-    while w.seen.iter().filter(|v| v["type"] == "event").count() < 5 {
-        w.wait_for("the last events", |v| v["type"] == "event");
+    // Many changes in quick succession.
+    std::thread::scope(|t| {
+        for _ in 0..4 {
+            t.spawn(|| {
+                for _ in 0..10 {
+                    e.dk(&["notify", "x"]).ok();
+                }
+            });
+        }
+    });
+    for _ in 0..40 {
+        w.wait_for("each notification", |v| {
+            v["type"] == "event" && v["event"]["event"] == "notify"
+        });
     }
-    // Timestamps are not in the stream; count snapshots against events instead: with five events in quick
-    // succession, there are snapshots, but never more than one per event.
-    let events = w.seen.iter().filter(|v| v["type"] == "event").count();
-    let snaps = w.seen.iter().filter(|v| v["type"] == "snapshot").count() - 1;
-    assert!(events >= 5, "{events}");
+    // The first snapshot, then at most one for every 100 ms that passed.
+    let most = 1 + start.elapsed().as_millis() / 100;
+    let snaps = w.seen.iter().filter(|v| v["type"] == "snapshot").count();
+    assert!(snaps >= 2, "{snaps}");
     assert!(
-        snaps >= 1 && snaps <= events,
-        "{snaps} snapshots for {events} events"
+        snaps as u128 <= most,
+        "{snaps} snapshots, at most {most} in the time that passed"
     );
 }
 

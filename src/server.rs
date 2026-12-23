@@ -22,6 +22,26 @@ use tokio::sync::mpsc;
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
+/// Whether a `dk serve` answers on the socket. Connecting is not enough: after one is killed, a process it was just
+/// starting can hold its socket open for a moment, with nobody there to answer.
+async fn answers(sock: &Path) -> bool {
+    let ask = async {
+        let Ok(mut s) = UnixStream::connect(sock).await else {
+            return false;
+        };
+        // Not a request, so it is answered with an error and nothing else happens.
+        if s.write_all(b"\n").await.is_err() {
+            return false;
+        }
+        let mut lines = BufReader::new(s).lines();
+        matches!(lines.next_line().await, Ok(Some(_)))
+    };
+    // One that is too busy to answer still runs.
+    tokio::time::timeout(paths::timeout(10), ask)
+        .await
+        .unwrap_or(true)
+}
+
 /// Run `dk serve` in the foreground.
 pub async fn serve() -> Result<()> {
     if std::env::var_os("DOCKET_SESSION").is_some() {
@@ -33,7 +53,7 @@ pub async fn serve() -> Result<()> {
     let sock = paths::socket_path();
     std::fs::create_dir_all(paths::state_dir())?;
     if sock.exists() {
-        if UnixStream::connect(&sock).await.is_ok() {
+        if answers(&sock).await {
             bail!("dk serve is already running");
         }
         std::fs::remove_file(&sock)?;
