@@ -317,7 +317,7 @@ fn api_op_passes_requests_through_as_me() {
         .dk_in(&p, &["session", "ls"])
         .stdout
         .contains(ls["data"][0]["sessions"][0]["handle"].as_str().unwrap()));
-    let err = api(&w, json!({"op": "session_send", "id": "nope", "text": "x"}));
+    let err = api(&w, json!({"op": "send", "to": "nope", "text": "x"}));
     assert_eq!(err.status, 200);
     assert_eq!(err.json()["ok"], false);
     assert!(err.json()["error"].is_string());

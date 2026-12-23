@@ -103,7 +103,7 @@ fn send_read_wait_and_the_log() {
     assert_eq!(wait(&e, &id, Some("10")), 0);
     assert_eq!(read(&e, &id, false).trim(), "echo: hello");
     // A handle of 4 characters works.
-    e.dk(&["session", "send", &id[..4], "second"]).ok();
+    e.dk(&["send", &id[..4], "second"]).ok();
     assert_eq!(wait(&e, &id, Some("10")), 0);
     e.until("the second turn", || {
         read(&e, &id, false).contains("echo: second")
@@ -147,8 +147,8 @@ fn sends_queue_in_order() {
     let e = Env::serving();
     let (p, w) = workspace(&e);
     let id = new_session(&e, &p, &["--prompt", "sleep 1"]);
-    e.dk(&["session", "send", &id, "a"]).ok();
-    e.dk(&["session", "send", &id, "b"]).ok();
+    e.dk(&["send", &id, "a"]).ok();
+    e.dk(&["send", &id, "b"]).ok();
     let ls = e.dk(&["session", "ls", "w", "--project", "proj"]);
     assert!(ls.stdout.contains("working"), "{}", ls.stdout);
     e.until("both queued turns", || {
@@ -179,7 +179,7 @@ fn wait_exit_codes_and_permission_answers() {
     let (p, _) = workspace(&e);
     let id = new_session(&e, &p, &[]);
     assert_eq!(wait(&e, &id, None), 0, "idle returns at once");
-    e.dk(&["session", "send", &id, "sleep 5"]).ok();
+    e.dk(&["send", &id, "sleep 5"]).ok();
     assert_eq!(wait(&e, &id, Some("0.5")), 3);
     e.dk(&["session", "stop", &id]).ok();
     assert_eq!(wait(&e, &id, None), 4);
@@ -200,7 +200,7 @@ fn wait_exit_codes_and_permission_answers() {
     e.until("the answer", || {
         read(&e, &id, false).contains("permission: allow")
     });
-    e.dk(&["session", "send", &id, "permission"]).ok();
+    e.dk(&["send", &id, "permission"]).ok();
     assert_eq!(wait(&e, &id, Some("10")), 2);
     e.dk(&["session", "answer", &id, "reject"]).ok();
     e.until("the answer", || {
@@ -230,7 +230,7 @@ fn questions_take_text_or_json() {
             // The turn ends before the next one is asked for.
             && wait(&e, &id, Some("10")) == 0
     });
-    e.dk(&["session", "send", &id, "question2"]).ok();
+    e.dk(&["send", &id, "question2"]).ok();
     assert_eq!(wait(&e, &id, Some("10")), 2);
     // Not matching the schema: refused, and the question stays open.
     e.dk(&["session", "answer", &id, "plain"]).fails();
@@ -253,7 +253,7 @@ fn stop_ends_the_session() {
     let r = e.record(&w, &id);
     assert_eq!(r["state"].as_str(), Some("ended"));
     assert!(r["ended"].is_str());
-    let out = e.dk(&["session", "send", &id, "more"]);
+    let out = e.dk(&["send", &id, "more"]);
     out.fails();
     assert!(
         out.stderr.contains(&format!(
@@ -436,10 +436,10 @@ fn a_crashed_launcher_makes_it_interrupted_and_send_resumes() {
     e.until("the first turn", || {
         read(&e, &id, false).contains("echo: first")
     });
-    e.dk(&["session", "send", &id, "crash"]).ok();
+    e.dk(&["send", &id, "crash"]).ok();
     e.until("interrupted", || e.state_of(&w, &id) == "interrupted");
     assert_eq!(wait(&e, &id, None), 4);
-    e.dk(&["session", "send", &id, "recall"]).ok();
+    e.dk(&["send", &id, "recall"]).ok();
     e.until("the recall", || {
         read(&e, &id, false).contains("recall: first, crash")
     });
@@ -462,9 +462,9 @@ fn resume_by_load_does_not_log_the_replay() {
     e.until("the first turn", || {
         read(&e, &id, false).contains("echo: first")
     });
-    e.dk(&["session", "send", &id, "crash"]).ok();
+    e.dk(&["send", &id, "crash"]).ok();
     e.until("interrupted", || e.state_of(&w, &id) == "interrupted");
-    e.dk(&["session", "send", &id, "recall"]).ok();
+    e.dk(&["send", &id, "recall"]).ok();
     e.until("the recall", || {
         read(&e, &id, false).contains("recall: first")
     });
@@ -501,15 +501,15 @@ fn killed_serve_leaves_interrupted_and_a_failed_resume_is_error() {
     e.until("both sessions interrupted", || {
         e.state_of(&w, &id) == "interrupted" && e.state_of(&w, &bad) == "interrupted"
     });
-    e.dk(&["session", "send", &id, "recall"]).ok();
+    e.dk(&["send", &id, "recall"]).ok();
     e.until("the recall", || {
         read(&e, &id, false).contains("recall: first")
     });
-    let out = e.dk(&["session", "send", &bad, "x"]);
+    let out = e.dk(&["send", &bad, "x"]);
     out.fails();
     assert!(out.stderr.contains("cannot resume"), "{}", out.stderr);
     assert_eq!(e.state_of(&w, &bad), "error");
-    let out = e.dk(&["session", "send", &bad, "x"]);
+    let out = e.dk(&["send", &bad, "x"]);
     assert!(
         out.stderr.contains("is error; start a new one or fork it"),
         "{}",

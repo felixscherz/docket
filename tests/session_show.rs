@@ -73,7 +73,6 @@ fn an_agent_in_a_workspace_sees_its_session_and_what_is_around_it() {
         [
             format!("dk ws show w --project {}", p.display()),
             format!("dk session read {}", &other[..4]),
-            "dk bot start po --prompt \"<text>\"".into(),
             "dk notify \"<text>\"".into(),
         ]
     );
@@ -124,8 +123,6 @@ fn a_named_session_is_shown_without_commands_unless_it_is_the_current_one() {
     // The current one, named.
     let out = as_agent(&e, &a, &p, &["session", "show", &a]);
     assert!(out.ok().stdout.contains("commands"), "{}", out.stdout);
-    // One started by me has no bot to message.
-    assert!(!out.stdout.contains("dk bot start"), "{}", out.stdout);
 }
 
 #[test]
@@ -146,19 +143,27 @@ fn an_agent_in_a_bot_sees_whether_it_is_the_main_session() {
     );
     assert_eq!(commands(&text), ["dk ws ls", "dk notify \"<text>\""]);
 
-    // A second session the bot starts in itself can message the main one.
+    // A second session the bot starts in itself. Nothing offers the bot as the one to reply to: messages say where.
     let own = [("DOCKET_BOT_ID", "po")];
     let second = Env::id(e.dk_env(&bot, &own, &["session", "new", "bot:po"]).ok());
     let text = show(&e, &second);
     assert!(!text.contains("the bot's main session"), "{text}");
-    assert!(commands(&text).contains(&"dk bot start po --prompt \"<text>\"".to_string()));
+    assert!(
+        !text.contains("dk bot start") && !text.contains("dk send"),
+        "{text}"
+    );
 
-    // A main session the bot started itself is not told to message itself.
+    // A main session the bot started itself.
     e.dk_env(&bot, &own, &["bot", "clear", "po"]).ok();
     let main = std::fs::read_to_string(bot.join(".docket/main")).unwrap();
     let text = show(&e, main.trim());
     has(&text, "started by  bot:po");
-    assert!(!text.contains("dk bot start"), "{text}");
+    // Messages waiting are counted.
+    assert!(!text.contains("\nwaiting "), "{text}");
+    for t in ["sleep 30", "a", "b"] {
+        e.dk(&["send", "bot:po", t]).ok();
+    }
+    has(&show(&e, main.trim()), "waiting     2 messages");
 }
 
 #[test]

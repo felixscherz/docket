@@ -12,6 +12,7 @@ pub mod git;
 pub mod host;
 pub mod icon;
 pub mod inventory;
+pub mod messages;
 pub mod names;
 pub mod paths;
 pub mod project;

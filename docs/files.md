@@ -27,6 +27,18 @@ One JSON object per line: `{"time", "dir", "message"}`, where `dir` is `out` (do
 (the end of each turn), `session/update` notifications, `session/request_permission` and `elicitation/create`
 requests and docket's answers. A handover adds `{"time", "dir": "out", "note": "handed to its TUI"}`.
 
+The prompt of a message ([specs/messages.md](specs/messages.md)) also has, beside `message`: `message_id`; `from` (`me`,
+`docket`, `bot:<name>` or a session ID); and `reply_to`, when there is one. Two more notes:
+
+- `{"time", "dir": "out", "note": "turn lost"}`: the agent or `dk serve` ended during a turn.
+- `{"time", "dir": "out", "note": "undelivered", "text", "message_id"}`: a message that waited when the session ended.
+
+## Queues: `.docket/sessions/<id>.queue.jsonl` and `<bot>/.docket/queue.jsonl`
+
+The messages waiting for a session, and for a bot whichever main session it has. One JSON object per line:
+`{"id", "seq", "to", "from", "reply_to", "text"}`, where `seq` is the message's place in the order of arrival and `text`
+what the agent will get, header included. A message leaves the file once its prompt is in the session's log.
+
 ## Export: `.docket/sessions/<id>/export.json`
 
 ```json
@@ -96,5 +108,6 @@ base_commit = "…"
 - `<space>/.docket/lock`, `<project>/.docket/lock`: lock files for `flock`; their content is empty.
 - `<workspace>/.docket/removing`: written by `dk ws rm` before it removes worktrees, so a rerun after a failed
   removal goes on from there instead of stopping sessions, exporting and running hooks again.
+- `$DOCKET_STATE_DIR/bin/dk`: a symlink to the binary `dk serve` runs from, first on the `PATH` of launchers and TUIs.
 - `$DOCKET_STATE_DIR/dk.sock` and `serve.log`: the socket of `dk serve` and its log.
 - `<workspace>/.docket/prs.json`: the last poll of the workspace's PRs (a spike, see [spikes/prs.md](spikes/prs.md)).

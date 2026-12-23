@@ -226,6 +226,7 @@ holds, whatever its state; a folder in `workspaces/` without a readable `workspa
   on failure it removes the folder if it created it and leaves the configuration file unchanged.
 - The starter `AGENTS.md` says the folder is the bot's home, that `memory/` is its own, and that several of its
   sessions may edit `memory/` at the same time, so edits should be small and files re-read before changing them.
+  It also says what `dk` is ([messages.md](messages.md), "Teaching agents").
 - `dk bot add <path>` adds an existing bot folder to `bots`, after checking `bot.toml`; when an entry already
   matches it, it changes nothing and says so.
 - `dk bot ls` lists every bot with its path, project, main session ID and that session's state and activity,
@@ -258,15 +259,17 @@ and says another command is changing the space.
 - **docket adds nothing to a session's context.** It sends no system prompt, no instructions and no MCP servers
   (`session/new` gets `mcpServers: []`); what an agent knows comes from its working directory, such as a bot's
   `AGENTS.md`. In `initialize` it advertises only form elicitation, so agents can ask questions that
-  `dk session answer` answers; no `fs` or `terminal` client capabilities. Skills that teach agents about `dk`
+  `dk session answer` answers; no `fs` or `terminal` client capabilities. The one exception is the line that says who
+  sent a message and where to reply ([messages.md](messages.md), "The header"). Skills that teach agents about `dk`
   are installed separately and are not part of this spec.
 - **Configuration is re-read on every use.** `dk serve` reads the user configuration, `docket.toml` and `bot.toml`
   each time it needs them (the inventory, launchers, handlers, hooks), so an edit to a file, by hand or later by a
   GUI, applies to the next action without a restart. A running session keeps the launcher it was started with.
   A setting that takes effect only after `dk serve restart` must say so where it is defined; in this spec, only the
   environment variables read at start (`DOCKET_STATE_DIR`, `DOCKET_CONFIG_DIR`, `DOCKET_TIMEOUT_SCALE`).
-- `dk session send` to a session whose turn is running queues the text; queued texts are sent in order,
-  one turn each, when the running turn ends.
+- `dk send` to a session whose turn is running queues the message; queued messages are delivered in order,
+  one turn each, when the running turn ends. They are kept on disk, wait after a turn that failed, and survive a
+  restart ([messages.md](messages.md), "Delivery").
 - `dk serve` listens on `dk.sock` in docket's state folder (`$XDG_STATE_HOME/docket`, default `~/.local/state/docket`),
   and logs to `serve.log` there. `DOCKET_STATE_DIR` and `DOCKET_CONFIG_DIR` override the state folder and the
   configuration folder (`$XDG_CONFIG_HOME/docket`, default `~/.config/docket`), so tests run isolated.
@@ -274,11 +277,11 @@ and says another command is changing the space.
   exercise them quickly. `dk serve stop` stops it; `dk serve restart` stops and starts it.
 - **Sessions after a failure.** When `dk serve` starts, every record in `starting` or `active` becomes `interrupted`;
   a running turn was lost. When a launcher exits after its session started, the session becomes `interrupted`.
-  `dk session send` to an `interrupted` session resumes it with its recorded launcher (ACP `session/resume` when the
+  `dk send` to an `interrupted` session resumes it with its recorded launcher (ACP `session/resume` when the
   agent advertises `agentCapabilities.sessionCapabilities.resume`, else `session/load` when it advertises
   `loadSession`) and then sends the text.
   When the resume fails, the session becomes `error`.
-  `dk session send` to a session in `error` or `ended` fails: `session <handle> is <state>; start a new one or fork it`.
+  `dk send` to a session in `error` or `ended` fails: `session <handle> is <state>; start a new one or fork it`.
   To a session in `handed_over` it fails: `session <handle> was handed to its TUI; open it with dk session open`.
   A `handed_over` session stays so when `dk serve` restarts.
 - Sessions start only in `active` workspaces and in available bots.
@@ -352,9 +355,11 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 
 - A session belongs to the space it was started in, and its working directory is the space's folder.
 - `started_by` is the caller of the command that started it. A bot starting a session in itself records `bot:<self>`.
-- **Main session.** `dk bot start <name> [--prompt <text>]` resumes the bot's main session (only sends the prompt
+- **Main session.** `dk bot start <name> [--prompt <text> [--reply-to <address>]]` resumes the bot's main session
+  (only sends the prompt
   when it is running), or, when it has none,
-  starts one and writes its ID to `.docket/main`. A main session in `ended` or `error` counts as none (one in `handed_over` does not: sending to it fails), here and
+  starts one and writes its ID to `.docket/main`. A main session in `ended` or `error` counts as none (one in
+  `handed_over` does not: a message to the bot waits for the next main session), here and
   wherever docket sends to a bot's main session ("starting it if needed"). `dk bot clear <name>` stops the main session
   (as `dk session stop`; with no main session it just starts one), starts a new one and makes it the main session.
   When the main session cannot be resumed (the agent rejects `session/resume` and `session/load`), docket marks it
@@ -373,11 +378,11 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 
 | Command | Does |
 |---|---|
-| `dk session new <space> [--project <name\|path>] [--harness <name>] [--fork <id>] [--prompt <text>]` | starts a session and prints its ID; `--harness` with `--fork` fails, since a fork keeps the source's harness |
+| `dk session new <space> [--project <name\|path>] [--harness <name>] [--fork <id>] [--prompt <text> [--reply-to <address>]]` | starts a session and prints its ID; `--harness` with `--fork` fails, since a fork keeps the source's harness |
 | `dk session ls [<space>] [--project <name\|path>] [--all]` | lists sessions not `ended` (`--all`: every one) with state, activity (`working`, `waiting` or `idle`), harness and started_by; without a space, every session, grouped by space |
 | `dk session show [<id>] [--json]` | describes a session (see Showing a session) |
 | `dk session read <id> [--all]` | prints the agent's text from the last turn and any open permission request or question; `--all` the whole conversation, from the session's log |
-| `dk session send <id> <text>` | sends a prompt, queued while a turn runs |
+| `dk send <address> <text> [--reply-to <address>]` | sends a message to a session or a bot, queued while a turn runs ([messages.md](messages.md)) |
 | `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error`, `ended` or `handed_over`; exit 4 at once for a session in `handed_over` |
 | `dk session answer <id> <option or text>` | answers its open permission request (ACP `session/request_permission`, by option ID or its number, counted from 1 in the order `dk session read` lists them) or question (ACP `elicitation/create`, form mode): plain text for a form with a single string field, else a JSON object matching the form's `requestedSchema`; an answer that does not match fails without being sent |
 | `dk session stop <id>` | cancels a running turn, closes the ACP session (when the agent supports `close`), ends the launcher, marks it `ended` |
@@ -404,8 +409,7 @@ in `DOCKET_SESSION`, each `null` when unset.
   when a workspace or bot has one; a workspace's port offset; and the space's other sessions that are not `ended`.
 - For the current session it ends with commands that have the real names filled in: `dk ws show` for its workspace, or
   `dk ws ls` in a bot or a project; `dk session read` for another session of the space, when there is one;
-  `dk bot start <name> --prompt` for the bot that started it, unless the session is that bot's own main session;
-  and `dk notify`.
+  and `dk notify`. It gives the number of messages waiting (`queued` in the JSON).
 - `--json` prints `session` (as `session_ls` gives it, with `current` and `forked_from`), `space` (`kind`, `name`, `dir`, `project`,
   `port_offset`) and `others`, without the commands.
 
@@ -435,10 +439,11 @@ sessions hosted by `dk serve`, so a client attaches to a session that bots and o
 - **Session IDs.** Every message `dk acp` sends to a client carries the docket ID as `sessionId`, never the agent's
   ACP session ID.
 - **While attached**, the client gets every `session/update` of the session, whoever started the turn. Prompts sent by
-  others (bots, `dk session send`, other clients) reach it as `user_message_chunk`; its own are not echoed.
-- **`session/prompt`** is queued like `dk session send`, with its content blocks passed to the agent as they came and
+  others (`dk send`, other clients) reach it as `user_message_chunk`; its own are not echoed.
+- **`session/prompt`** is queued like a message, but only in memory, with its content blocks passed to the agent as
+  they came and
   logged as sent. Its response comes when that prompt's turn ends, with the agent's `stopReason`. To a session in
-  `handed_over`, `error` or `ended` it fails with the message `dk session send` gives.
+  `handed_over`, `error` or `ended` it fails with the message `dk send` gives.
 - **`session/cancel`** cancels the session's running turn, whoever started it, and ends this client's own queued
   prompts with `stopReason` `cancelled`. Other clients' queued prompts still run.
 - **Permission requests** go to every attached client; **questions** go to clients that advertised form elicitation,
@@ -451,7 +456,7 @@ sessions hosted by `dk serve`, so a client attaches to a session that bots and o
 
   | The session | Running prompt | Queued prompts |
   |---|---|---|
-  | is handed to its TUI | (none: a handover needs an idle session with nothing queued) | (none) |
+  | is handed to its TUI | (none: a handover needs an idle session with nothing about to run) | (none) |
   | becomes `interrupted` | `stopReason` `cancelled` | error `session <handle> was interrupted; send again` |
   | becomes `error` or `ended`, or its space is deleted | `stopReason` `cancelled` | error naming the state |
 - **Other methods** (`session/set_mode`, `session/set_model`, setting config options, `authenticate`, and any not
@@ -470,7 +475,8 @@ Guidance: Toad does not call `session/list`, so it reaches an existing session t
 into a TUI I finish there. From the handover on, docket does not host, log or watch the session.
 
 1. Refuse unless the session's recorded launcher has a `tui` command, and its state is `active` or `interrupted`
-   with no turn running and nothing queued. A running turn fails with `session <handle> is working; wait or stop it`.
+   with no turn running and nothing about to run; messages that wait after a failure do not prevent it and become
+   undelivered. A running turn fails with `session <handle> is working; wait or stop it`.
 2. `dk serve`, holding the space's lock, marks it `handed_over`, logs one entry `{"time", "dir": "out",
    "note": "handed to its TUI"}`, emits `session.handed_over`, closes the ACP session (when the agent supports
    `close`) and ends its launcher process.
@@ -481,7 +487,8 @@ into a TUI I finish there. From the handover on, docket does not host, log or wa
 
 - The session stays `handed_over` after the TUI exits; docket never hosts it again. `dk session open` on a
   `handed_over` session skips steps 1 and 2 and runs the TUI again.
-- Sends, prompts from `dk acp`, forks and `dk bot start` (for a bot's main session) fail for a `handed_over` session.
+- Messages to it, prompts from `dk acp`, forks and `dk bot start` (for a bot's main session) fail for a `handed_over`
+  session.
   A bot whose main session is `handed_over` gets a new one with `dk bot clear`.
 - Stopping a `handed_over` session (`dk session stop`, `dk bot clear`, `dk bot rm`, deletion) marks it `ended`; there
   is no process to end, and a TUI still running is not touched.
@@ -503,7 +510,7 @@ Guidance:
 
 Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`, `bot.removed`,
 `session.started`, `session.working`, `session.waiting`, `session.done` (a turn ended),
-`session.interrupted`, `session.error`, `session.ended`, `session.handed_over`, `notify`.
+`session.interrupted`, `session.error`, `session.ended`, `session.handed_over`, `message.undelivered`, `notify`.
 
 ```json
 {
@@ -518,7 +525,10 @@ Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`
 `space` and `session` are `null` when they do not apply; `project` is `null` for a bot without a project;
 `created_by` is the workspace's (`null` for a bot); workspace events (`workspace.*`) have `session` `null` and
 `data.by` set to the caller;
-`data` holds the event's details (`notify`: `text` and `from`; `session.waiting`: the request; `session.error`: `reason`).
+`data` holds the event's details (`notify`: `text` and `from`; `session.waiting`: the request; `session.error`:
+`reason`;
+`session.interrupted`: `lost_turn` when `dk serve` finds at its start that a turn was lost; `message.undelivered`:
+`from`, `to` and `text`).
 `bot.added` is emitted by `dk bot new` and `dk bot add`, `bot.removed` by `dk bot rm`.
 
 - Every event is handed to `dk serve`, which runs the handlers; a short command such as `dk notify` returns
@@ -550,8 +560,8 @@ and a failure emits `workspace.error` with the reason.
    `handed_over` is marked `ended`; a TUI still running in my terminal is outside docket and loses its files in step 6.
 3. Write each session's export to `.docket/sessions/<id>/export.json`.
 4. Run the `before_delete` hooks (see Hooks).
-5. For each bot that started a session in the workspace and is not the caller, send a prompt into its main session
-   (as `dk session send`, starting it if needed): `workspace <slug> of <project> was deleted by <caller>`,
+5. For each bot that started a session in the workspace and is not the caller, send a message to the bot
+   (as `dk send bot:<name>`, from docket): `workspace <slug> of <project> was deleted by <caller>`,
    where `<project>` is the project's name.
    A bot that is unavailable is skipped, and that is logged.
 6. Remove each worktree, even with uncommitted or unpushed work, and delete its local branch.
@@ -642,7 +652,7 @@ directory, then runs the fake agent, or exits non-zero with given stderr:
 ### Not in this spec
 
 - The AHP host interface and clients that want the whole host (an overview, other machines, a phone).
-- Messages between bots and agents beyond `dk session send` (typed messages, inboxes, replies, discovery).
+- Messages between bots and agents: [messages.md](messages.md).
 - Triggers and schedules; credentials and authority.
 - A sandbox that outlives a session (a container per workspace), terminals into it, and reaching `dk serve` from
   inside a container.
@@ -655,6 +665,10 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-23, with [messages.md](messages.md), approved by me and implemented. Where the two differ, messages.md holds:
+  `dk send` replaces `dk session send` and takes bots; messages start with a line saying who sent them and where to
+  reply; the queue is on disk; the event `message.undelivered`; `dk session show` no longer offers `dk bot start
+  --prompt`; the `dk` of this `dk serve` is first on the `PATH` of launchers and TUIs.
 - 2026-12-23, with [onboarding.md](onboarding.md), approved by me and implemented. Where the two differ, onboarding.md
   holds: `dk bot new <name>` with `--role` and `--in` instead of a path and `--name`; `bots_dir` and `projects_dir` in
   the user configuration; names typed for new bots are made valid.

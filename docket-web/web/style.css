@@ -96,6 +96,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
   background: var(--raised); border: 1px solid var(--line); border-radius: 10px;
   padding: 8px 12px; white-space: pre-wrap; margin-left: 15%;
 }
+.msg.user .from { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
+.msg.user .from a { color: inherit; }
 .msg.user .tag { color: var(--dim); font-size: 12px; margin-left: 8px; }
 .msg.agent :first-child { margin-top: 0; }
 .msg.agent :last-child { margin-bottom: 0; }

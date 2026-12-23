@@ -5,6 +5,7 @@ use crate::events;
 use crate::host::{self, Answer, Host, PromptEnd, Push};
 use crate::icon;
 use crate::inventory::{self, BotStatus};
+use crate::messages::{Draft, Sender};
 use crate::paths;
 use crate::protocol::{AttachMsg, Ctx, Request, TermMsg};
 use crate::space::{self, Kind, Space};
@@ -46,7 +47,13 @@ pub async fn serve() -> Result<()> {
         sock.display()
     ));
     let host = Arc::new(Host::new());
-    host.sweep();
+    if let Err(e) = host::link_dk() {
+        paths::log(&format!(
+            "cannot put dk in {}: {e:#}",
+            host::bin_dir().display()
+        ));
+    }
+    tokio::spawn(host.clone().deliver_waiting(host.sweep()));
     // Spike (docs/spikes/prs.md): poll the forge for every workspace's PRs.
     tokio::spawn(crate::forge::poller());
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
@@ -337,8 +344,16 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             delete,
             force,
         } => bot_rm(host, name, delete, force, ctx).await,
-        Request::BotStart { name, prompt } => {
+        Request::BotStart {
+            name,
+            prompt,
+            reply_to,
+        } => {
             let bot = space::find_bot_space(&user()?, &name)?;
+            let prompt = prompt_draft(host, ctx, prompt, reply_to).await?;
+            if let Some(d) = &prompt {
+                not_itself(&d.sender, &bot, None)?;
+            }
             data(host.bot_start(&bot, &ctx.caller, prompt).await?)
         }
         Request::BotClear { name } => {
@@ -351,10 +366,12 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             harness,
             fork,
             prompt,
+            reply_to,
         } => {
             let cfg = user()?;
             let sp = space::parse_space(&cfg, &space, project.as_deref(), &ctx.cwd)?;
-            match fork {
+            let prompt = prompt_draft(host, ctx, prompt, reply_to).await?;
+            let id = match fork {
                 Some(f) => {
                     if harness.is_some() {
                         bail!(
@@ -365,13 +382,14 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                     if fs.dir != sp.dir {
                         bail!("session {f} is not in {}", sp.label());
                     }
-                    data(host.fork(&sp, &fr.id, &ctx.caller, prompt).await?)
+                    host.fork(&sp, &fr.id, &ctx.caller).await?
                 }
-                None => data(
-                    host.start_new(&sp, harness.as_deref(), &ctx.caller, prompt)
-                        .await?,
-                ),
+                None => host.start_new(&sp, harness.as_deref(), &ctx.caller).await?,
+            };
+            if let Some(d) = prompt {
+                host.message_session(&sp, &id, &d).await?;
             }
+            data(id)
         }
         Request::SessionLs {
             space,
@@ -388,12 +406,24 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             }
             data(text)
         }
-        Request::SessionSend { id, text } => {
-            let (sp, r) = host.find_session(&user()?, &id).await?;
-            let sess = host.sess(&sp, &r.id)?;
-            host.send(&sess, json!([{"type": "text", "text": text}]), None, None)
-                .await?;
-            data("sent")
+        Request::Send { to, text, reply_to } => {
+            let draft = draft(host, ctx, text, reply_to).await?;
+            match address(host, &to).await? {
+                Address::Session(sp, r) => {
+                    not_itself(&draft.sender, &sp, Some(&r.id))?;
+                    host.message_session(&sp, &r.id, &draft).await?;
+                    data(json!({"id": r.id}))
+                }
+                Address::Bot(bot) => {
+                    not_itself(&draft.sender, &bot, None)?;
+                    data(match host.message_bot(&bot, &ctx.caller, &draft).await? {
+                        Ok(id) => json!({"id": id}),
+                        Err(e) => {
+                            json!({"id": null, "queued": bot.label(), "reason": format!("{e:#}")})
+                        }
+                    })
+                }
+            }
         }
         Request::SessionWait { id, timeout } => {
             let (sp, r) = host.find_session(&user()?, &id).await?;
@@ -700,6 +730,98 @@ async fn acp_space(
     }
 }
 
+/// Where a message can go (docs/specs/messages.md, "Terms"). A later kind of address is one more arm.
+enum Address {
+    Session(Space, Box<space::SessionRecord>),
+    Bot(Space),
+}
+
+async fn address(host: &Arc<Host>, a: &str) -> Result<Address> {
+    let cfg = user()?;
+    let none = || anyhow!("no session or bot {a}");
+    if let Some(name) = a.strip_prefix("bot:") {
+        return match space::find_bot_space(&cfg, name) {
+            Ok(b) => Ok(Address::Bot(b)),
+            // An unavailable bot, or one in conflict, says why.
+            Err(e) if e.to_string().starts_with("no bot named") => Err(none()),
+            Err(e) => Err(e),
+        };
+    }
+    if a.is_empty() || !a.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(none());
+    }
+    match host.find_session(&cfg, a).await {
+        Ok((sp, r)) => Ok(Address::Session(sp, Box::new(r))),
+        Err(e) if e.to_string().starts_with("no session") => Err(none()),
+        Err(e) => Err(e),
+    }
+}
+
+/// A message from the caller: its sender from `DOCKET_SESSION`, and its reply address, checked and written in full.
+async fn draft(
+    host: &Arc<Host>,
+    ctx: &Ctx,
+    text: String,
+    reply_to: Option<String>,
+) -> Result<Draft> {
+    if text.trim().is_empty() {
+        bail!("nothing to send");
+    }
+    let sender = match ctx.session.as_deref().filter(|s| !s.is_empty()) {
+        None => Sender::Me,
+        Some(id) => match host.find_session(&user()?, id).await {
+            Ok((space, record)) if record.id == id => Sender::Session {
+                main: space.main_session().as_deref() == Some(id),
+                space,
+                record: Box::new(record),
+            },
+            _ => bail!("DOCKET_SESSION names no session: {id}"),
+        },
+    };
+    let reply_to = match reply_to {
+        None => None,
+        Some(a) => Some(match address(host, &a).await? {
+            Address::Bot(b) => b.label(),
+            Address::Session(_, r) if crate::messages::refuses(&r.state) => bail!(
+                "session {} is {} and cannot take the reply",
+                host::handle_of(&r.id),
+                r.state
+            ),
+            Address::Session(_, r) => r.id,
+        }),
+    };
+    Ok(Draft {
+        sender,
+        text,
+        reply_to,
+    })
+}
+
+/// The message in `--prompt`, checked before anything is started.
+async fn prompt_draft(
+    host: &Arc<Host>,
+    ctx: &Ctx,
+    prompt: Option<String>,
+    reply_to: Option<String>,
+) -> Result<Option<Draft>> {
+    match (prompt, reply_to) {
+        (Some(p), r) => Ok(Some(draft(host, ctx, p, r).await?)),
+        (None, Some(_)) => bail!("--reply-to needs --prompt"),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Refuse a message to the calling session itself: `id` in `space`, or the bot's main session.
+fn not_itself(sender: &Sender, space: &Space, id: Option<&str>) -> Result<()> {
+    if let Sender::Session { record, .. } = sender {
+        let to = id.map(str::to_string).or_else(|| space.main_session());
+        if to.as_deref() == Some(record.id.as_str()) {
+            bail!("that is this session");
+        }
+    }
+    Ok(())
+}
+
 /// `session/new` from `dk acp`: the target session, the bot's main session, or a new session.
 async fn acp_new(
     host: &Arc<Host>,
@@ -720,7 +842,7 @@ async fn acp_new(
         let id = host.ensure_main(&sp, &ctx.caller).await?;
         return data(json!({"id": id, "attach": true}));
     }
-    let id = host.start_new(&sp, None, &ctx.caller, None).await?;
+    let id = host.start_new(&sp, None, &ctx.caller).await?;
     data(json!({"id": id, "attach": false}))
 }
 
@@ -844,7 +966,10 @@ fn starter_agents_md(name: &str, role: Option<&str>) -> String {
          ## Memory\n\n\
          `memory/` is yours: keep what you need to remember there, as small Markdown files.\n\
          Several of your sessions may edit `memory/` at the same time, so keep each edit small\n\
-         and read a file again right before you change it.\n"
+         and read a file again right before you change it.\n\n\
+         ## docket\n\n\
+         `dk` is the CLI of docket, which you use to create workspaces, start agents and send messages.\n\
+         `dk --help` lists its commands, and the `dk` skill explains them where it is installed.\n"
     )
 }
 
@@ -942,7 +1067,7 @@ async fn bot_rm(
     let task = tokio::spawn(async move {
         let _l = space::lock(&bot.lock_path(), "the bot").await?;
         for r in bot.records() {
-            h.stop(&bot, &r.id).await?;
+            h.stop_for(&bot, &r.id, delete).await?;
         }
         let mut failed = Vec::new();
         for r in bot.records() {
@@ -1060,6 +1185,7 @@ async fn session_show(host: &Arc<Host>, id: &str, ctx: &Ctx) -> Result<Value> {
     let mut session = summary(&r);
     session["current"] = json!(ctx.session.as_deref() == Some(r.id.as_str()));
     session["forked_from"] = json!(r.forked_from);
+    session["queued"] = json!(host.sess(&sp, &r.id)?.waiting());
     let mut records = sp.records();
     let found: std::collections::HashSet<String> = ids.iter().cloned().collect();
     for (held, h) in host.held_missing(&found).await {
@@ -1222,8 +1348,9 @@ async fn project_show(project: &Path) -> Result<Value> {
     Ok(v)
 }
 
-/// The replay of a session log, as `session/update` contents.
+/// The replay of a session log, as `update` lines; those of a message's prompt carry its ID, sender and reply address.
 fn replay(path: &Path) -> Vec<Value> {
+    let line = |u: Value| json!({"type": "update", "update": u});
     let mut out = Vec::new();
     for e in host::read_log(path) {
         let m = &e["message"];
@@ -1234,10 +1361,16 @@ fn replay(path: &Path) -> Vec<Value> {
                     .cloned()
                     .unwrap_or_default()
                 {
-                    out.push(json!({"sessionUpdate": "user_message_chunk", "content": b}));
+                    let mut l = line(json!({"sessionUpdate": "user_message_chunk", "content": b}));
+                    for k in ["message_id", "from", "reply_to"] {
+                        if let Some(v) = e.get(k) {
+                            l[k] = v.clone();
+                        }
+                    }
+                    out.push(l);
                 }
             }
-            (Some("in"), Some("session/update")) => out.push(m["params"]["update"].clone()),
+            (Some("in"), Some("session/update")) => out.push(line(m["params"]["update"].clone())),
             _ => {}
         }
     }
@@ -1497,8 +1630,8 @@ async fn attach(
     let me = NEXT_CLIENT.fetch_add(1, Ordering::SeqCst);
     let mut rx = sess.bcast.subscribe();
     if replay_log {
-        for u in replay(&sp.log_path(&r.id)) {
-            write_line(&mut w, &json!({"type": "update", "update": u})).await?;
+        for l in replay(&sp.log_path(&r.id)) {
+            write_line(&mut w, &l).await?;
         }
     }
     write_line(
@@ -1519,9 +1652,13 @@ async fn attach(
             push = rx.recv() => {
                 let v = match push {
                     Ok(Push::Update(u)) => json!({"type": "update", "update": u}),
-                    Ok(Push::UserPrompt { origin, blocks }) => {
+                    Ok(Push::UserPrompt { origin, blocks, meta }) => {
                         if origin == Some(me) { continue; }
-                        json!({"type": "user", "blocks": blocks})
+                        let mut v = json!({"type": "user", "blocks": blocks});
+                        for (k, x) in meta.as_object().into_iter().flatten() {
+                            v[k] = x.clone();
+                        }
+                        v
                     }
                     Ok(Push::Request { rid, method, params }) => json!({"type": "request", "rid": rid, "method": method, "params": params}),
                     Ok(Push::Resolved { rid, by, answer }) => json!({"type": "resolved", "rid": rid, "by": by, "answer": answer}),
