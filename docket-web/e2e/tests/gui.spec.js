@@ -52,7 +52,7 @@ test('a permission request is answered in place and listed under Needs you', asy
 
 test('Needs you lists a waiting session and opens it', async ({ page }) => {
   const id = d.dk(['session', 'new', 'w']);
-  d.dk(['session', 'send', id, 'permission']);
+  d.dk(['send', id, 'permission']);
   await page.goto(d.url);
   await page.getByTestId('needs-row').click();
   const entry = page.getByTestId('needs-entry');
@@ -63,7 +63,7 @@ test('Needs you lists a waiting session and opens it', async ({ page }) => {
 
 test('a request answered from the CLI first closes with answered by', async ({ page }) => {
   const id = await openSession(page);
-  d.dk(['session', 'send', id, 'permission']);
+  d.dk(['send', id, 'permission']);
   await expect(page.getByTestId('request')).toBeVisible();
   d.dk(['session', 'answer', id, '2']);
   await expect(page.getByTestId('resolved-by')).toHaveText('answered by me');

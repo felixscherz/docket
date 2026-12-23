@@ -116,7 +116,7 @@ fn a_session_target_attaches_with_replay_and_sees_other_turns() {
     assert!(c.updates("user_message_chunk").contains("before"));
     assert!(c.agent_text().contains("echo: before"));
     // A turn from somebody else.
-    e.dk(&["session", "send", &id, "from cli"]).ok();
+    e.dk(&["send", &id, "from cli"]).ok();
     c.wait_for("the other prompt", |v| {
         v["params"]["update"]["content"]["text"] == "from cli"
     });
@@ -272,7 +272,7 @@ fn permission_to_every_client_first_answer_wins() {
     let mut b = AcpClient::start(&e, &e.root(), &[&id]);
     b.init(true);
     b.call("session/new", json!({"cwd": "/", "mcpServers": []}));
-    e.dk(&["session", "send", &id, "permission"]).ok();
+    e.dk(&["send", &id, "permission"]).ok();
     let ra = a.wait_for("request at a", |v| {
         v["method"] == "session/request_permission"
     });
@@ -305,7 +305,7 @@ fn permission_to_every_client_first_answer_wins() {
         .iter()
         .any(|l| l.to_string().contains("answered by")));
     // A question goes only to the client with elicitation; the other gets a note.
-    e.dk(&["session", "send", &id, "question"]).ok();
+    e.dk(&["send", &id, "question"]).ok();
     b.wait_for("question at b", |v| v["method"] == "elicitation/create");
     a.wait_for("question note at a", |v| {
         v["params"]["update"]["content"]["text"]
@@ -350,7 +350,7 @@ fn stays_attached_after_an_interrupt_and_resumes_on_prompt() {
     let mut c = AcpClient::start(&e, &e.root(), &[&id]);
     c.init(true);
     c.call("session/new", json!({"cwd": "/", "mcpServers": []}));
-    e.dk(&["session", "send", &id, "crash"]).ok();
+    e.dk(&["send", &id, "crash"]).ok();
     e.until("interrupted", || e.state_of(&w, &id) == "interrupted");
     let again = c.request(
         "session/prompt",

@@ -143,7 +143,7 @@ test('a turn that does not end normally says why, whoever sent it', async ({ pag
   await expect(page.getByTestId('chat')).toContainText('echo: hello');
   await send(page, 'stop max_tokens');
   await expect(page.getByTestId('stop-reason')).toHaveText('Turn stopped: the agent reached its token limit.');
-  d.dk(['session', 'send', id, 'stop refusal']);
+  d.dk(['send', id, 'stop refusal']);
   await expect(page.getByTestId('stop-reason').nth(1)).toHaveText('The agent refused to continue.');
   await send(page, 'sleep 30');
   await page.getByTestId('stop').click();

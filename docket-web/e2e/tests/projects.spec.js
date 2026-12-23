@@ -96,7 +96,7 @@ test('a project session sits under its project, above the workspaces, and in Nee
   expect(rowBox.y).toBeLessThan(wsBox.y);
   const project = page.getByTestId('project-proj');
   await expect(project.locator('.act')).not.toHaveClass(/waiting|working/);
-  d.dk(['session', 'send', id, 'permission']);
+  d.dk(['send', id, 'permission']);
   // The project's row shows its session waiting.
   await expect(project.locator('.act.waiting')).toHaveCount(1);
   await page.getByTestId('needs-row').click();
@@ -113,7 +113,7 @@ test('the project row ranks a working session above an idle one', async ({ page 
   await page.goto(d.url);
   const project = page.getByTestId('project-proj');
   await expect(project.locator('.act')).not.toHaveClass(/waiting|working/);
-  d.dk(['session', 'send', busy, 'sleep 3']);
+  d.dk(['send', busy, 'sleep 3']);
   await expect(project.locator('.act.working')).toHaveCount(1);
   await expect(project.locator('.act')).not.toHaveClass(/working/, { timeout: 10000 });
 });

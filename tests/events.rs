@@ -49,7 +49,7 @@ fn session_events_have_the_documented_shape() {
     e.wait_event("session.done", |v| {
         v["event"] == "session.done" && v["session"]["id"] == id.as_str()
     });
-    e.dk(&["session", "send", &id, "crash"]).ok();
+    e.dk(&["send", &id, "crash"]).ok();
     e.wait_event("session.interrupted", |v| {
         v["event"] == "session.interrupted"
     });
@@ -375,7 +375,7 @@ fn deleting_stops_exports_runs_hooks_and_tells_bots() {
         .to_string();
     e.until("the message", || {
         e.log(&bot, &main).iter().any(|l| {
-            l["message"]["params"]["prompt"][0]["text"] == "workspace w of proj was deleted by me"
+            l["message"]["params"]["prompt"][0]["text"] == "[docket: message from docket. It cannot receive replies.]\nworkspace w of proj was deleted by me"
         })
     });
     e.wait_event("workspace.deleted", |v| v["event"] == "workspace.deleted");

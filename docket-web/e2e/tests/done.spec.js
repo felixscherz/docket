@@ -31,7 +31,7 @@ test('Done in the chat ends an idle session without asking, closes its tab and d
 
 test('Done on a waiting session asks first; cancelling keeps it', async ({ page }) => {
   const id = d.dk(['session', 'new', 'w']);
-  d.dk(['session', 'send', id, 'permission']);
+  d.dk(['send', id, 'permission']);
   await page.goto(d.url);
   const row = page.getByTestId(`session-${id}`);
   await expect(row.locator('.act.waiting')).toHaveCount(1);

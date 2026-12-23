@@ -70,6 +70,17 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TermCmd,
     },
+    /// Send a message to a session or a bot; it waits while a turn runs. Prints the ID of the session it went to.
+    Send {
+        /// A session ID or handle, or bot:<name> for the bot's main session, started if needed.
+        address: String,
+        /// The text; `-` reads it from standard input.
+        #[arg(required = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+        /// Where the reply goes, instead of to you.
+        #[arg(long)]
+        reply_to: Option<String>,
+    },
     /// Send a notification (a `notify` event) from the caller.
     Notify { text: Vec<String> },
     /// Stream snapshots of every bot, workspace and session, and every event, as JSON lines.
@@ -342,8 +353,12 @@ enum BotCmd {
     /// Resume or start the bot's main session.
     Start {
         name: String,
-        #[arg(long)]
+        /// A message to send it, as `dk send` does.
+        #[arg(long, allow_hyphen_values = true)]
         prompt: Option<String>,
+        /// Where the reply to the prompt goes, instead of to you.
+        #[arg(long, requires = "prompt")]
+        reply_to: Option<String>,
     },
     /// Stop the main session and start a new one.
     Clear { name: String },
@@ -360,8 +375,12 @@ enum SessionCmd {
         harness: Option<String>,
         #[arg(long)]
         fork: Option<String>,
-        #[arg(long)]
+        /// A message to send it, as `dk send` does.
+        #[arg(long, allow_hyphen_values = true)]
         prompt: Option<String>,
+        /// Where the reply to the prompt goes, instead of to you.
+        #[arg(long, requires = "prompt")]
+        reply_to: Option<String>,
     },
     /// List sessions, of one space (bot:<name>, project:<name|path> or a workspace slug) or of every one.
     Ls {
@@ -385,8 +404,6 @@ enum SessionCmd {
         #[arg(long)]
         all: bool,
     },
-    /// Send a prompt; queued while a turn runs.
-    Send { id: String, text: Vec<String> },
     /// Wait until the turn ends (0), the session waits on an answer (2), timeout (3), or it is not running (4).
     Wait {
         id: String,
@@ -523,6 +540,11 @@ fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Cmd::Term { cmd } => term(cmd),
+        Cmd::Send {
+            address,
+            text,
+            reply_to,
+        } => send(address, text, reply_to),
         Cmd::Notify { text } => simple(Request::Notify {
             text: text.join(" "),
         }),
@@ -534,6 +556,36 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::FakeAgent => Ok(crate::fake_agent::run()),
         Cmd::NotifyMac => Ok(crate::events::notify_mac()),
     }
+}
+
+/// `dk send`. Words after the text's first are text, so that a text may start with `-`; only a last `--reply-to
+/// <address>` is still the flag.
+fn send(to: String, mut words: Vec<String>, mut reply_to: Option<String>) -> Result<i32> {
+    if reply_to.is_none() {
+        let n = words.len();
+        if n >= 2 && words[n - 2] == "--reply-to" {
+            reply_to = words.pop();
+            words.pop();
+        } else if let Some(a) = words.last().and_then(|w| w.strip_prefix("--reply-to=")) {
+            reply_to = Some(a.to_string());
+            words.pop();
+        }
+    }
+    let text = if words == ["-"] {
+        std::io::read_to_string(std::io::stdin())?
+    } else {
+        words.join(" ")
+    };
+    let v = request(Request::Send { to, text, reply_to })?;
+    match v["id"].as_str() {
+        Some(id) => println!("{id}"),
+        None => eprintln!(
+            "queued for {}, which cannot run now: {}",
+            v["queued"].as_str().unwrap_or(""),
+            v["reason"].as_str().unwrap_or("")
+        ),
+    }
+    Ok(0)
 }
 
 /// `dk debug paths`: one `<label>  <path>` line per file, resolved here as dk serve resolves them.
@@ -1050,7 +1102,15 @@ fn bot(cmd: BotCmd) -> Result<i32> {
             delete,
             force,
         }),
-        BotCmd::Start { name, prompt } => simple(Request::BotStart { name, prompt }),
+        BotCmd::Start {
+            name,
+            prompt,
+            reply_to,
+        } => simple(Request::BotStart {
+            name,
+            prompt,
+            reply_to,
+        }),
         BotCmd::Clear { name } => simple(Request::BotClear { name }),
     }
 }
@@ -1063,12 +1123,14 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             harness,
             fork,
             prompt,
+            reply_to,
         } => simple(Request::SessionNew {
             space,
             project,
             harness,
             fork,
             prompt,
+            reply_to,
         }),
         SessionCmd::Ls {
             space,
@@ -1094,10 +1156,6 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             print!("{}", v.as_str().unwrap_or(""));
             Ok(0)
         }
-        SessionCmd::Send { id, text } => simple(Request::SessionSend {
-            id,
-            text: text.join(" "),
-        }),
         SessionCmd::Wait { id, timeout } => {
             let (v, code) = request_exit(Request::SessionWait { id, timeout })?;
             print_data(&v);
@@ -1181,6 +1239,12 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
     );
     row("harness", text(&s["harness"]));
     row("started by", text(&s["started_by"]));
+    if let Some(n) = s["queued"].as_u64().filter(|n| *n > 0) {
+        row(
+            "waiting",
+            format!("{n} message{}", if n == 1 { "" } else { "s" }),
+        );
+    }
     if let Some(f) = s["forked_from"].as_str() {
         row("forked from", f.to_string());
     }
@@ -1212,7 +1276,7 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
     }
     if current {
         println!("\ncommands");
-        let commands = session_commands(s, sp, &others);
+        let commands = session_commands(sp, &others);
         let width = commands.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
         for (command, what) in commands {
             println!("  {command:<width$}  {what}");
@@ -1222,7 +1286,7 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
 }
 
 /// The commands an agent gets from here with, for its own session: each with what it does.
-fn session_commands(s: &Value, sp: &Value, others: &[Value]) -> Vec<(String, &'static str)> {
+fn session_commands(sp: &Value, others: &[Value]) -> Vec<(String, &'static str)> {
     let name = sp["name"].as_str().unwrap_or("");
     let kind = sp["kind"].as_str().unwrap_or("");
     let project = sp["project"]
@@ -1245,18 +1309,6 @@ fn session_commands(s: &Value, sp: &Value, others: &[Value]) -> Vec<(String, &'s
             format!("dk session read {h}"),
             "what another session last said",
         ));
-    }
-    if let Some(bot) = s["started_by"]
-        .as_str()
-        .and_then(|b| b.strip_prefix("bot:"))
-    {
-        // A bot's main session would only message itself.
-        if !(kind == "bot" && name == bot && s["main"] == true) {
-            out.push((
-                format!("dk bot start {bot} --prompt \"<text>\""),
-                "message the bot that started this session",
-            ));
-        }
     }
     out.push(("dk notify \"<text>\"".into(), "notify the user"));
     out
@@ -1288,6 +1340,11 @@ fn open(id: &str) -> Result<i32> {
         for (k, val) in env {
             cmd.env(k, val.as_str().unwrap_or(""));
         }
+    }
+    // The dk of this dk serve comes first, as for a launcher.
+    if let Some(bin) = v["bin"].as_str() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{bin}:{path}"));
     }
     let status = cmd.status()?;
     Ok(status.code().unwrap_or(1))

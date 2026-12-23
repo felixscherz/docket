@@ -166,8 +166,13 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   Clicking a session opens or focuses its tab, clicking a bot opens its main session, clicking a project or
   workspace opens its details. Open tabs are remembered in the browser's local storage.
 - **Chat.** A tab attaches with `attach` and draws the replay and then the live updates:
-  my prompts and other clients' prompts, the agent's text as Markdown (sanitized), runs of tool calls folded to
+  my prompts, other clients' prompts and messages, the agent's text as Markdown (sanitized), runs of tool calls folded
+  to
   one line, and plans. A text box at the bottom sends a prompt; Stop cancels the running turn.
+- **Messages.** A message from a session, a bot or docket ([messages.md](messages.md)) has a small line above its text:
+  who sent it, linked to that chat, and `reply to <address>` when that is not the sender. The line comes from the
+  core's data (`message_id`, `from` and `reply_to` beside the update), so text I type that looks like a header stays
+  text.
 - **Runs of tool calls.** The tool calls between two messages are one line, collapsed by default. While the agent
   works on them, the line shows the title of the current call and the number of calls so far; afterwards only the
   number, such as "12 tool calls". Both name failed calls. Clicking the line, or Enter or Space on it, expands it to
@@ -196,10 +201,12 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   `rid` and the option's ID or the answer as JSON (`session_answer` takes an optional `rid` and refuses with
   `that request was already answered` when a later request is open by then). When the request is resolved by anyone else, the card closes with "answered by <by>" and
   my answer is not sent; when my answer arrives after another one, the core's error is shown on the card.
-- NORMATIVE. **Needs you.** A view that lists every session started by `me` whose `activity` is `waiting`, with its
-  space and the request, and every `notify` event received while the page is open, newest first.
-  Clicking an entry opens its tab; a `notify` entry can be dismissed. Sessions a bot started appear only in the
-  sidebar. `notify` events are held in the page only, so those sent while no page is open reach me only through the
+- NORMATIVE. **Needs you.** A view that lists every session whose `activity` is `waiting`, whoever started it, with its
+  space, the request and the bot that started it, if one did, and every `notify` event received while the page is
+  open, newest first.
+  Clicking an entry opens its tab; a `notify` entry can be dismissed. The default notification
+  handlers still notify me only of sessions I started. `notify` events are held in the page only, so those sent while
+  no page is open reach me only through the
   notification handlers.
 - **Harness and model.** The chat's footer shows the session's harness and model; hovering it shows the launcher.
   The model is what the agent reports in ACP config options of category `model` (in the responses to
@@ -238,7 +245,7 @@ Every operation of the core, and where it is in the GUI.
 | `session_answer` | `dk session answer` | request cards in the chat and in the office |
 | `session_stop` | `dk session stop` | "Done" in the chat's footer and on a session's row in the sidebar (see "Done") |
 | `session_read` | `dk session read` | what a session last said, in the office |
-| `session_ls`, `session_wait`, `session_send` | `dk session ls/wait/send` | not as such: the sidebar and the chat show and send the same |
+| `session_ls`, `session_wait`, `send` | `dk session ls/wait`, `dk send` | not as such: the sidebar and the chat show and send the same |
 | `session_show` | `dk session show` | no: it is for agents; the sidebar and the chat show the same |
 | `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
 | `session_export` | `dk session export` | no: an export is a file for scripts |
@@ -293,7 +300,7 @@ The spikes' operations
   control that sends, and retries every 2 seconds. When it is reachable again, the banner goes, the sidebar
   resubscribes and every open tab reattaches and draws its replay again. Text typed into a prompt box is kept.
 - A prompt sent while a turn is running is queued by the core; the chat shows it as queued until its turn starts.
-- A prompt to an `interrupted` session resumes it, as `dk session send` does; any error the core returns is shown in
+- A prompt to an `interrupted` session resumes it, as `dk send` does; any error the core returns is shown in
   the tab, and the session stays as the core left it.
 - A tab on a `handed_over`, `ended` or `error` session is read-only and says why.
 - When an operation started from the page fails (any operation in the table above, such as `session_new`,
@@ -335,6 +342,9 @@ None for this build.
 
 ## Changes
 
+- 2026-12-23, with [messages.md](messages.md), approved by me and implemented: messages show their sender in the chat;
+  "Needs you" lists every waiting session, naming the bot that started it. The office's list of who needs me is the
+  same list; its `!` stays yellow only for sessions I started.
 - 2026-12-23, with [onboarding.md](onboarding.md), approved by me and implemented: "New bot" asks for a role,
   "New project" makes projects from URLs or a folder, "Clone" in the project tab, and `new_in` in the snapshot.
 - 2026-12-22, with [office.md](office.md), approved by me: the office tab, with "Office" in the sidebar;

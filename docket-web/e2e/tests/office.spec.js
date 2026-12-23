@@ -100,7 +100,7 @@ test('a request is answered in the dialogue', async ({ page }) => {
   await expect(page.getByTestId('office-said')).toContainText('permission: allow');
   await expect(page.getByTestId('office-needs')).toHaveCount(0);
   // The next request replaces the card, and one answered elsewhere takes its card with it.
-  d.dk(['session', 'send', id, 'question']);
+  d.dk(['send', id, 'question']);
   await expect(card.getByTestId('field')).toBeVisible();
   await expect(talk(page).getByTestId('resolved-by')).toHaveCount(0);
   d.dk(['session', 'answer', id, 'blue']);
