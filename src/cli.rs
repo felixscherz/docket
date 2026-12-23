@@ -54,6 +54,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: BotCmd,
     },
+    /// Print the `dk` skill, which explains how agents use `dk`.
+    Skill,
     /// The harnesses a new session can use, and the launcher each one runs.
     Harness {
         #[command(subcommand)]
@@ -430,6 +432,12 @@ enum SessionCmd {
 
 pub fn main() -> i32 {
     let cli = Cli::parse();
+    if let Cmd::Skill = cli.cmd {
+        // Needs no docket, so it comes before finding one. A closed pipe, as with `| head`, is no failure.
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(crate::awareness::skill().as_bytes());
+        return 0;
+    }
     let role = match &cli.cmd {
         Cmd::Serve { action: None, .. } => Role::Daemon,
         _ => Role::Client,
@@ -525,6 +533,7 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Bot { cmd } => bot(cmd),
         Cmd::Session { cmd } => session(cmd),
         Cmd::Pr { cmd } => pr(cmd),
+        Cmd::Skill => unreachable!("printed before finding a docket"),
         Cmd::Harness {
             cmd:
                 HarnessCmd::Ls {

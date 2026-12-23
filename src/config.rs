@@ -413,6 +413,10 @@ pub fn load_bot(dir: &Path) -> Result<BotConfig> {
 }
 
 /// The built-in launchers.
+/// opencode takes no system prompt over ACP, so its launcher adds the note for bots to its instructions
+/// (docs/specs/awareness.md). A path that would need escaping in JSON is left out.
+const OPENCODE_ACP: &str = r#"case "$DOCKET_NOTE" in ""|*[\\\"]*) ;; *) [ -n "${OPENCODE_CONFIG_CONTENT+set}" ] || export OPENCODE_CONFIG_CONTENT="{\"instructions\":[\"$DOCKET_NOTE\"]}" ;; esac; exec opencode acp"#;
+
 pub fn builtin_launcher(harness: &str) -> Option<Launcher> {
     let sh = |cmd: &str| vec!["sh".to_string(), "-c".to_string(), cmd.to_string()];
     match harness {
@@ -425,7 +429,7 @@ pub fn builtin_launcher(harness: &str) -> Option<Launcher> {
             tui: Some(sh("exec claude --resume \"$DOCKET_ACP_SESSION_ID\"")),
         }),
         "opencode" => Some(Launcher {
-            acp: vec!["opencode".into(), "acp".into()],
+            acp: sh(OPENCODE_ACP),
             tui: Some(sh(
                 "exec opencode --standalone -s \"$DOCKET_ACP_SESSION_ID\"",
             )),

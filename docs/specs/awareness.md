@@ -1,6 +1,6 @@
 # Awareness: how agents know about docket
 
-Status: Accepted
+Status: Implemented
 Date: 2026-12-23
 
 A bot knows from its first turn that it runs in docket and that `dk` is its tool. Every other agent finds out through
@@ -113,7 +113,7 @@ Use `dk` to create workspaces, to start agents in them, to message other session
 - docket never sends the mode `override`, and never sends `systemPrompt` to an agent that does not advertise it or for
   a session outside a bot.
 - docket does not send it on `session/fork`, where the field is not stable. A fork gets the note when docket loads it in
-  its own process.
+  its own process. A stopped session that is loaded only to be forked gets it in that load too.
 - An agent that answers with an error fails the start or resume like any other error there (spaces.md).
 - The note is not a prompt: it is not in the session's log, and the GUI does not show it.
 
@@ -123,13 +123,15 @@ Use `dk` to create workspaces, to start agents in them, to message other session
   of it. When it cannot, it logs that and runs on, and `DOCKET_NOTE` is not set.
 - The ACP launcher of a session in a bot gets `DOCKET_NOTE`, the absolute path of that file, whether or not its agent
   advertises `systemPrompt`: docket learns that only after the launcher runs. No other launcher, TUI, terminal,
-  handler, hook or setup gets it, and `dk serve` removes it from its own environment when it starts.
+  handler, hook or setup gets it, and `dk serve` removes it from its own environment when it starts. It is dropped
+  wherever docket's identity variables are, so a TUI that a bot's agent opens does not inherit it.
 - The built-in `opencode` launcher adds the file to opencode's instructions when `DOCKET_NOTE` is set, by setting
   `OPENCODE_CONFIG_CONTENT` for opencode. When that variable is already set, it leaves it as it is, and the bot
-  runs without the note.
+  runs without the note. The same holds when the path has a `"` or a `\`, which JSON would need escaped.
 - A session whose agent does neither runs without the note, and nothing fails.
 
-Guidance: this launcher was tried.
+Guidance: this launcher was tried. The built-in one is a single line, as `dk harness ls` shows it, and also checks the
+path.
 
 ```sh
 if [ -n "$DOCKET_NOTE" ] && [ -z "$OPENCODE_CONFIG_CONTENT" ]; then
@@ -145,7 +147,8 @@ container has to mount the file.
 ### `dk skill` (NORMATIVE)
 
 - `dk skill` prints the text of `skills/dk/SKILL.md` as it was when `dk` was built, without its frontmatter, and exits 0.
-- It needs no `dk serve`, and works inside and outside a session.
+- It needs no `dk serve`, and works inside and outside a session. It does not look for a docket at all, so it cannot fail
+  for one, and a development build prints no `development docket` line for it.
 
 ### Agents outside bots
 
@@ -203,6 +206,26 @@ By hand once, with Claude Code and with opencode and the real `dk`: the success 
 - opencode advertises `systemPrompt`: the built-in launcher then stops passing the file, or bots get the note twice.
 - docket has more to tell a bot than this note.
 
+## Known limits
+
+- What a bot's agent starts itself inherits the environment of its launcher. So an `opencode` that a bot on opencode runs
+  is told that it is a bot, and so are the opencode sessions of a development docket that bot starts. Preventing it
+  would need code for opencode in the core.
+- The built-in opencode launcher runs through `sh`: when opencode is not installed, the start fails with the shell's
+  message instead of docket's.
+
 ## Open questions
 
 None that hold up building it.
+
+## Changes
+
+- 2026-12-23, before building, from reading the spec against the code: paths the opencode launcher cannot pass on;
+  `dk skill` looks for no docket and prints no development line; a TUI opened by a bot's agent; loading a stopped session
+  to fork it; the known limits. The spec was silent on each.
+- 2026-12-23, after building, checked by hand with the real `dk`, Claude Code (Sonnet) and opencode (its default model):
+  - A bot asked to have an agent do something ran `dk skill`, then `dk session new`: one run each.
+  - A bot asked for a quick look with a subagent used its own: one run each.
+  - An agent in a workspace, with the skill installed, that got a message loaded the skill and used `dk session new`: three
+    of three runs each. opencode reported back with `dk send` every time, Claude Code in none of the three: it answered in
+    its chat. That is a question for messages.md ([open-questions.md](../open-questions.md), 10).

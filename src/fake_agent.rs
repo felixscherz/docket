@@ -19,7 +19,9 @@
 //! A new session reports two slash commands, `/review` and `/test` (which takes input).
 //!
 //! Switches: `DOCKET_FAKE_NO_FORK` stops advertising fork; `DOCKET_FAKE_NO_RESUME` rejects
-//! `session/resume` and `session/load`; `DOCKET_FAKE_LOAD_ONLY` stops advertising resume, so sessions are loaded.
+//! `session/resume` and `session/load`; `DOCKET_FAKE_LOAD_ONLY` stops advertising resume, so sessions are loaded;
+//! `DOCKET_FAKE_SYSTEM_PROMPT` advertises `systemPrompt`, and `refuse` answers requests that carry one with an error;
+//! `DOCKET_FAKE_REQUESTS` names a file that gets every request about a session, one JSON object per line.
 
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -365,6 +367,8 @@ pub fn run() -> i32 {
     let no_fork = std::env::var_os("DOCKET_FAKE_NO_FORK").is_some();
     let no_resume = std::env::var_os("DOCKET_FAKE_NO_RESUME").is_some();
     let load_only = std::env::var_os("DOCKET_FAKE_LOAD_ONLY").is_some();
+    let system_prompt = std::env::var("DOCKET_FAKE_SYSTEM_PROMPT").ok();
+    let requests = std::env::var_os("DOCKET_FAKE_REQUESTS");
     let mut a = Agent {
         rx,
         backlog: VecDeque::new(),
@@ -374,7 +378,21 @@ pub fn run() -> i32 {
     while let Some(m) = a.next() {
         let id = m["id"].clone();
         let sid = m["params"]["sessionId"].as_str().unwrap_or("").to_string();
-        match m["method"].as_str().unwrap_or("") {
+        let method = m["method"].as_str().unwrap_or("");
+        if let (Some(file), true) = (&requests, method.starts_with("session/")) {
+            let entry = json!({"session": std::env::var("DOCKET_SESSION").ok(), "method": method, "params": m["params"]});
+            let mut f = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(file)
+                .unwrap();
+            f.write_all(format!("{entry}\n").as_bytes()).unwrap();
+        }
+        if system_prompt.as_deref() == Some("refuse") && !m["params"]["systemPrompt"].is_null() {
+            error(&id, "cannot apply the system prompt (fake)");
+            continue;
+        }
+        match method {
             "initialize" => {
                 let mut sc = json!({"close": {}});
                 if !load_only {
@@ -382,6 +400,9 @@ pub fn run() -> i32 {
                 }
                 if !no_fork {
                     sc["fork"] = json!({});
+                }
+                if system_prompt.is_some() {
+                    sc["systemPrompt"] = json!({});
                 }
                 respond(
                     &id,

@@ -2,6 +2,9 @@
 
 use anyhow::{bail, Result};
 
+/// The file with the note for a bot's agent (docs/specs/awareness.md).
+pub const NOTE_VAR: &str = "DOCKET_NOTE";
+
 /// The identity variables a session's processes carry; `dk serve`, handlers and TUIs drop them.
 pub const IDENTITY_VARS: &[&str] = &[
     "DOCKET_DIR",
@@ -14,6 +17,7 @@ pub const IDENTITY_VARS: &[&str] = &[
     "DOCKET_BOT_ID",
     "DOCKET_PORT_OFFSET",
     "DOCKET_ACP_SESSION_ID",
+    NOTE_VAR,
 ];
 
 /// A bot name or workspace slug: `[a-z0-9][a-z0-9._-]{0,63}`, and a valid git branch name.

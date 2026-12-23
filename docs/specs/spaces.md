@@ -262,11 +262,12 @@ The running `dk serve` is the daemon; older text calls it the host. Which one a 
   so no identity leaks into the launchers and handlers it starts. It also removes `DOCKET_STATE_DIR` and
   `DOCKET_CONFIG_DIR` and sets `DOCKET_SOCKET`, the absolute path of its socket: what it starts reaches it by that.
 - Each session runs in its own launcher process.
-- **docket adds nothing to a session's context.** It sends no system prompt, no instructions and no MCP servers
+- **docket adds nothing to a session's context**, with two exceptions. It sends no instructions and no MCP servers
   (`session/new` gets `mcpServers: []`); what an agent knows comes from its working directory, such as a bot's
   `AGENTS.md`. In `initialize` it advertises only form elicitation, so agents can ask questions that
-  `dk session answer` answers; no `fs` or `terminal` client capabilities. The one exception is the line that says who
-  sent a message and where to reply ([messages.md](messages.md), "The header"). Skills that teach agents about `dk`
+  `dk session answer` answers; no `fs` or `terminal` client capabilities. The exceptions are the line that says who
+  sent a message and where to reply ([messages.md](messages.md), "The header"), and the note that tells a bot it runs in
+  docket, added to its system prompt ([awareness.md](awareness.md)). Skills that teach agents about `dk`
   are installed separately and are not part of this spec.
 - **Configuration is re-read on every use.** `dk serve` reads the user configuration, `docket.toml` and `bot.toml`
   each time it needs them (the inventory, launchers, handlers, hooks), so an edit to a file, by hand or later by a
@@ -322,7 +323,8 @@ Later specs add rows; a label, once printed, keeps its meaning.
   the user configuration, then the built-in launchers:
   `claude`: `acp = ["npx", "--yes", "@agentclientprotocol/claude-agent-acp@<version>"]`,
   `tui = ["sh", "-c", "exec claude --resume \"$DOCKET_ACP_SESSION_ID\""]`;
-  `opencode`: `acp = ["opencode", "acp"]`, `tui = ["sh", "-c", "exec opencode --standalone -s \"$DOCKET_ACP_SESSION_ID\""]` (`--standalone` runs the TUI in its
+  `opencode`: `acp` runs `opencode acp`, with the note for a bot added to its instructions
+  ([awareness.md](awareness.md)), `tui = ["sh", "-c", "exec opencode --standalone -s \"$DOCKET_ACP_SESSION_ID\""]` (`--standalone` runs the TUI in its
   own process, so plugins see its environment, `DOCKET_SESSION` included).
   Any name with a launcher is a harness.
 - A session's harness is the one passed with `--harness`, else the bot's `harness` (in a bot) or the project's
@@ -342,6 +344,7 @@ Later specs add rows; a label, once printed, keeps its meaning.
   | `DOCKET_STARTED_BY` | `me` or `bot:<name>` |
   | `DOCKET_BOT_ID` | the bot's name, for a session in a bot; unset otherwise |
   | `DOCKET_PORT_OFFSET` | the workspace's port offset; unset in a bot |
+  | `DOCKET_NOTE` | the file with the note for bots, only for the ACP launcher of a session in a bot ([awareness.md](awareness.md)) |
 
 - A launcher must pass these variables on to the agent (a container launcher too), so that `dk` run by the agent
   knows who calls it.
@@ -673,6 +676,9 @@ None for this build. AHP, messaging, triggers and sandboxes are later specs,
 listed under "Not in this spec", and this spec says what the build does until then.
 
 ## Changes
+
+- 2026-12-23, with [awareness.md](awareness.md): bots get a note in their system prompt; `DOCKET_NOTE`; the built-in
+  `opencode` launcher; `dk skill`, which needs no `dk serve`.
 
 - 2026-12-23, with [instances.md](instances.md): the host is called the daemon; `DOCKET_SOCKET` instead of the folder
   variables for everything it starts, with its `dk` first on `PATH`; `dk serve` is refused only in a session of its own
