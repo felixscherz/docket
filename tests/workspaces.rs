@@ -34,6 +34,20 @@ fn serve_refuses_inside_a_session_and_a_second_instance() {
     );
 }
 
+/// A process that a killed `dk serve` was just starting can hold its socket open for a moment: nobody answers there.
+#[test]
+fn a_socket_that_nobody_answers_on_does_not_stop_dk_serve() {
+    let mut e = Env::new();
+    let state = e.root().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let dead = std::os::unix::net::UnixListener::bind(state.join("dk.sock")).unwrap();
+    e.serve = Some(e.spawn_dk(&e.root(), &["serve"]));
+    // dk serve could connect; then the other process lets go of the socket.
+    drop(dead.accept().unwrap());
+    drop(dead);
+    e.until("dk serve to answer", || e.dk(&["ws", "ls"]).code == 0);
+}
+
 #[test]
 fn stale_socket_is_replaced_and_stop_works() {
     let mut e = Env::new();
