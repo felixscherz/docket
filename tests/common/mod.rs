@@ -75,7 +75,8 @@ fn answers(sock: &Path) -> bool {
 /// A program at another path. It runs once here, since macOS checks each new copy when it first runs, which can take
 /// longer than the tests' short timeouts.
 pub fn copy_program(from: &Path, to: &Path) {
-    if std::fs::hard_link(from, to).is_err() {
+    // Never copied over a link to itself, which would empty the program.
+    if !to.exists() && std::fs::hard_link(from, to).is_err() {
         std::fs::copy(from, to).unwrap();
     }
     let o = Command::new(to).arg("--version").output().unwrap();

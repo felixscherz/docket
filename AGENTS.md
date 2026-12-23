@@ -20,7 +20,7 @@ it is inspiration, not something to keep or migrate.
   [awareness.md](docs/specs/awareness.md) for how agents know about docket (accepted, not built yet),
   [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
   [app.md](docs/specs/app.md) for the Mac app,
-  [instances.md](docs/specs/instances.md) for working on docket in docket (accepted, not built yet).
+  [instances.md](docs/specs/instances.md) for working on docket in docket.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
@@ -70,6 +70,19 @@ All of docket's design lives in this repository:
   as each spec's "How it is verified" describes. They never call a real model.
 - Every `NORMATIVE` requirement in a spec has a test; keep it that way.
 - `cargo fmt` and `cargo clippy` run as pre-commit hooks and in CI (`.github/workflows/ci.yml`).
+
+## Working on docket in docket
+
+In a session of docket, two dockets are in play ([docs/specs/instances.md](docs/specs/instances.md)):
+
+- `dk` is the docket that hosts you. Use it to report back, never to try your changes.
+- `target/debug/dk` is the docket you are building. Test with it, `dk serve` and `target/debug/dk-web` included: it has
+  an instance of its own for this worktree, with a fake agent. `target/debug/dk serve restart` starts it with your
+  latest build, and `target/debug/dk serve status` shows which docket it is.
+- Never run `cargo install`, `pkill` or `killall` on docket, and never copy a build out of `target/` to run it. That
+  would reach the docket that hosts you.
+
+I update my own docket, outside docket, from a commit whose tests pass.
 
 ## Commits
 
