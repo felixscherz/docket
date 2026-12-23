@@ -12,7 +12,7 @@ so bots can do what you can.
 - [docs/decisions.md](docs/decisions.md), [docs/open-questions.md](docs/open-questions.md) and
   [docs/research/](docs/research/): why it looks the way it does, and what is still open
 
-The earlier docket, built around goals, is the release `v0.1.0`.
+The earlier docket, built around goals, is the tag `v0.1.0`.
 
 ## Install
 
