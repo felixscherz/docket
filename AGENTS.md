@@ -19,7 +19,8 @@ it is inspiration, not something to keep or migrate.
   [messages.md](docs/specs/messages.md) for messages between sessions (accepted, not built yet),
   [awareness.md](docs/specs/awareness.md) for how agents know about docket (accepted, not built yet),
   [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
-  [app.md](docs/specs/app.md) for the Mac app.
+  [app.md](docs/specs/app.md) for the Mac app,
+  [instances.md](docs/specs/instances.md) for working on docket in docket (accepted, not built yet).
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
@@ -87,4 +88,10 @@ All of docket's design lives in this repository:
   it and where to reply.
 - **Note**: the fixed text docket adds to a bot's system prompt, saying that it runs in docket and has `dk`.
 - **Launcher**: the command that starts an ACP agent for a session; a harness is a launcher's name.
+- **Daemon**: the running `dk serve`, which hosts the sessions; `dk`, `dk-web` and the app are its clients.
+  Older specs call it the host.
+- **Instance**: what one daemon owns: its state and configuration folders, and the bots, projects and sessions it knows.
+  `DOCKET_SOCKET` says which daemon a client talks to.
+- **Development build**, **development instance**: a `dk` run from Cargo's target folder, and the instance of its own it
+  uses, one per worktree.
 - **App**: docket's Mac app, which shows the GUI in a window of its own; one client of `dk serve` among others.
