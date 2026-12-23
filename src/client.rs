@@ -52,3 +52,39 @@ pub fn request_exit(req: Request) -> Result<(Value, Option<i32>)> {
 pub fn request(req: Request) -> Result<Value> {
     Ok(request_exit(req)?.0)
 }
+
+/// Send a streaming request (`ws_new`, `ws_add`, `ws_setup`): print each `out` line's text on stdout, then return
+/// the `result` line's data, or its error.
+pub fn request_stream(req: Request) -> Result<Value> {
+    let req = req.to_line(&ctx());
+    let mut stream = connect()?;
+    let mut line = serde_json::to_vec(&req)?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    let out = std::io::stdout();
+    for l in BufReader::new(stream).lines() {
+        let l = l?;
+        let v: Value = serde_json::from_str(&l)?;
+        match v["type"].as_str() {
+            Some("out") => {
+                let mut o = out.lock();
+                writeln!(o, "{}", v["text"].as_str().unwrap_or(""))?;
+                o.flush()?;
+            }
+            Some("result") | None => {
+                if v["ok"].as_bool() == Some(true) {
+                    return Ok(v["data"].clone());
+                }
+                return Err(anyhow!(
+                    "{}",
+                    v["error"].as_str().unwrap_or("dk serve failed")
+                ));
+            }
+            _ => {}
+        }
+    }
+    bail!(
+        "dk serve closed the connection; see {}",
+        crate::paths::server_log().display()
+    )
+}

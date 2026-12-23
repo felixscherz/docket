@@ -36,6 +36,8 @@ pub async fn serve() -> Result<()> {
         }
         std::fs::remove_file(&sock)?;
     }
+    // Before accepting requests: end the setups an earlier dk serve left, and fail their workspaces.
+    workspaces::sweep_setups().await;
     let listener = UnixListener::bind(&sock)?;
     paths::log(&format!(
         "dk serve {} listening on {}",
@@ -68,6 +70,7 @@ pub async fn serve() -> Result<()> {
     }
     host.shutdown().await;
     crate::terminal::kill_all();
+    crate::setup::end_all().await;
     let _ = std::fs::remove_file(&sock);
     paths::log("dk serve stopped");
     Ok(())
@@ -87,11 +90,22 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
     let Some(first) = lines.next_line().await? else {
         return Ok(());
     };
-    let parsed = serde_json::from_str::<Value>(&first)
-        .map_err(|e| anyhow!("not JSON: {e}"))
-        .and_then(Request::parse);
-    let (ctx, req) = match parsed {
+    let value = serde_json::from_str::<Value>(&first).map_err(|e| anyhow!("not JSON: {e}"));
+    let op = value
+        .as_ref()
+        .ok()
+        .and_then(|v| v["op"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let (ctx, req) = match value.and_then(Request::parse) {
         Ok(x) => x,
+        // A streamed request that does not parse still ends with one result line.
+        Err(e) if crate::protocol::RESULT_STREAMING.contains(&op.as_str()) => {
+            return write_line(
+                &mut w,
+                &json!({"type": "result", "ok": false, "error": format!("{e:#}")}),
+            )
+            .await
+        }
         Err(e) => {
             return write_line(&mut w, &json!({"ok": false, "error": format!("{e:#}")})).await
         }
@@ -108,6 +122,9 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
             return attach(host, &ctx, &id, replay, check, lines, w).await;
         }
         Request::Watch => return watch(host, lines, w).await,
+        r @ (Request::WsNew { .. } | Request::WsAdd { .. } | Request::WsSetup { .. }) => {
+            return streamed(host, r, ctx, w).await
+        }
         Request::TermAttach { id } => return term_attach(&id, lines, w).await,
         Request::Stop => {
             write_line(&mut w, &json!({"ok": true, "data": "stopping"})).await?;
@@ -140,34 +157,27 @@ fn user() -> Result<UserConfig> {
 async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
     match req {
         Request::Ping => data("pong"),
-        Request::Init => data(workspaces::init(&paths::absolute(&ctx.cwd, Path::new("."))).await?),
-        Request::RepoAdd { url, project } => {
-            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            data(workspaces::repo_add(&p, &url).await?)
+        Request::Init { no_repo } => {
+            data(crate::project::init(&paths::absolute(&ctx.cwd, Path::new(".")), no_repo).await?)
         }
-        Request::WsNew {
-            slug,
-            repos,
-            project,
-            title,
-            r#ref,
-        } => {
-            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            let caller = ctx.caller.clone();
-            // Creation runs in dk serve: it completes even when the caller goes away.
-            let task = tokio::spawn(async move {
-                workspaces::ws_new(&p, &slug, &repos, title, r#ref, &caller).await
-            });
-            data(task.await??)
-        }
-        Request::WsAdd {
-            slug,
-            repos,
+        Request::RepoAdd {
+            sources,
+            name,
             project,
         } => {
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            let task = tokio::spawn(async move { workspaces::ws_add(&p, &slug, &repos).await });
-            data(task.await??)
+            let (text, failed) =
+                crate::project::repo_add(&p, &sources, name.as_deref(), &ctx.cwd).await?;
+            Ok(Reply::Exit(json!(text), if failed { 1 } else { 0 }))
+        }
+        Request::RepoClone { repos, project } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            let (text, failed) = crate::project::repo_clone(&p, &repos).await?;
+            Ok(Reply::Exit(json!(text), if failed { 1 } else { 0 }))
+        }
+        Request::WsShow { slug, project } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            data(workspaces::ws_show(&space::find_workspace(&p, &slug)?)?)
         }
         Request::WsLs { project } => {
             let cfg = user()?;
@@ -186,41 +196,63 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         }
         Request::WsRm {
             slug,
+            path,
             project,
             force,
         } => {
-            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            let space = space::workspace_space(&p, &slug);
-            let own = ctx
-                .session
-                .as_ref()
-                .is_some_and(|id| space.record_path(id).exists());
-            let h = host.clone();
-            let caller = ctx.caller.clone();
-            let label = slug.clone();
-            let msg_label = slug.clone();
-            let task = tokio::spawn(async move {
-                let r = workspaces::ws_rm(h, p, slug, force, caller.clone()).await;
-                match &r {
-                    Ok(m) => paths::log(m),
-                    Err(e) => {
-                        paths::log(&format!("deleting workspace {label}: {e:#}"));
-                        events::emit(
-                            "workspace.error",
-                            Some(&space),
-                            None,
-                            json!({"by": caller, "reason": format!("{e:#}")}),
-                        );
+            let cfg = user()?;
+            match (slug, path) {
+                (Some(slug), None) => {
+                    let p = inventory::resolve_project(&cfg, project.as_deref(), &ctx.cwd)?;
+                    match space::find_workspace(&p, &slug) {
+                        Ok(space) => rm_space(host.clone(), ctx, space, force).await,
+                        Err(e) => {
+                            // A folder a creation stopped in step 2 left, in any of the workspace folders.
+                            let leftovers: Vec<PathBuf> = space::workspace_folders(&p)
+                                .iter()
+                                .map(|f| f.join(&slug))
+                                .filter(|d| d.exists())
+                                .collect();
+                            if leftovers.is_empty() {
+                                return Err(e);
+                            }
+                            let mut msgs = Vec::new();
+                            for d in leftovers {
+                                msgs.push(workspaces::rm_leftover(&p, &d).await?);
+                            }
+                            data(msgs.join("\n"))
+                        }
                     }
                 }
-                r
-            });
-            if own {
-                data(format!(
-                    "deleting workspace {msg_label}; dk serve finishes it"
-                ))
-            } else {
-                data(task.await??)
+                (None, Some(path)) => {
+                    let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(&path));
+                    let dir = std::fs::canonicalize(&dir)
+                        .map_err(|_| anyhow!("{} is not a workspace", dir.display()))?;
+                    if let Ok(w) = space::read_workspace(&dir) {
+                        let space = space::workspace_at(&dir, &w.project);
+                        return rm_space(host.clone(), ctx, space, force).await;
+                    }
+                    // A leftover folder: of the named project, the one around, or the one whose workspace folder
+                    // holds it.
+                    let mut candidates = Vec::new();
+                    if let Ok(p) = inventory::resolve_project(&cfg, project.as_deref(), &ctx.cwd) {
+                        candidates.push(p);
+                    }
+                    if project.is_none() {
+                        candidates.extend(inventory::projects(&cfg).into_iter().map(|p| p.path));
+                    }
+                    let parent = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let owner = candidates.into_iter().find(|p| {
+                        space::workspace_folders(p)
+                            .iter()
+                            .any(|f| space::same_path(f, &parent))
+                    });
+                    match owner {
+                        Some(p) => data(workspaces::rm_leftover(&p, &dir).await?),
+                        None => bail!("{} is not a workspace", dir.display()),
+                    }
+                }
+                _ => bail!("name a workspace by slug or path"),
             }
         }
         Request::BotNew {
@@ -395,7 +427,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         } => {
             let cfg = user()?;
             let sp = space::parse_space(&cfg, &space, project.as_deref(), &ctx.cwd)?;
-            if sp.kind == Kind::Workspace && sp.state() != "active" {
+            if sp.kind == Kind::Workspace && !host::starts_in(&sp.state()) {
                 bail!("workspace {} is {}", sp.name, sp.state());
             }
             let t =
@@ -426,9 +458,141 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             acp_space(target.as_deref(), project.as_deref(), ctx)?;
             data("ok")
         }
-        Request::Stop | Request::Attach { .. } | Request::Watch | Request::TermAttach { .. } => {
+        Request::Stop
+        | Request::Attach { .. }
+        | Request::Watch
+        | Request::TermAttach { .. }
+        | Request::WsNew { .. }
+        | Request::WsAdd { .. }
+        | Request::WsSetup { .. } => {
             unreachable!("connection handles the streaming requests and stop")
         }
+    }
+}
+
+/// `dk ws rm` of a workspace: in its own task, so it completes when the caller goes away; a session deleting its own
+/// workspace gets its answer at once.
+async fn rm_space(host: Arc<Host>, ctx: &Ctx, space: Space, force: bool) -> Result<Reply> {
+    let expected = space.workspace_toml().ok().map(|w| w.id);
+    let own = ctx
+        .session
+        .as_ref()
+        .is_some_and(|id| space.record_path(id).exists());
+    let caller = ctx.caller.clone();
+    let label = space.name.clone();
+    let name = space.name.clone();
+    let sp = space.clone();
+    let task = tokio::spawn(async move {
+        let r = workspaces::ws_rm(host, sp, expected, force, caller.clone()).await;
+        match &r {
+            Ok(m) => paths::log(m),
+            Err(e) => {
+                paths::log(&format!("deleting workspace {label}: {e:#}"));
+                events::emit(
+                    "workspace.error",
+                    Some(&space),
+                    None,
+                    json!({"by": caller, "reason": format!("{e:#}")}),
+                );
+            }
+        }
+        r
+    });
+    if own {
+        data(format!("deleting workspace {name}; dk serve finishes it"))
+    } else {
+        data(task.await??)
+    }
+}
+
+/// `ws_new`, `ws_add` and `ws_setup`: `out` lines as they come, then one `result` line. The work runs in its own
+/// task, so it completes when the caller goes away.
+async fn streamed(
+    host: Arc<Host>,
+    req: Request,
+    ctx: Ctx,
+    mut w: tokio::net::unix::OwnedWriteHalf,
+) -> Result<()> {
+    let _ = host;
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let mut task = tokio::spawn(async move { run_streamed(req, &ctx, tx).await });
+    let mut listening = true;
+    let res = loop {
+        tokio::select! {
+            Some(t) = rx.recv() => {
+                if listening && write_line(&mut w, &json!({"type": "out", "text": t})).await.is_err() {
+                    listening = false;
+                }
+            }
+            r = &mut task => break r,
+        }
+    };
+    while let Ok(t) = rx.try_recv() {
+        if listening
+            && write_line(&mut w, &json!({"type": "out", "text": t}))
+                .await
+                .is_err()
+        {
+            listening = false;
+        }
+    }
+    let line = match res {
+        Ok(Ok(v)) => json!({"type": "result", "ok": true, "data": v}),
+        Ok(Err(e)) => json!({"type": "result", "ok": false, "error": format!("{e:#}")}),
+        Err(e) => json!({"type": "result", "ok": false, "error": format!("{e}")}),
+    };
+    if listening {
+        let _ = write_line(&mut w, &line).await;
+    }
+    Ok(())
+}
+
+async fn run_streamed(req: Request, ctx: &Ctx, out: crate::setup::Out) -> Result<Value> {
+    match req {
+        Request::WsNew {
+            slug,
+            repos,
+            branch,
+            pr,
+            new_branch,
+            base,
+            project,
+            title,
+            r#ref,
+            no_wait,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            let args = workspaces::NewArgs {
+                slug,
+                repos,
+                branch,
+                pr,
+                new_branch,
+                base,
+                title,
+                ref_: r#ref,
+                no_wait,
+            };
+            workspaces::ws_new(&p, args, &ctx.caller, out).await
+        }
+        Request::WsAdd {
+            slug,
+            repos,
+            project,
+            no_wait,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            workspaces::ws_add(&p, &slug, &repos, no_wait, &ctx.caller, out).await
+        }
+        Request::WsSetup {
+            slug,
+            project,
+            no_wait,
+        } => {
+            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
+            workspaces::ws_setup(&p, &slug, no_wait, &ctx.caller, out).await
+        }
+        _ => bail!("not a streamed request"),
     }
 }
 
@@ -561,17 +725,11 @@ fn project_ls() -> Result<Value> {
                 continue;
             }
         };
-        let mut repos: Vec<String> = std::fs::read_dir(pc.repositories_dir(&p.path))
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| {
-                        let n = e.file_name().to_string_lossy().to_string();
-                        n.strip_suffix(".git").map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        repos.sort();
+        let repos: Vec<Value> = pc
+            .repos
+            .keys()
+            .map(|n| json!({"name": n, "cloned": pc.is_cloned(&p.path, n)}))
+            .collect();
         let spaces = space::project_workspaces(&p.path);
         let sessions: usize = spaces
             .iter()
@@ -787,64 +945,65 @@ fn harness_ls(sp: &Space) -> Result<Value> {
     Ok(json!({"space": sp.label(), "default": default, "harnesses": list}))
 }
 
-/// `project_show`: where a project is configured and what it uses.
+/// `project_show`: where a project is configured and what it uses; for an unreadable project, why.
 async fn project_show(project: &Path) -> Result<Value> {
     let cfg = user()?;
-    let pc = config::load_project(project)?;
     let toml_path = project.join("docket.toml");
     let entries: Vec<&String> = cfg
         .projects
         .iter()
         .filter(|e| inventory::matches_any(std::slice::from_ref(*e), project))
         .collect();
-    let dir = pc.repositories_dir(project);
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let n = e.file_name().to_string_lossy().to_string();
-                    n.strip_suffix(".git").map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    let mut repos = Vec::new();
-    for n in names {
-        let bare = dir.join(format!("{n}.git"));
-        let remote = crate::git::git(&bare, &["remote", "get-url", "origin"])
-            .await
-            .ok();
-        let rc = pc.repos.get(&n);
-        let forge = rc
-            .and_then(|r| r.forge.clone())
-            .or_else(|| pc.forge.clone())
-            .or_else(|| {
-                remote
-                    .as_deref()
-                    .and_then(crate::forge::detect)
-                    .map(|f| format!("{f} (from the remote)"))
-            });
-        repos.push(json!({"name": n, "path": bare, "remote": remote,
-            "base": rc.and_then(|r| r.base.clone()), "forge": forge}));
-    }
     let name = project
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_default();
-    Ok(json!({
+    let mut v = json!({
         "name": name,
         "path": project,
         "config": toml_path,
         "config_text": std::fs::read_to_string(&toml_path).unwrap_or_default(),
         "user_config": paths::user_config(),
         "inventory": entries,
-        "repositories": dir,
-        "repos": repos,
-        "forge": pc.forge,
         "workspaces": space::project_workspaces(project).len(),
-        "harnesses": harness_ls(&project_as_space(project))?,
-    }))
+        "workspace_folders": space::workspace_folders(project),
+    });
+    let pc = match config::load_project(project) {
+        Ok(pc) => pc,
+        Err(e) => {
+            v["unreadable"] = json!(format!("{e:#}"));
+            v["repos"] = json!([]);
+            return Ok(v);
+        }
+    };
+    let mut repos = Vec::new();
+    for (n, rc) in &pc.repos {
+        let path = pc.repo_path(project, n);
+        let cloned = pc.is_cloned(project, n);
+        let remote = if cloned {
+            crate::project::origin_url(&path).await
+        } else {
+            None
+        }
+        .or_else(|| rc.url.clone());
+        let forge = rc.forge.clone().or_else(|| pc.forge.clone()).or_else(|| {
+            remote
+                .as_deref()
+                .and_then(crate::forge::detect)
+                .map(|f| format!("{f} (from the remote)"))
+        });
+        repos.push(
+            json!({"name": n, "path": path, "remote": remote, "url": rc.url,
+            "base": rc.base, "forge": forge, "checkout": pc.checkout(n), "cloned": cloned,
+            "include": rc.include}),
+        );
+    }
+    v["repos"] = json!(repos);
+    v["workspaces_dir"] = json!(pc.workspaces_dir(project));
+    v["setup"] = json!(pc.setup);
+    v["forge"] = json!(pc.forge);
+    v["harnesses"] = harness_ls(&project_as_space(project))?;
+    Ok(v)
 }
 
 /// The replay of a session log, as `session/update` contents.
@@ -1044,7 +1203,7 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                 let sessions = space_sessions(host, &s, &ids).await;
                 list.push(match s.workspace_toml() {
                     Ok(w) => json!({"slug": w.slug, "title": w.title, "state": w.state,
-                        "created_by": w.created_by, "repos": w.repos.keys().collect::<Vec<_>>(),
+                        "created_by": w.created_by, "repos": workspaces::repos_json(&w),
                         "sessions": sessions,
                         // Spikes: docs/spikes/prs.md and docs/spikes/terminal.md.
                         "prs": crate::forge::read(&s), "terminals": terminals_of(&s)}),

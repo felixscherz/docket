@@ -103,14 +103,25 @@ fn workspace_and_bot_events() {
     let d = e.wait_event("workspace.deleted", |v| v["event"] == "workspace.deleted");
     assert_eq!(d["data"]["by"], "me");
     assert_eq!(d["space"]["created_by"], "bot:po");
-    std::fs::create_dir_all(p.join("overlays/api")).unwrap();
-    std::fs::write(p.join("overlays/api/README.md"), "x").unwrap();
+    let url = common::git(
+        &p.join("repositories/api"),
+        &["remote", "get-url", "origin"],
+    );
+    common::git(
+        &e.root().join("src-api"),
+        &[
+            "push",
+            "-q",
+            url.trim_start_matches("file://"),
+            "HEAD:refs/heads/bad",
+        ],
+    );
     e.dk_in(&p, &["ws", "new", "bad", "--repo", "api"]).fails();
     let er = e.wait_event("workspace.error", |v| v["event"] == "workspace.error");
     assert!(er["data"]["reason"]
         .as_str()
         .unwrap()
-        .contains("would replace"));
+        .contains("branch bad exists"));
     let bot = e.bot("po");
     let a = e.wait_event("bot.added", |v| v["event"] == "bot.added");
     assert_eq!(a["space"]["kind"], "bot");
@@ -129,9 +140,10 @@ fn handlers_filter_by_started_by_and_come_from_project_and_bot() {
          [[on]]\nevent = \"workspace.created\"\nstarted_by = \"me\"\nrun = \"echo x >> '{root}/never'\"\n"
     ));
     let (p, _) = workspace(&e);
+    let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
     std::fs::write(
         p.join("docket.toml"),
-        format!("[[on]]\nevent = \"session.started\"\nrun = \"echo $DOCKET_EVENT >> '{root}/project'\"\n"),
+        format!("{t}\n[[on]]\nevent = \"session.started\"\nrun = \"echo $DOCKET_EVENT >> '{root}/project'\"\n"),
     )
     .unwrap();
     let bot = e.bot("po");

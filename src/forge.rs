@@ -50,8 +50,13 @@ fn active_workspaces() -> Vec<Space> {
         .into_iter()
         .filter(|p| p.available)
         .flat_map(|p| space::project_workspaces(&p.path))
-        .filter(|s| s.state() == "active")
+        .filter(|s| polled(&s.state()))
         .collect()
+}
+
+/// The states in which a workspace's PRs are polled (docs/specs/projects.md, "States").
+fn polled(state: &str) -> bool {
+    matches!(state, "active" | "setup_failed")
 }
 
 fn prs_path(sp: &Space) -> std::path::PathBuf {
@@ -82,13 +87,14 @@ pub async fn poll(sp: &Space) -> Result<Value> {
     let pc = config::load_project(&project)?;
     // Ask the forge first: it can take a while, and nothing is held meanwhile.
     let mut repos = BTreeMap::new();
-    for repo in ws.repos.keys() {
+    for (repo, rs) in &ws.repos {
         let setting = pc
             .repos
             .get(repo)
             .and_then(|r| r.forge.clone())
             .or_else(|| pc.forge.clone());
-        let entry = match repo_prs(&sp.dir.join(repo), &ws.slug, setting.as_deref()).await {
+        let checkout = space::checkout_path(&sp.dir, &rs.checkout);
+        let entry = match repo_prs(&checkout, &rs.branch, setting.as_deref()).await {
             Ok(v) => v,
             Err(e) => json!({"error": format!("{e:#}"), "prs": []}),
         };
@@ -98,7 +104,7 @@ pub async fn poll(sp: &Space) -> Result<Value> {
     let _w = writing().lock().await;
     // The workspace may have been deleted, or started deleting, while the forge answered: then write nothing,
     // and never make its folder again.
-    if sp.state() != "active" || !sp.docket_dir().is_dir() {
+    if !polled(&sp.state()) || !sp.docket_dir().is_dir() {
         bail!("{} is no longer active", sp.label());
     }
     let before = read(sp);
@@ -125,13 +131,13 @@ pub async fn poll(sp: &Space) -> Result<Value> {
 }
 
 /// The PRs of one worktree's branch: `{"forge": "gh", "branch": …, "prs": [PR, …]}`.
-async fn repo_prs(wt: &Path, slug: &str, setting: Option<&str>) -> Result<Value> {
+async fn repo_prs(wt: &Path, recorded: &str, setting: Option<&str>) -> Result<Value> {
     if !wt.is_dir() {
         bail!("no worktree at {}", wt.display());
     }
     let branch = match git(wt, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
         Ok(b) if b != "HEAD" && !b.is_empty() => b,
-        _ => slug.to_string(),
+        _ => recorded.to_string(),
     };
     let forge = match setting {
         Some("gh" | "github") => "gh",
@@ -342,9 +348,174 @@ pub fn all_workspaces() -> Vec<Space> {
     active_workspaces()
 }
 
+/// A PR or MR URL: its forge, `<host>/<path>` and number.
+#[derive(Debug, PartialEq)]
+pub struct PrUrl {
+    pub forge: &'static str,
+    pub host: String,
+    pub path: String,
+    pub number: u64,
+}
+
+impl PrUrl {
+    /// `<host>/<path>`, reduced as repositories' origins are.
+    pub fn repo(&self) -> String {
+        reduce_path(&format!("{}/{}", self.host, self.path))
+    }
+}
+
+/// Read a PR URL by its shape: `/pull/<number>` is GitHub, `/-/merge_requests/<number>` is GitLab.
+pub fn pr_url(url: &str) -> Option<PrUrl> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let rest = rest.trim_end_matches('/');
+    let (host, rest) = rest.split_once('/')?;
+    let (forge, path, number) = if let Some((p, n)) = rest.rsplit_once("/-/merge_requests/") {
+        ("glab", p, n)
+    } else if let Some((p, n)) = rest.rsplit_once("/pull/") {
+        ("gh", p, n)
+    } else {
+        return None;
+    };
+    if host.is_empty() || path.is_empty() || n_invalid(number) {
+        return None;
+    }
+    Some(PrUrl {
+        forge,
+        host: host.to_string(),
+        path: path.to_string(),
+        number: number.parse().ok()?,
+    })
+}
+
+fn n_invalid(n: &str) -> bool {
+    n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn reduce_path(s: &str) -> String {
+    let s = s.to_ascii_lowercase();
+    let s = s.trim_end_matches('/');
+    let s = s.strip_suffix(".git").unwrap_or(s);
+    s.trim_end_matches('/').to_string()
+}
+
+/// A remote URL reduced to `<host>/<path>`, whether written `user@host:path`, `ssh://user@host/path` or
+/// `https://host/path`; `None` for one without a host (a local path, `file://`).
+pub fn reduce_remote(url: &str) -> Option<String> {
+    let (host, path) = match url.split_once("://") {
+        Some((scheme, rest)) => {
+            if scheme == "file" {
+                return None;
+            }
+            let (auth, path) = rest.split_once('/')?;
+            let host = auth.rsplit('@').next()?;
+            let host = host.split(':').next()?;
+            (host.to_string(), path.to_string())
+        }
+        None => {
+            let (auth, path) = url.split_once(':')?;
+            if auth.contains('/') {
+                return None;
+            }
+            (auth.rsplit('@').next()?.to_string(), path.to_string())
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(reduce_path(&format!(
+        "{host}/{}",
+        path.trim_start_matches('/')
+    )))
+}
+
+/// What creation needs of a PR.
+#[derive(Debug)]
+pub struct Pr {
+    pub number: u64,
+    pub head: String,
+    pub fork: bool,
+}
+
+/// Read a PR with its forge's CLI, in `dir`.
+pub async fn read_pr(dir: &Path, url: &str, u: &PrUrl) -> Result<Pr> {
+    if u.forge == "gh" {
+        let out = run(
+            dir,
+            "gh",
+            &[
+                "pr",
+                "view",
+                url,
+                "--json",
+                "number,headRefName,isCrossRepository",
+            ],
+        )
+        .await?;
+        let v: Value =
+            serde_json::from_str(&out).map_err(|e| anyhow!("gh printed no JSON: {e}"))?;
+        Ok(Pr {
+            number: v["number"].as_u64().unwrap_or(u.number),
+            head: v["headRefName"]
+                .as_str()
+                .ok_or_else(|| anyhow!("gh gave no headRefName"))?
+                .to_string(),
+            fork: v["isCrossRepository"].as_bool().unwrap_or(false),
+        })
+    } else {
+        let number = u.number.to_string();
+        let repo = format!("{}/{}", u.host, u.path);
+        let out = run(
+            dir,
+            "glab",
+            &["mr", "view", &number, "-R", &repo, "--output", "json"],
+        )
+        .await?;
+        let v: Value =
+            serde_json::from_str(&out).map_err(|e| anyhow!("glab printed no JSON: {e}"))?;
+        Ok(Pr {
+            number: v["iid"].as_u64().unwrap_or(u.number),
+            head: v["source_branch"]
+                .as_str()
+                .ok_or_else(|| anyhow!("glab gave no source_branch"))?
+                .to_string(),
+            fork: v["source_project_id"] != v["target_project_id"],
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_urls_and_remotes() {
+        let u = pr_url("https://github.com/Acme/API/pull/12").unwrap();
+        assert_eq!((u.forge, u.number), ("gh", 12));
+        assert_eq!(u.repo(), "github.com/acme/api");
+        let u = pr_url("https://gitlab.example.com/g/sub/app/-/merge_requests/3/").unwrap();
+        assert_eq!((u.forge, u.number), ("glab", 3));
+        assert_eq!(u.repo(), "gitlab.example.com/g/sub/app");
+        assert!(pr_url("https://github.com/acme/api/issues/12").is_none());
+        assert!(pr_url("https://github.com/acme/api/pull/x").is_none());
+        assert!(pr_url("github.com/acme/api/pull/1").is_none());
+        for r in [
+            "git@github.com:Acme/api.git",
+            "ssh://git@github.com/acme/api.git",
+            "ssh://git@github.com:22/acme/api",
+            "https://github.com/acme/api/",
+            "https://user@github.com/acme/api.git",
+        ] {
+            assert_eq!(
+                reduce_remote(r).as_deref(),
+                Some("github.com/acme/api"),
+                "{r}"
+            );
+        }
+        assert_eq!(reduce_remote("file:///tmp/x.git"), None);
+        assert_eq!(reduce_remote("/tmp/x.git"), None);
+    }
 
     #[test]
     fn hosts() {

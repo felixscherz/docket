@@ -1,6 +1,6 @@
 # Spaces: workspaces, bots, and the sessions in them
 
-Status: Implemented
+Status: Implemented; parts replaced by [projects.md](projects.md) (see Changes)
 Date: 2026-12-18, revised the same day after a fresh-context review (see Changes)
 
 The first spec of docket as an agentic development environment (ADE), on the `ade` branch.
@@ -636,6 +636,9 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-21: [projects.md](projects.md) replaces parts of this spec: Terms, Names and IDs, the project half of On
+  disk, Projects and workspaces, Creating a workspace, Overlays, Port offsets, where sessions start in The host,
+  Events, step 6 of Deleting a workspace and Session exports. Where the two differ, projects.md holds.
 - 2026-12-19: `dk debug paths` prints where docket's files are (for now the user configuration with the inventory),
   without `dk serve`, so I or a bot can see which configuration file docket reads.
 - 2026-12-19: `dk project ls`, so a bot (or I) can see every project, including those without workspaces,

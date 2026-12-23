@@ -203,3 +203,7 @@ details.msg.tool[open] summary::after { content: '▾'; }
 .row .done { visibility: hidden; }
 .row:hover .done, .row .done:focus { visibility: visible; }
 [data-testid="chat-info"] .done { float: right; }
+
+/* Workspace states other than active (docs/specs/projects.md, "States"). */
+.side .meta.ws-state.setting_up { color: var(--wait); }
+.side .meta.ws-state.setup_failed { color: var(--bad); }

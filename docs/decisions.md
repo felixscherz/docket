@@ -186,3 +186,19 @@ From [research/orca-features.md](research/orca-features.md).
   `""`, `false` or a default, so the mistake surfaced far from its cause or not at all. The page cannot share the
   types; a test checks that it sends only operations the core defines, and its Playwright tests catch a wrong field,
   since `dk serve` now refuses it. Replies stay untyped for now.
+
+## 2026-12-21, projects
+
+From [specs/projects.md](specs/projects.md), accepted today.
+
+- **Every repository is a normal clone**, referenced where I already have one or cloned by `dk repo add`, instead
+  of a bare clone in the project. Ignored files are copied from a clone's checkout, which a bare clone lacks, and
+  one kind of repository is simpler than two.
+- **Overlays are replaced by included files and one setup command.** docket copies the ignored files that
+  `.worktreeinclude` or `include` selects; links, `direnv allow` and dependencies are the project's setup command.
+- **A failed setup is kept to be debugged**: the workspace stays, in `setup_failed`, with its checkouts and
+  `setup.log`, to be fixed and retried with `dk ws setup`. A failure while making checkouts still leaves nothing.
+- **Workspaces of a single-repository project sit beside its clone**, not inside it, so harnesses do not load the
+  clone's `AGENTS.md` and `git clean` in the clone cannot delete them.
+- **Workspaces can start from existing branches and PRs.** This revises the deferral of 2026-12-19
+  ("Orca's features"): workspaces are now designed again, in the projects spec.

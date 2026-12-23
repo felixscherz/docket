@@ -1,7 +1,7 @@
 //! The `dk` command line.
 
-use crate::client::{request, request_exit};
-use crate::protocol::Request;
+use crate::client::{request, request_exit, request_stream};
+use crate::protocol::{RepoArg, Request};
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
@@ -24,8 +24,12 @@ enum Cmd {
         #[arg(value_parser = ["stop", "restart"])]
         action: Option<String>,
     },
-    /// Make this folder a project and add it to the inventory.
-    Init,
+    /// Make this folder a project and add it to the inventory; in a clone, the clone is its one repository.
+    Init {
+        /// Name no repository, even in a clone.
+        #[arg(long)]
+        no_repo: bool,
+    },
     /// Projects.
     Project {
         #[command(subcommand)]
@@ -107,9 +111,18 @@ enum ProjectCmd {
 
 #[derive(Subcommand)]
 enum RepoCmd {
-    /// Add a bare clone of a repository to the project.
+    /// Add repositories to docket.toml: a URL is cloned to repositories/<name>, a path names an existing clone.
     Add {
-        url: String,
+        #[arg(required = true)]
+        sources: Vec<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Clone the repositories (every one when none is named) that have a url and no clone yet.
+    Clone {
+        repos: Vec<String>,
         #[arg(long)]
         project: Option<String>,
     },
@@ -158,23 +171,57 @@ enum TermCmd {
 
 #[derive(Subcommand)]
 enum WsCmd {
-    /// Create a workspace with a worktree per repository.
+    /// Create a workspace: a checkout per repository, its included files, then the project's setup.
     New {
-        slug: String,
-        #[arg(long = "repo", required = true)]
+        /// The slug; with --pr it defaults to pr-<number>.
+        slug: Option<String>,
+        /// A repository with a new branch, or <repo>=<branch> for an existing branch; repeated.
+        #[arg(long = "repo")]
         repos: Vec<String>,
+        /// The existing branch, in a project with one repository.
+        #[arg(long)]
+        branch: Option<String>,
+        /// A PR or MR URL: its head branch in its repository.
+        #[arg(long)]
+        pr: Option<String>,
+        /// The name of new branches (default: the slug).
+        #[arg(long)]
+        new_branch: Option<String>,
+        /// The base branch.
+        #[arg(long)]
+        base: Option<String>,
         #[arg(long)]
         project: Option<String>,
         #[arg(long)]
         title: Option<String>,
         #[arg(long = "ref")]
         ref_: Option<String>,
+        /// Return once the checkouts are made; setup runs on in dk serve.
+        #[arg(long)]
+        no_wait: bool,
     },
-    /// Add repositories to a workspace.
+    /// Add repositories to a workspace, then run setup over the whole workspace.
     Add {
         slug: String,
+        /// <repo> or <repo>=<branch>.
         #[arg(required = true)]
         repos: Vec<String>,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Run the project's setup again in a workspace.
+    Setup {
+        slug: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Show a workspace: its folder, its record and the end of setup.log.
+    Show {
+        slug: String,
         #[arg(long)]
         project: Option<String>,
     },
@@ -183,9 +230,10 @@ enum WsCmd {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Delete a workspace, its sessions and its worktrees, even with unpushed work.
+    /// Delete a workspace, its sessions and its checkouts, even with unpushed work.
     Rm {
-        slug: String,
+        /// A slug, or the path of a workspace folder.
+        target: String,
         #[arg(long)]
         project: Option<String>,
         #[arg(long)]
@@ -321,13 +369,32 @@ fn simple(req: Request) -> Result<i32> {
     Ok(0)
 }
 
+/// Print the data; exit with the code `dk serve` gives.
+fn with_exit(req: Request) -> Result<i32> {
+    let (v, code) = request_exit(req)?;
+    print_data(&v);
+    Ok(code.unwrap_or(0))
+}
+
 fn run(cli: Cli) -> Result<i32> {
     match cli.cmd {
         Cmd::Serve { action } => serve(action),
-        Cmd::Init => simple(Request::Init),
+        Cmd::Init { no_repo } => simple(Request::Init { no_repo }),
         Cmd::Repo {
-            cmd: RepoCmd::Add { url, project },
-        } => simple(Request::RepoAdd { url, project }),
+            cmd:
+                RepoCmd::Add {
+                    sources,
+                    name,
+                    project,
+                },
+        } => with_exit(Request::RepoAdd {
+            sources,
+            name,
+            project,
+        }),
+        Cmd::Repo {
+            cmd: RepoCmd::Clone { repos, project },
+        } => with_exit(Request::RepoClone { repos, project }),
         Cmd::Ws { cmd } => ws(cmd),
         Cmd::Project { cmd } => project(cmd),
         Cmd::Bot { cmd } => bot(cmd),
@@ -451,45 +518,95 @@ fn spawn_detached() -> Result<()> {
     )
 }
 
+/// Is a `dk ws rm` argument a path (with `/`, from `~`, or `.` or `..`) rather than a slug?
+fn is_path_arg(s: &str) -> bool {
+    s.contains('/') || s.starts_with('~') || s == "." || s == ".."
+}
+
 fn ws(cmd: WsCmd) -> Result<i32> {
     match cmd {
         WsCmd::New {
             slug,
             repos,
+            branch,
+            pr,
+            new_branch,
+            base,
             project,
             title,
             ref_,
+            no_wait,
         } => {
-            let v = request(Request::WsNew {
-                slug: slug.clone(),
-                repos,
+            let v = request_stream(Request::WsNew {
+                slug,
+                repos: repos.iter().map(|r| RepoArg::parse(r)).collect(),
+                branch,
+                pr,
+                new_branch,
+                base,
                 project,
                 title,
                 r#ref: ref_,
+                no_wait,
             })?;
-            println!(
-                "created workspace {slug} in {}",
-                v["dir"].as_str().unwrap_or("")
-            );
+            match &v {
+                Value::String(s) => println!("{s}"),
+                _ => println!(
+                    "created workspace {} in {}",
+                    v["slug"].as_str().unwrap_or(""),
+                    v["dir"].as_str().unwrap_or("")
+                ),
+            }
             Ok(0)
         }
         WsCmd::Add {
             slug,
             repos,
             project,
+            no_wait,
         } => {
-            request(Request::WsAdd {
-                slug: slug.clone(),
-                repos: repos.clone(),
+            print_data(&request_stream(Request::WsAdd {
+                slug,
+                repos: repos.iter().map(|r| RepoArg::parse(r)).collect(),
                 project,
-            })?;
-            println!("added {} to {slug}", repos.join(", "));
+                no_wait,
+            })?);
+            Ok(0)
+        }
+        WsCmd::Setup {
+            slug,
+            project,
+            no_wait,
+        } => {
+            print_data(&request_stream(Request::WsSetup {
+                slug,
+                project,
+                no_wait,
+            })?);
+            Ok(0)
+        }
+        WsCmd::Show { slug, project } => {
+            let v = request(Request::WsShow { slug, project })?;
+            println!("{}", v["dir"].as_str().unwrap_or(""));
+            if let Ok(t) = toml::to_string(&v["record"]) {
+                print!("{t}");
+            }
+            let log = v["setup_log"].as_array().cloned().unwrap_or_default();
+            if !log.is_empty() {
+                println!("\nsetup.log (last {} lines):", log.len());
+                for l in log {
+                    println!("{}", l.as_str().unwrap_or(""));
+                }
+            }
             Ok(0)
         }
         WsCmd::Ls { project } => {
             let v = request(Request::WsLs { project })?;
             for p in v.as_array().cloned().unwrap_or_default() {
                 println!("{}", p["project"].as_str().unwrap_or(""));
+                if let Some(why) = p["unreadable"].as_str() {
+                    println!("  (the project is unreadable: {why})");
+                }
                 for w in p["workspaces"].as_array().cloned().unwrap_or_default() {
                     let state = match w["state"].as_str() {
                         Some("creating") => "incomplete (creating)",
@@ -517,14 +634,22 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             Ok(0)
         }
         WsCmd::Rm {
-            slug,
+            target,
             project,
             force,
-        } => simple(Request::WsRm {
-            slug,
-            project,
-            force,
-        }),
+        } => {
+            let (slug, path) = if is_path_arg(&target) {
+                (None, Some(target))
+            } else {
+                (Some(target), None)
+            };
+            simple(Request::WsRm {
+                slug,
+                path,
+                project,
+                force,
+            })
+        }
     }
 }
 
@@ -629,9 +754,20 @@ fn project(cmd: ProjectCmd) -> Result<i32> {
                 let path = p["path"].as_str().unwrap_or("");
                 match p["status"].as_str() {
                     Some("ok") => {
-                        let repos: Vec<&str> = p["repos"]
+                        let repos: Vec<String> = p["repos"]
                             .as_array()
-                            .map(|a| a.iter().filter_map(Value::as_str).collect())
+                            .map(|a| {
+                                a.iter()
+                                    .map(|r| {
+                                        let n = r["name"].as_str().unwrap_or("?");
+                                        if r["cloned"] == false {
+                                            format!("{n} (not cloned)")
+                                        } else {
+                                            n.to_string()
+                                        }
+                                    })
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         let repos = if repos.is_empty() {
                             "-".to_string()

@@ -251,6 +251,8 @@ pub fn handle_of(id: &str) -> String {
 
 /// The launcher for a harness in a space: the bot's, the project's, the user's, then the built-in one.
 pub fn resolve_launcher(space: &Space, harness: &str) -> Result<Launcher> {
+    // An unreadable project's launchers are ignored; its reason is the error when nothing else has one.
+    let mut unreadable = None;
     match space.kind {
         Kind::Bot => {
             if let Ok(b) = config::load_bot(&space.dir) {
@@ -261,14 +263,25 @@ pub fn resolve_launcher(space: &Space, harness: &str) -> Result<Launcher> {
         }
         Kind::Workspace => {
             if let Some(p) = &space.project {
-                if let Some(l) = config::load_project(p)?.launchers.get(harness) {
-                    return Ok(l.clone().into());
+                match config::load_project(p) {
+                    Ok(pc) => {
+                        if let Some(l) = pc.launchers.get(harness) {
+                            return Ok(l.clone().into());
+                        }
+                    }
+                    Err(e) => unreadable = Some(e),
                 }
             }
         }
     }
     if let Some(l) = config::load_user()?.launchers.get(harness) {
         return Ok(l.clone().into());
+    }
+    if let Some(l) = config::builtin_launcher(harness) {
+        return Ok(l);
+    }
+    if let Some(e) = unreadable {
+        return Err(e);
     }
     config::builtin_launcher(harness).ok_or_else(|| {
         anyhow!(
@@ -286,7 +299,8 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
     let own = match space.kind {
         Kind::Bot => config::load_bot(&space.dir)?.harness,
         Kind::Workspace => match &space.project {
-            Some(p) => config::load_project(p)?.harness,
+            // An unreadable project's harness is ignored.
+            Some(p) => config::load_project(p).ok().and_then(|pc| pc.harness),
             None => None,
         },
     };
@@ -296,6 +310,51 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
     Ok(config::load_user()?
         .harness
         .unwrap_or_else(|| "claude".into()))
+}
+
+/// Take a space's lock to start a session. A workspace's lock file is never made again, and its record is read
+/// again after the lock is taken: a missing record or another `id` means it was deleted meanwhile.
+async fn lock_space(space: &Space) -> Result<crate::space::Lock> {
+    if space.kind != Kind::Workspace {
+        return lock(&space.lock_path(), "the space").await;
+    }
+    let gone = || {
+        anyhow!(
+            "no workspace {} in {}",
+            space.name,
+            space.project.as_deref().unwrap_or(Path::new("?")).display()
+        )
+    };
+    let id = space.workspace_toml().map_err(|_| gone())?.id;
+    let l = match crate::space::lock_with(&space.lock_path(), false, crate::space::Wait::Ten).await
+    {
+        Ok(l) => l,
+        Err(crate::space::LockError::Missing) => return Err(gone()),
+        Err(crate::space::LockError::Held) => {
+            bail!("another command is changing the space; try again")
+        }
+        Err(crate::space::LockError::Other(e)) => return Err(e),
+    };
+    match space.workspace_toml() {
+        Ok(w) if w.id == id => Ok(l),
+        _ => Err(gone()),
+    }
+}
+
+/// The workspace states in which sessions and terminals start (docs/specs/projects.md, "States").
+pub fn starts_in(state: &str) -> bool {
+    matches!(state, "active" | "setup_failed")
+}
+
+/// Refuse to start a session (a new one, a resume or a fork) in a workspace whose state does not allow it.
+pub fn check_sessions_start(space: &Space) -> Result<()> {
+    if space.kind == Kind::Workspace {
+        let st = space.state();
+        if !starts_in(&st) {
+            bail!("workspace {} is {st}", space.name);
+        }
+    }
+    Ok(())
 }
 
 /// The per-session launcher variables.
@@ -671,16 +730,8 @@ impl Host {
         caller: &str,
         forked_from: Option<String>,
     ) -> Result<SessionRecord> {
-        let _l = lock(&space.lock_path(), "the space").await?;
-        if space.kind == Kind::Workspace {
-            let st = space.state();
-            if st != "active" {
-                bail!(
-                    "workspace {} is {st}; sessions start only in active workspaces",
-                    space.name
-                );
-            }
-        }
+        let _l = lock_space(space).await?;
+        check_sessions_start(space)?;
         let r = SessionRecord {
             id: crate::names::new_id(),
             harness: harness.to_string(),
@@ -800,6 +851,7 @@ impl Host {
 
     /// Resume an `interrupted` session in a new launcher process.
     async fn resume(self: &Arc<Self>, sess: &Arc<Sess>) -> Result<()> {
+        check_sessions_start(&sess.space)?;
         let record = sess.record().await;
         let attempt = async {
             let (conn, caps, pgid, gen, loading, tail) =
@@ -1124,6 +1176,7 @@ impl Host {
         caller: &str,
         prompt: Option<String>,
     ) -> Result<String> {
+        check_sessions_start(space)?;
         let src = self.sess(space, source)?;
         let src_rec = src.record().await;
         if src_rec.state == "handed_over" || src_rec.state == "starting" {
@@ -1302,7 +1355,7 @@ impl Host {
                     bail!("session {} is working; wait or stop it", handle_of(id));
                 }
             }
-            let _l = lock(&space.lock_path(), "the space").await?;
+            let _l = lock_space(space).await?;
             self.end_process(&sess).await;
             let mut i = sess.inner.lock().await;
             i.record.state = "handed_over".into();
@@ -1383,7 +1436,8 @@ impl Host {
             let mut repos = serde_json::Map::new();
             if let Ok(w) = space.workspace_toml() {
                 for (name, st) in w.repos {
-                    let head = crate::git::git(&space.dir.join(&name), &["rev-parse", "HEAD"])
+                    let checkout = crate::space::checkout_path(&space.dir, &st.checkout);
+                    let head = crate::git::git(&checkout, &["rev-parse", "HEAD"])
                         .await
                         .ok();
                     repos.insert(
@@ -1695,4 +1749,36 @@ pub fn session_summary(space: &Space, r: &SessionRecord, activity: &str, handle:
     v["space"] = json!(space.label());
     v["main"] = json!(space.main_session().as_deref() == Some(r.id.as_str()));
     v
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    /// A workspace whose lock file is gone (it is being deleted) is never given one again by a session start or a
+    /// handover: lock_space refuses instead.
+    #[tokio::test]
+    async fn lock_space_never_makes_a_workspace_lock_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("proj");
+        let dir = tmp.path().join("w");
+        std::fs::create_dir_all(dir.join(".docket")).unwrap();
+        std::fs::write(
+            dir.join(".docket/workspace.toml"),
+            format!(
+                "slug = \"w\"\ntitle = \"w\"\ncreated_by = \"me\"\nstate = \"active\"\nid = \"abc\"\n\
+                 created = \"2026-12-21T00:00:00Z\"\nport_offset = 100\nproject = \"{}\"\n",
+                project.display()
+            ),
+        )
+        .unwrap();
+        let space = crate::space::workspace_at(&dir, &project);
+        assert!(!dir.join(".docket/lock").exists());
+        let err = lock_space(&space).await.err().expect("refused");
+        assert!(format!("{err:#}").contains("no workspace w"), "{err:#}");
+        assert!(!dir.join(".docket/lock").exists(), "no lock file made");
+        // With its lock file, the same workspace is locked.
+        std::fs::write(dir.join(".docket/lock"), "").unwrap();
+        assert!(lock_space(&space).await.is_ok());
+    }
 }

@@ -103,7 +103,10 @@ fn the_first_line_is_a_snapshot_of_bots_projects_and_workspaces() {
     assert_eq!(ws["title"], "The W");
     assert_eq!(ws["state"], "active");
     assert_eq!(ws["created_by"], "me");
-    assert_eq!(ws["repos"], serde_json::json!(["api"]));
+    assert_eq!(
+        ws["repos"],
+        serde_json::json!({"api": {"checkout": "api", "branch": "w"}})
+    );
     let s = &ws["sessions"][0];
     assert_eq!(s["id"], id.as_str());
     assert_eq!(s["harness"], "fake");

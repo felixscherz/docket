@@ -1,6 +1,6 @@
 # The GUI: `dk-web`
 
-Status: Accepted (revision 3; revision 1 and the chat additions of revision 3 are implemented)
+Status: Accepted (revision 4; revision 1 and the chat additions of revision 3 are implemented)
 Date: 2026-12-19, revised the same day after the first test drive (see Changes)
 
 A web UI on localhost for directing agent work in docket: the bots and projects in a sidebar,
@@ -93,7 +93,7 @@ A new streaming operation on the socket, and a CLI command over it.
       { "path": "/…/acme", "name": "acme", "available": true,
         "workspaces": [
           { "slug": "acme-7042", "title": "…", "state": "active", "created_by": "bot:po",
-            "repos": ["api"], "sessions": [ SESSION, … ] }
+            "repos": { "api": { "checkout": "api", "branch": "acme-7042" } }, "sessions": [ SESSION, … ] }
         ] }
     ]
   }
@@ -106,7 +106,8 @@ A new streaming operation on the socket, and a CLI command over it.
   The spikes add `prs` to a workspace ([`docs/spikes/prs.md`](../spikes/prs.md)) and `terminals` to a workspace and
   a bot ([`docs/spikes/terminal.md`](../spikes/terminal.md)); they are not part of this spec.
   Sessions in `ended` are left out. A project whose folder is missing has `available` `false` and no workspaces. A bot that is unavailable or in conflict has `status` `unavailable` or `conflict`,
-  a `reason`, and no sessions. A workspace whose `workspace.toml` cannot be read has `state` `unreadable`.
+  a `reason`, and no sessions. A workspace's `state` is one of [projects.md](projects.md)'s states (`creating`, `setting_up`, `active`,
+  `setup_failed`, `deleting`), or `unreadable` when its `workspace.toml` cannot be read.
   `activity` is `working` (a turn running or queued), `waiting` (an open request) or `idle`.
 - The stream ends when the client closes the connection or `dk serve` stops.
 - `dk watch` prints the stream's lines as they come, until interrupted or until `dk serve` stops (exit code 0 then);
@@ -123,7 +124,11 @@ A new streaming operation on the socket, and a CLI command over it.
   When `dk serve` is not reachable, it returns status 503 with
   `{"ok": false, "error": "dk serve is not running; start it with dk serve"}`.
 - `GET /api/stream` (a WebSocket): the page's first message is a streaming core request without `ctx`
-  (`{"op": "watch"}`, `{"op": "attach", "id": "…"}`, or the terminal spike's `term_attach`); `dk-web` adds `ctx` as above and opens a socket connection for it.
+  (`{"op": "watch"}`, `{"op": "attach", "id": "…"}`, `ws_new`, `ws_add`, `ws_setup`, or the terminal spike's
+  `term_attach`); `dk-web` adds `ctx` as above and opens a socket connection for it. These are
+  `protocol::STREAMING`, which `/api/op` refuses. For `ws_new`, `ws_add` and `ws_setup`, the lines are those of
+  [projects.md](projects.md), "The requests", passed through unchanged, ending with one `result` line; a bad first
+  message still gets `fatal`.
   From then on each line from `dk serve` is one text message to the page, and each text message from the page is one
   line to `dk serve`. When `dk serve` closes the connection, `dk-web` closes the WebSocket; when the page closes the
   WebSocket, `dk-web` closes the connection. When `dk serve` is not reachable, `dk-web` sends
@@ -151,6 +156,8 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   it is `waiting`, and nothing when `idle`. A bot or workspace shows the busiest of its sessions (waiting over working
   over idle), so I can see where work is happening without opening anything.
   A session in `interrupted`, `error` or `handed_over` shows its state as text.
+- **Workspace states.** A workspace in `setting_up` shows that setup is running, and one in `setup_failed` shows
+  that its setup failed.
 - **Tabs.** The middle holds tabs: a chat on one session, a project's details, or a workspace's details.
   Clicking a session opens or focuses its tab, clicking a bot opens its main session, clicking a project or
   workspace opens its details. Open tabs are remembered in the browser's local storage.
@@ -199,10 +206,11 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   A bot's main session has no "Done"; "Clear" replaces it. A failure shows the core's error where I clicked.
 - **Bots.** "Start" (`bot_start`) when it has no main session, and "Clear" (`bot_clear`).
 - **Project details.** A tab with what `project_show` gives: the folder, `docket.toml` (its path and text), the
-  inventory entry and the user configuration it is in, the repositories folder and each repository with its remote,
-  base and forge, the number of workspaces, and the harnesses with their launchers. It is read again each time the
+  inventory entry and the user configuration it is in, each repository from `docket.toml` with its path, remote,
+  base, forge, checkout path and whether it is cloned, the number of workspaces, and the harnesses with their
+  launchers. It is read again each time the
   tab is shown, since configuration is re-read on every use. A project has "New workspace": a slug, a title and the
-  repositories to include, which sends `ws_new`.
+  repositories to include, which sends `ws_new` over `/api/stream` and reports its `result` line.
 
 ### Operations in the GUI
 
@@ -230,12 +238,16 @@ built yet; the rest is built.
 | `ws_new` | `dk ws new` | "New workspace" on a project |
 | `ws_ls` | `dk ws ls` | the sidebar (from `watch`) |
 | `ws_add` | `dk ws add` | Proposed: "Add repositories" in the workspace tab |
+| `ws_setup` | `dk ws setup` | no: from the CLI for now |
+| `ws_show` | `dk ws show` | Proposed: the workspace tab, for its record and the end of `setup.log` |
+| `repo_clone` | `dk repo clone` | no: from the CLI for now |
 | `ws_rm` | `dk ws rm` | Proposed: "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
 | `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
 | `acp_*`, `ping`, `stop` | `dk acp`, `dk serve stop` | no |
 
 Proposed with them: a **workspace tab**, opened by clicking a workspace: its slug, title, folder, who created it,
-its repositories with their branch and base, its sessions, and the operations above. The spikes' operations
+its repositories with their checkout path, branch and base, its sessions, the end of `setup.log`, and the
+operations above. The spikes' operations
 (`pr_ls`, `term_*`) are in the GUI as their notes describe, outside this table.
 
 ### Failures (NORMATIVE)
@@ -287,6 +299,14 @@ None for this build.
 
 ## Changes
 
+- 2026-12-21, revision 4, approved by me with [projects.md](projects.md): the snapshot gives each workspace's
+  `repos` with checkout path and branch, and every state; the sidebar marks `setting_up` and `setup_failed`; the
+  project tab lists the repositories from `docket.toml`; "New workspace" sends `ws_new` over `/api/stream`; the
+  bridge streams `ws_new`, `ws_add` and `ws_setup`; the proposed workspace tab shows the end of `setup.log`, which
+  it gets from `ws_show` (`dk ws show`), listed as proposed in the table of operations (projects.md revision 6).
+  Built with projects.md: the snapshot, the sidebar marks (with sessions and terminals offered in `setup_failed`
+  too), the project tab's repositories, and "New workspace" over `/api/stream`, waiting for its `result` and
+  showing its error; the workspace tab stays proposed.
 - 2026-12-19, approved by me: "End session" is built as "Done", after Orca's way of closing sessions so they
   leave the sidebar: in the chat's footer and on a session's row, asking first only when a turn or a request would
   be lost, closing the tab, and not on a bot's main session. Implemented.

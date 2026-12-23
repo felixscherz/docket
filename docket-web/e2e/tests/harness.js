@@ -72,7 +72,7 @@ class Docket {
     fs.mkdirSync(path.dirname(bare));
     this.git(['clone', '-q', '--bare', src, bare], this.root);
     this.dk(['init']);
-    this.dk(['repo', 'add', bare]);
+    this.dk(['repo', 'add', `file://${bare}`]);
     this.dk(['ws', 'new', 'w', '--repo', 'api']);
   }
 
