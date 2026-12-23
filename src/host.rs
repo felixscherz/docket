@@ -1414,13 +1414,13 @@ impl Host {
         sess: &'a Arc<Sess>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            let (conn, request, turn, blocks, origin, meta, record) = {
+            let (conn, gen, request, turn, blocks, origin, meta, record) = {
                 let mut i = sess.inner.lock().await;
                 if i.running.is_some() || i.stopping {
                     return;
                 }
                 let Some(proc) = &i.proc else { return };
-                let conn = proc.conn.clone();
+                let (conn, gen) = (proc.conn.clone(), proc.gen);
                 // The oldest of the clients' prompts and the messages; messages wait while paused.
                 let message = if i.paused { None } else { sess.next_message() };
                 let prompt_first = match (i.queue.front(), &message) {
@@ -1452,7 +1452,16 @@ impl Host {
                 let turn = self.next_turn.fetch_add(1, Ordering::SeqCst);
                 i.running = Some(Running { turn, done });
                 sess.publish(&i);
-                (conn, request, turn, blocks, origin, meta, i.record.clone())
+                (
+                    conn,
+                    gen,
+                    request,
+                    turn,
+                    blocks,
+                    origin,
+                    meta,
+                    i.record.clone(),
+                )
             };
             let _ = sess.bcast.send(Push::UserPrompt {
                 origin,
@@ -1504,6 +1513,10 @@ impl Host {
                     if let Some(d) = r.done.take() {
                         let _ = d.send(end);
                     }
+                }
+                // Otherwise the next prompt could go to the agent that is gone, and be lost with it.
+                if conn.is_closed() {
+                    host.on_exit(&sess, gen).await;
                 }
                 host.kick(&sess).await;
             });
