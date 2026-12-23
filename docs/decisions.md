@@ -256,3 +256,16 @@ From [specs/app.md](specs/app.md), accepted today, after the [spike](spikes/app.
 - **After I quit the app, notifications lead nowhere again**, as today; an event does not bring the app back. The app
   opens at login, hidden, so this is rare.
 - **⌘ is the app's, also in a terminal**; every other key reaches the shell. No global shortcut for now.
+
+## 2026-12-23, awareness
+
+From [specs/awareness.md](specs/awareness.md), accepted today.
+
+- **docket tells bots that they run in docket**, with a short fixed note in their system prompt over ACP. This revises
+  "docket adds nothing to a session's context" of 2026-12-18, which the header of messages had already narrowed.
+- **It only ever appends** to a harness's system prompt, and never replaces it.
+- **Only bots get the note, to start with.** Agents in workspaces and project folders have the `dk` skill, and a message
+  from docket makes them aware of it.
+- **A harness that takes no system prompt over ACP gets the note as a file**, named in `DOCKET_NOTE`, which its launcher
+  passes on. The built-in opencode launcher does.
+- **`dk skill` prints the `dk` skill** from the binary, so that a bot can read it where it is not installed.

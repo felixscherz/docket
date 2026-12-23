@@ -113,10 +113,9 @@ on 2026-12-19 in [decisions.md](decisions.md).
   PR link finds the workspace that works on it. How are URLs matched (a PR's URL against its branch, normalised
   forms, GitHub Enterprise hosts)? Are tags the general form, with URLs a kind of tag, and how are they searched?
   Who attaches them: `dk ws new --ref`, bots, the PR poller? Does `ref` in `workspace.toml` become a list?
-- **Telling agents they run in docket.** An agent in a workspace does not know docket started it, so it cannot
-  report a status line or use `dk` unprompted. This comes before a status line per workspace.
-  `dk session show` tells an agent that asks which session it runs in; still open is what makes it ask. A skill is
-  the plan, and how the skill, or a hint, reaches a session is to be worked out.
+- **Telling agents they run in docket**: settled in the [awareness spec](specs/awareness.md). Bots are told in their
+  system prompt; agents elsewhere have the `dk` skill. A status line per workspace is still open, and an agent in a
+  workspace would not report one unprompted.
 - **What is "in flight".** A view of all work in flight (`dk ps`) needs a definition first: open sessions, open PRs,
   workspaces not deleted?
 - **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers
