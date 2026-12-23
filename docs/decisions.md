@@ -269,3 +269,20 @@ From [specs/awareness.md](specs/awareness.md), accepted today.
 - **A harness that takes no system prompt over ACP gets the note as a file**, named in `DOCKET_NOTE`, which its launcher
   passes on. The built-in opencode launcher does.
 - **`dk skill` prints the `dk` skill** from the binary, so that a bot can read it where it is not installed.
+
+## 2026-12-23, instances
+
+From [specs/instances.md](specs/instances.md), accepted today.
+
+- **I develop docket in docket.** A `dk` that is installed is my docket; a `dk` run from Cargo's target folder gets an
+  instance of its own, one per worktree, and works only with projects and bots inside it.
+- **The running `dk serve` is called the daemon**, and stays `dk serve`: no separate `docketd`, which would be one more
+  binary to keep at the same version.
+- **`DOCKET_SOCKET` says which daemon a client talks to**, as `DOCKER_HOST` does. Sessions get it instead of the state
+  and configuration folders. A development build follows it only to a daemon of its own build.
+- **`dk serve` may start inside a session of another instance.** This narrows "never inside a session" of 2026-12-18.
+- **`dk serve stop` and `restart` are refused inside the docket they would end**, for bots and terminals too, so only
+  I update my docket, from outside it.
+- **Development instances use the fake agent** unless a real harness is chosen.
+- **It prevents mistakes, not harm**: `cargo install`, `pkill` and copied builds are forbidden in `AGENTS.md` only.
+- **docket's own `docket.toml` is committed**, with generic names only, since this repository is public.
