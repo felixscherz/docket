@@ -221,6 +221,8 @@ fn the_token_url_sets_the_cookie_and_redirects() {
     assert!(page.body.contains("/app.js"));
     for f in [
         "/app.js",
+        "/office.js",
+        "/office-sprites.js",
         "/style.css",
         "/vendor/preact-htm.js",
         "/vendor/marked.js",

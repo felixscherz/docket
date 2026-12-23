@@ -203,6 +203,15 @@ fn asset(path: &str) -> Option<(&'static str, &'static str)> {
             "text/javascript; charset=utf-8",
             include_str!("../web/app.js"),
         ),
+        // The office (docs/specs/office.md).
+        "office.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../web/office.js"),
+        ),
+        "office-sprites.js" => (
+            "text/javascript; charset=utf-8",
+            include_str!("../web/office-sprites.js"),
+        ),
         "style.css" => ("text/css; charset=utf-8", include_str!("../web/style.css")),
         "vendor/preact-htm.js" => (
             "text/javascript; charset=utf-8",

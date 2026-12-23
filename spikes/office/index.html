@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>docket office</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; overflow: hidden; background: #2c4a3a; color: #f4ecd8; font: 700 13px/1.5 ui-monospace, Menlo, monospace; }
+  canvas#world { position: fixed; inset: 0; width: 100vw; height: 100vh; cursor: grab; image-rendering: pixelated; }
+  canvas#world.hit { cursor: pointer; }
+  canvas#world.drag { cursor: grabbing; }
+  .box { background: #241d33; border: 3px solid #f4ecd8; box-shadow: 0 0 0 3px #15101f, 6px 6px 0 3px #15101f66; }
+  #hud { position: fixed; left: 14px; top: 14px; display: flex; gap: 14px; align-items: center; padding: 5px 12px; }
+  #hud span { color: #b9aecb; font-weight: 400; }
+  button { font: inherit; color: #241d33; background: #ffcf4a; border: 0; padding: 2px 9px; cursor: pointer; }
+  button:hover { background: #ffe08a; }
+  button.plain { background: none; color: #f4ecd8; padding: 0 4px; }
+  button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  #down { position: fixed; top: 64px; left: 14px; padding: 5px 12px; background: #7a2430; }
+  #talk { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(760px, calc(100vw - 40px)); padding: 14px 16px; display: flex; gap: 16px; }
+  #talk canvas { width: 72px; height: 84px; image-rendering: pixelated; background: #3a3050; flex: none; }
+  #talk .body { flex: 1; min-width: 0; }
+  #talk h2 { font-size: 15px; margin: 0 0 1px; overflow-wrap: anywhere; }
+  #talk .facts { color: #b9aecb; font-weight: 400; overflow-wrap: anywhere; }
+  #talk .ask { color: #ffcf4a; margin-top: 6px; overflow-wrap: anywhere; }
+  #talk .say { white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 400; margin-top: 6px; max-height: 30vh; overflow: auto; }
+  #legend { position: fixed; right: 14px; top: 14px; padding: 10px 14px; font-weight: 400; max-width: 330px; }
+  #legend p { margin: 0 0 5px; } #legend p:last-child { margin: 0; }
+  #legend b { color: #ffcf4a; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="world" role="img" aria-label="The office"></canvas>
+<div id="hud" class="box"><b>DOCKET INC.</b><span id="counts">opening…</span>
+  <button id="needs" hidden></button><button id="help" class="plain" aria-label="Legend" title="Legend">?</button></div>
+<div id="down" class="box" hidden role="status"></div>
+<div id="legend" class="box" hidden>
+  <p><b>Robots</b> are bots, small ones their other sessions. A grey robot has no main session.</p>
+  <p><b>Rooms</b> are projects, <b>tables</b> workspaces, <b>people</b> sessions. The dark counter is the project's own folder.</p>
+  <p><b>Shirts</b>: the colour of the bot that started the session; white with a tie is mine.</p>
+  <p><b>Bubbles</b>: … working, yellow ! waits on me, white ! waits on a bot, Z interrupted, X failed, &gt;_ in its TUI.</p>
+  <p><b>Table</b>: papers are PRs, boxes mean setup is running, a red flag that it failed.</p>
+  <p>Drag to pan, scroll to zoom, 0 to fit, N for who needs me.</p>
+</div>
+<div id="talk" class="box" hidden><canvas id="face" width="24" height="28"></canvas><div class="body"></div>
+  <button class="plain" id="bye" aria-label="Close">×</button></div>
+<script type="module" src="/office.js"></script>
+</body>
+</html>
