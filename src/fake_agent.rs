@@ -174,6 +174,13 @@ impl Agent {
             respond(id, json!({"stopReason": "end_turn"}));
             return;
         }
+        if let Some(n) = text.strip_prefix("flood ") {
+            for i in 1..=n.trim().parse::<u32>().unwrap_or(1) {
+                chunk(session, &format!("{i} "));
+            }
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
         if let Some(reason) = text.strip_prefix("stop ") {
             self.say(session, "stopping");
             respond(id, json!({"stopReason": reason.trim()}));
