@@ -37,17 +37,17 @@ workspaces, and the agent of the app-phase-1 workspace reporting back. Items tha
 `dk send` prints only the session id of the recipient. The app-phase-1 agent expected something like
 "sent to bot:docket-tech-lead (session …)", and had to guess that a bare id meant the message had gone through.
 
-Messages cross. The agent's "still waiting for your answer" arrived after my answer had already reached it, when it
-was already building. Nothing in a message says what its sender had seen when it wrote it, so I checked with
-`dk session read` to tell whether the agent was really still waiting.
+Messages cross. The agent's "still waiting for your answer" arrived after the tech lead bot's answer
+had already reached it, when it was already building. Nothing in a message says what its sender had seen when it
+wrote it, so the tech lead bot checked with `dk session read` to tell whether the agent was really still waiting.
 
 ### Sessions a bot starts
 
 A bot is not told when a session it started ends its turn. The app-phase-1 agent's closing summary went into its
 own chat and not to the bot that started it, and that summary held the one thing the agent had not reported: it had
-taken a screenshot of my whole screen. I saw it only by reading the session with `dk session read`. Two directions
-worth looking at, neither decided: the `session.done` of a session a bot started reaching that bot, or the closing
-summary going to whoever started the session.
+taken a screenshot of my whole screen. The tech lead bot saw it only by reading the session with `dk session read`.
+A direction worth looking at, not decided: a general way for a bot to opt in to a callback when another session ends
+a turn, rather than docket wiring in a message to the bot that started it.
 
 Nothing wakes a bot when CI finishes. The macOS run on app-phase-1 passed after the agent had gone idle, and nobody
 was told. This waits on triggers from outside events.
@@ -58,10 +58,11 @@ harness, not of docket, but it bears on sandboxing through the workspace.
 ### CLI
 
 `dk ws show <slug>` run outside a project folder fails with "no project", even when the slug is unique across all
-projects. I expected it to find the workspace.
+projects. The tech lead bot expected it to find the workspace.
 
 `dk session new --prompt -` sends a literal "-" as the prompt, while `dk send ... -` reads the text from stdin. The
-help for `--prompt` says it works "as dk send does", so I expected it to read stdin too.
+help for `--prompt` says it works "as dk send does", so the tech lead bot expected it to read
+stdin too.
 
 ### The app
 
