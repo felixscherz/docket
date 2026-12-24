@@ -6,9 +6,12 @@ description = "docket's GUI: a web UI on localhost, a client of dk serve"
 license = "MIT"
 repository = "https://github.com/felixscherz/docket"
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "dk-web"
-path = "src/main.rs"
+path = "src/bin/dk-web.rs"
 
 [dependencies]
 anyhow = "1"
