@@ -81,10 +81,10 @@ fn history(sid: &str) -> Option<Vec<(String, String)>> {
 }
 
 fn save(sid: &str, h: &[(String, String)]) {
-    let _ = std::fs::create_dir_all(store());
-    let _ = std::fs::write(
-        store().join(format!("{sid}.json")),
-        serde_json::to_string(h).unwrap(),
+    // In one step: tests kill `dk serve`, and this agent with it, at any moment.
+    let _ = crate::paths::write_atomic(
+        &store().join(format!("{sid}.json")),
+        &serde_json::to_string(h).unwrap(),
     );
 }
 
