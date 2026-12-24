@@ -53,7 +53,18 @@ dk ws rm fix-login                         # stops its sessions, runs before_del
 
 Agents use `dk` too: a bot starts an agent with `dk session new`, and the agent reports back with `dk send`. Every
 message says who sent it and where to reply ([docs/specs/messages.md](docs/specs/messages.md)). The skill in
-[skills/dk](skills/dk/SKILL.md) teaches agents to start such work; install it like any skill.
+[skills/dk](skills/dk/SKILL.md) teaches agents to start such work.
+
+A bot is told in its system prompt that it runs in docket, and reads the skill with `dk skill`. Agents in workspaces and
+project folders are told nothing, so install the skill for them; without it they can answer a message, but do not know
+how to start an agent. From a clone of this repository:
+
+```sh
+mkdir -p ~/.claude/skills && ln -s "$PWD/skills/dk" ~/.claude/skills/dk                      # Claude Code
+mkdir -p ~/.config/opencode/skills && ln -s "$PWD/skills/dk" ~/.config/opencode/skills/dk    # opencode
+```
+
+An agent in a container sees only the skills installed there.
 
 docket uses the git you have configured and never asks for a password: `git ls-remote <url>` must work without
 asking anything. New bots and projects go to `bots_dir` and `projects_dir` in `~/.config/docket/config.toml`, by
@@ -81,7 +92,7 @@ A session runs a harness through a launcher, a command that speaks ACP on stdio.
 | Harness | ACP | TUI (`dk session open`) |
 |---|---|---|
 | `claude` (default) | `npx --yes @agentclientprotocol/claude-agent-acp@0.117.1` | `claude --resume "$DOCKET_ACP_SESSION_ID"` |
-| `opencode` | `opencode acp` | `opencode --standalone -s "$DOCKET_ACP_SESSION_ID"` |
+| `opencode` | `opencode acp`, with the note for a bot in its instructions | `opencode --standalone -s "$DOCKET_ACP_SESSION_ID"` |
 
 The Claude Code adapter is pinned to `@agentclientprotocol/claude-agent-acp` 0.117.1.
 Set `harness` and `[launchers]` in `bot.toml`, `docket.toml` or `~/.config/docket/config.toml`:
@@ -99,6 +110,9 @@ run = "say done"
 [[before_delete]]      # hooks before a workspace or bot is deleted
 run = "cp -R \"$DOCKET_DIR/.docket/sessions\" \"$HOME/session-archive/$DOCKET_NAME\""
 ```
+
+A launcher of your own for opencode has to pass the note on, if a bot uses it: `DOCKET_NOTE` names the file, and
+`dk harness ls` shows how the built-in launcher adds it ([docs/specs/awareness.md](docs/specs/awareness.md)).
 
 Configuration is read again on every use, so edits apply without a restart.
 `DOCKET_STATE_DIR`, `DOCKET_CONFIG_DIR` and `DOCKET_TIMEOUT_SCALE` are read when `dk serve` starts.

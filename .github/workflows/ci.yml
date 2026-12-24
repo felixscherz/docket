@@ -18,7 +18,7 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
 
   # The GUI's page, in a browser (docs/specs/gui.md). Node is needed only here.
   e2e:

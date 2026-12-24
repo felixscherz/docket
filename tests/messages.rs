@@ -623,7 +623,8 @@ fn an_agent_finds_the_dk_of_this_serve_and_reports_back_with_it() {
         tui_dk.display()
     ));
     // No dk on the PATH of dk serve.
-    e.start_serve_with(&[("PATH", "/usr/bin:/bin")]);
+    let path = e.path_without_npx();
+    e.start_serve_with(&[("PATH", &path)]);
     let bot = e.bot("po");
     let id = Env::id(
         e.dk(&["bot", "start", "po", "--prompt", "sh command -v dk"])

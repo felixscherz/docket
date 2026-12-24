@@ -19,11 +19,16 @@ fn serving_with_forges() -> Env {
         exe(
             &e.root().join(format!("bin/{cli}")),
             &format!(
-                "#!/bin/sh\necho \"$@\" > '{r}/{cli}-args'\npwd > '{r}/{cli}-cwd'\n\
+                "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho \"$@\" > '{r}/{cli}-args'\npwd > '{r}/{cli}-cwd'\n\
                  if [ -f '{r}/{cli}-fail' ]; then echo '{cli}: not logged in' >&2; exit 4; fi\n\
                  cat '{r}/{cli}-out.json'\n"
             ),
         );
+        // macOS checks a new program when it first runs, which can take longer than the tests' short timeouts.
+        let warm = std::process::Command::new(e.root().join(format!("bin/{cli}")))
+            .arg("--version")
+            .status();
+        assert!(warm.unwrap().success());
     }
     e.kill_serve();
     let path = e.path_with(&e.root().join("bin"));

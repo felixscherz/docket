@@ -2,6 +2,7 @@
 
 pub mod acp;
 pub mod acp_agent;
+pub mod awareness;
 pub mod cli;
 pub mod client;
 pub mod config;

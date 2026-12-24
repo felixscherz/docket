@@ -321,6 +321,20 @@ if [ \"$1\" = fetch ] && [ -e \"{root}/hang-fetch\" ]; then touch \"{root}/fetch
         dir
     }
 
+    /// A `PATH` for `dk serve` without `npx`, so that no built-in launcher downloads anything. It has the git the tests
+    /// use: `/usr/bin/git` on a Mac only looks for the real one, which can take longer than the short timeouts.
+    pub fn path_without_npx(&self) -> String {
+        let dir = self.root().join("only-git");
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        std::os::unix::fs::symlink(real.trim(), dir.join("git")).unwrap();
+        format!("{}:/usr/bin:/bin", dir.display())
+    }
+
     /// `PATH` with a folder first.
     pub fn path_with(&self, dir: &Path) -> String {
         format!(

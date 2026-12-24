@@ -76,6 +76,9 @@ pub async fn serve() -> Result<()> {
             host::bin_dir().display()
         ));
     }
+    if let Err(e) = crate::awareness::write_note() {
+        paths::log(&format!("cannot write the note for bots: {e}"));
+    }
     tokio::spawn(host.clone().deliver_waiting(host.sweep()));
     // Spike (docs/spikes/prs.md): poll the forge for every workspace's PRs.
     tokio::spawn(crate::forge::poller());

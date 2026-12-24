@@ -367,6 +367,11 @@ fn cap(caps: &Value, path: &[&str]) -> bool {
     !v.is_null() && v != &Value::Bool(false)
 }
 
+fn with_note(space: &Space, caps: &Value, params: Value) -> Value {
+    let takes = cap(caps, &["sessionCapabilities", "systemPrompt"]);
+    crate::awareness::with_note(space, takes, params)
+}
+
 pub fn handle_of(id: &str) -> String {
     let all = config::load_user()
         .map(|c| session_ids(&c))
@@ -860,6 +865,7 @@ impl Host {
         cmd.args(args)
             .current_dir(&sess.space.dir)
             .envs(session_env(&sess.space, record))
+            .envs(crate::awareness::launcher_env(&sess.space))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1144,8 +1150,9 @@ impl Host {
         let start = async {
             let (conn, caps, pgid, gen, loading, tail) =
                 self.spawn(&sess, &launcher, &r, true).await?;
+            let params = json!({"cwd": space.dir, "mcpServers": []});
             let created = conn
-                .request("session/new", json!({"cwd": space.dir, "mcpServers": []}))
+                .request("session/new", with_note(space, &caps, params))
                 .await;
             match created {
                 Ok(v) => {
@@ -1238,6 +1245,7 @@ impl Host {
             let (conn, caps, pgid, gen, loading, tail) =
                 self.spawn(sess, &record.launcher, &record, true).await?;
             let params = json!({"sessionId": record.acp_session_id, "cwd": sess.space.dir, "mcpServers": []});
+            let params = with_note(&sess.space, &caps, params);
             let r = if cap(&caps, &["sessionCapabilities", "resume"]) {
                 conn.request("session/resume", params).await
             } else if cap(&caps, &["loadSession"]) {
@@ -1702,10 +1710,8 @@ impl Host {
                         bail!("the agent does not support forking sessions (fork and loadSession)");
                     }
                     loading.store(true, Ordering::SeqCst);
-                    conn.request(
-                        "session/load",
-                        json!({"sessionId": src_rec.acp_session_id, "cwd": space.dir, "mcpServers": []}),
-                    )
+                    let params = json!({"sessionId": src_rec.acp_session_id, "cwd": space.dir, "mcpServers": []});
+                    conn.request("session/load", with_note(space, &caps, params))
                     .await
                     .context("loading the source")?;
                     let v = conn.request("session/fork", fork_params).await?;
@@ -1734,11 +1740,9 @@ impl Host {
             let (conn, caps, pgid, gen, loading, tail) =
                 self.spawn(&sess, &r.launcher, &r, true).await?;
             loading.store(true, Ordering::SeqCst);
+            let params = json!({"sessionId": new_acp, "cwd": space.dir, "mcpServers": []});
             let res = conn
-                .request(
-                    "session/load",
-                    json!({"sessionId": new_acp, "cwd": space.dir, "mcpServers": []}),
-                )
+                .request("session/load", with_note(space, &caps, params))
                 .await;
             loading.store(false, Ordering::SeqCst);
             match res {

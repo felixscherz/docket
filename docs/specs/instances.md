@@ -120,7 +120,7 @@ My docket is the instance of the installed `dk`. In a session, `dk` is the docke
   `development build` or `default`. `--json` gives the same. When no daemon answers, it prints what is known, says so
   and exits 1.
 - A development build that uses its development instance prints `dk: development docket <name>` on stderr first, for
-  every command except docket's internal ones, whose names start with `__`.
+  every command except docket's internal ones, whose names start with `__`, and `dk skill`, which uses no docket.
 - `dk serve is not running; start it with dk serve` also names the socket that was tried.
 
 ### Which instance a `dk` uses (NORMATIVE)
@@ -268,3 +268,4 @@ None that hold up building. It builds on "Finding `dk`" of messages.md, which mu
     asked about: `dk serve status` makes nothing.
   - The name of a development instance is shown without its hash.
   - The bar and the title are in the page `dk-web` serves, not drawn by its script.
+- 2026-12-23, with [awareness.md](awareness.md): no development line for `dk skill`, which uses no docket.

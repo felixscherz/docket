@@ -209,7 +209,8 @@ fn an_unreadable_docket_toml_blocks_only_a_launcher_that_would_come_from_it() {
         "bots = []\nprojects = []\nharness = \"fake\"\n[launchers]\nfake = [\"{}\"]\n",
         e.launcher().display()
     ));
-    e.start_serve_with(&[("PATH", "/usr/bin:/bin")]);
+    let path = e.path_without_npx();
+    e.start_serve_with(&[("PATH", &path)]);
     let p = multi(&e, "proj");
     std::fs::write(
         p.join("docket.toml"),
@@ -753,7 +754,8 @@ fn a_project_sessions_own_notify_carries_the_project_space() {
 fn the_launcher_comes_from_the_project_and_the_harness_defaults_to_claude() {
     let mut e = Env::new();
     e.write_config("bots = []\nprojects = []\n");
-    e.start_serve_with(&[("PATH", "/usr/bin:/bin")]);
+    let path = e.path_without_npx();
+    e.start_serve_with(&[("PATH", &path)]);
     let p = multi(&e, "proj");
     std::fs::write(
         p.join("docket.toml"),

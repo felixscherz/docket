@@ -33,7 +33,7 @@ test('the new session form lists the harnesses and shows the launcher of the cho
   await expect(select.locator('option', { hasText: 'claude (builtin)' })).toHaveCount(1);
   await expect(form.getByTestId('launcher')).toContainText('fake-launcher');
   await select.selectOption('opencode');
-  await expect(form.getByTestId('launcher')).toHaveText('opencode acp');
+  await expect(form.getByTestId('launcher')).toContainText('exec opencode acp');
 });
 
 test('clicking a project shows where it is configured', async ({ page }) => {
