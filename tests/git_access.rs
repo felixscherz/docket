@@ -13,9 +13,8 @@ fn script(at: &Path, text: &str) {
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     std::fs::write(at, text).unwrap();
     std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // macOS checks a new program when it first runs, which can take longer than the tests' short timeouts.
     if at.ends_with("git") {
-        let _ = Command::new(at).arg("--version").output();
+        common::first_run(at);
     }
 }
 

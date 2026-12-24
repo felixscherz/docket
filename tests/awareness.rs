@@ -294,11 +294,7 @@ fn stub_opencode(e: &Env) -> PathBuf {
     )
     .unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(Command::new(&p)
-        .arg("--version")
-        .status()
-        .unwrap()
-        .success());
+    common::first_run(&p);
     dir
 }
 

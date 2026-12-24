@@ -24,11 +24,7 @@ fn serving_with_forges() -> Env {
                  cat '{r}/{cli}-out.json'\n"
             ),
         );
-        // macOS checks a new program when it first runs, which can take longer than the tests' short timeouts.
-        let warm = std::process::Command::new(e.root().join(format!("bin/{cli}")))
-            .arg("--version")
-            .status();
-        assert!(warm.unwrap().success());
+        common::first_run(&e.root().join(format!("bin/{cli}")));
     }
     e.kill_serve();
     let path = e.path_with(&e.root().join("bin"));
