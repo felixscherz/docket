@@ -62,16 +62,24 @@ All of docket's design lives in this repository:
 ## Build and test
 
 - Rust, with the stable toolchain from `rust-toolchain.toml`, in a Cargo workspace: the core `docket` at the root
-  (`dk`), and the GUI `docket-web/` (`dk-web`), which depends on the core and never the other way round.
-  `cargo build --workspace`, `cargo test --workspace`, `cargo clippy --workspace --all-targets`.
+  (`dk`), and the GUI `docket-web/`, a library with the `dk-web` binary, which depends on the core and never the
+  other way round. `cargo build --workspace`, `cargo test --workspace`, `cargo clippy --workspace --all-targets`.
+- The Mac app `docket-app/` ([docs/specs/app.md](docs/specs/app.md)) is a Tauri app in a Cargo workspace of its own,
+  which depends on `docket` and `docket-web` and shares the root's `target/`; nothing depends on it, and nothing at
+  the root needs it. On macOS, after `cargo build --workspace`: `cargo test`, `cargo clippy --all-targets` in
+  `docket-app/`. Its tests run the app's start-up through `docket-app __startup` against the real `dk`; what needs
+  a window is in `docket-app/CHECKLIST.md`, checked by hand. `scripts/install-app.sh` builds and installs it: never
+  run it with its defaults in a session, which would replace the docket that hosts you; give it `--app-dir` and
+  `--bin-dir` in a scratch folder.
 - The GUI's page is Preact with htm, vendored in `docket-web/web/vendor/` (see its README), with no build step.
-  Its browser tests are Playwright in `docket-web/e2e/` (`npx playwright test` after `cargo build --workspace`).
+  Its browser tests are Playwright in `docket-web/e2e/` (`npx playwright test` after `cargo build --workspace`), in
+  Chromium and in WebKit, the app's engine.
 - The tests run the real `dk` binary in a throwaway environment, with a fake ACP agent and fake launchers,
   as each spec's "How it is verified" describes. They never call a real model.
 - Every `NORMATIVE` requirement in a spec has a test; keep it that way.
 - `cargo fmt` and `cargo clippy` run as pre-commit hooks and in CI (`.github/workflows/ci.yml`).
 - CI tests pull requests on Linux only; macOS runs every night on `main` (`.github/workflows/macos.yml`). So run
-  `cargo test --workspace` on the Mac before opening a pull request.
+  `cargo test --workspace` on the Mac before opening a pull request, and the app's tests when it changed.
 
 ## Working on docket in docket
 
@@ -80,7 +88,8 @@ In a session of docket, two dockets are in play ([docs/specs/instances.md](docs/
 - `dk` is the docket that hosts you. Use it to report back, never to try your changes.
 - `target/debug/dk` is the docket you are building. Test with it, `dk serve` and `target/debug/dk-web` included: it has
   an instance of its own for this worktree, with a fake agent. `target/debug/dk serve restart` starts it with your
-  latest build, and `target/debug/dk serve status` shows which docket it is.
+  latest build, and `target/debug/dk serve status` shows which docket it is. `target/debug/docket-app`, the Mac app,
+  uses that instance too, and starts that `dk serve` when none runs.
 - Never run `cargo install`, `pkill` or `killall` on docket, and never copy a build out of `target/` to run it. That
   would reach the docket that hosts you.
 

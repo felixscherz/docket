@@ -197,4 +197,49 @@ These change when the part is built:
 
 - **Does the permission survive a rebuild?** An ad-hoc signature changes with each build. If it does not, the
   install command signs with a certificate made once on this Mac.
-- **Why does a click in the office sometimes miss in WebKit?** Holds up nothing; found and fixed while building.
+- ~~**Why does a click in the office sometimes miss in WebKit?**~~ Answered while building phase 1; see Changes.
+
+## Changes
+
+- 2026-12-24, phase 1 ([app-phases.md](app-phases.md)), settled with the tech lead before building. Adaptations, none
+  of which changes the design:
+  - **Which build.** A build id, `<version>+<commit>`, with `.dirty.<hash>` when the sources differ from the commit,
+    is fixed at compile time in one place, `docket::BUILD` (`build.rs`), so `dk`, `dk-web` and the app get it the
+    same way. `dk serve` puts it as `build` beside `data` in its answer to `ping` (`data` stays `"pong"` for older
+    clients), and `dk --version`, `dk-web --version` and `dk serve status` show it. The version alone, the same
+    everywhere today, could not tell builds apart.
+  - **The window's messages.** When `dk serve` does not start, the window shows a page of the app's own, not
+    docket's page, with the error, the last 20 lines of `serve.log` and "Try again". Lines for docket's page (the
+    login shell gave no environment; a daemon of another build was kept) go through one function the app calls on
+    the page, `window.docketApp.notice(text)`; the page never calls the app.
+  - **The caught links** are `docket-app://start` and `docket-app://retry` with a key new for each launch, `?k=…`,
+    which the app gives the page as `#app=<key>` when it opens it. The page keeps it for reloads of the tab and shows
+    "Start" only when it has one, so the page in the browser is unchanged. The app ignores a link without the key,
+    and the page's sanitizer already drops unknown schemes from agents' text.
+  - **The login environment** is read each time the app starts `dk serve`, not once per launch, within 5 s
+    (scaled by `DOCKET_TIMEOUT_SCALE`); after that `dk serve` has the app's own environment and the page's banner
+    says so.
+  - **Another build.** An alert names both builds and the sessions that are working or waiting, with
+    "Restart dk serve" and "Keep this one"; keeping it puts a line in the banner.
+  - **"Quit and Stop dk serve"** always asks, naming the sessions that are working or waiting or saying there are
+    none. A stop that fails is shown, and the app stays open. Both alerts are the app's own (`NSAlert`), not
+    Tauri's dialog plugin, which shows them through the system and cannot be driven by the checklist's scripts.
+  - **Installing.** `scripts/install-app.sh` builds `dk`, `dk-web` and the app once, in release, installs
+    `~/Applications/docket.app` with that `dk` inside, and copies `dk` and `dk-web` to `$CARGO_HOME/bin`, where
+    `cargo install` puts them, so the `dk` on `PATH` is the app's build. `--app-dir` and `--bin-dir` install
+    elsewhere; with either default it refuses to run in a session of docket. A running app at the destination is
+    quit first and not reopened. The bundle identifier is `dev.docket.app`.
+  - **The crate.** `docket-app/` is a Cargo workspace of its own, sharing the root's `target/`, so that the root
+    workspace and Linux need nothing of Tauri's. An app run from `target/` is a development build by the rules of
+    [instances.md](instances.md), so it already uses the development instance and the `dk` beside it; a bundle
+    identifier of its own for it stays unbuilt. The installed app's page is on port 7767, else any free one; a
+    development build's on any free one.
+  - **Tests.** The app has two internal commands, `docket-app __startup` and `docket-app __busy`, which run its
+    start-up and its list of busy sessions without a window, so Rust tests run them against the real `dk`. What needs a
+    window is in `docket-app/CHECKLIST.md`, checked by hand.
+  - **The office's missed click in WebKit**: the canvas got its size from a `ResizeObserver`, which WebKit can call
+    only after the first frames. Until then the office drew the canvas's default 300 × 150 stretched over the pane,
+    with the camera fitted to it, so a click there missed; the test read a person's place in that moment. The office
+    now measures the canvas when its tab is shown, and reports no places before it has.
+  - **Tab in WebKit**, which skips buttons by default, reaches every button: the page gives each button without a
+    tabindex `tabindex="0"`. This is part of phase 3's keyboard, built now so that the page's tests pass in WebKit.

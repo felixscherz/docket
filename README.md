@@ -21,9 +21,13 @@ cargo install --path .              # dk
 cargo install --path docket-web     # dk-web, the GUI
 ```
 
+On a Mac, `scripts/install-app.sh` builds and installs the app, `~/Applications/docket.app`, together with `dk` and
+`dk-web` of the same build.
+
 ## Try it
 
 `dk serve` hosts every session. Nothing starts it for you: run it in a terminal of its own, or as a login service.
+The Mac app is the exception: it starts `dk serve` when none runs, and leaves it running when it quits.
 
 ```sh
 dk serve                                   # leave it running
@@ -84,6 +88,8 @@ dk-web --open        # http://127.0.0.1:7766/?token=…; the token is kept in th
 ```
 
 `dk watch` prints the stream the sidebar is drawn from. The design is [docs/specs/gui.md](docs/specs/gui.md).
+
+The Mac app shows the same page in a window of its own ([docs/specs/app.md](docs/specs/app.md)).
 
 ## Harnesses and launchers
 

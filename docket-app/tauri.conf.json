@@ -1,0 +1,8 @@
+{
+  "productName": "docket",
+  "version": "0.1.0",
+  "identifier": "dev.docket.app",
+  "build": { "frontendDist": "web" },
+  "app": { "windows": [], "withGlobalTauri": false, "security": { "csp": null } },
+  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+}

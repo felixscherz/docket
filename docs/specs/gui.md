@@ -61,7 +61,8 @@ as one client of the core among others.
 ### Crates and processes (NORMATIVE)
 
 - The repository is a Cargo workspace. The root package `docket` (the core: library and the `dk` binary) stays where
-  it is; a new package `docket-web` in `docket-web/` holds the GUI and builds the binary `dk-web`.
+  it is; a new package `docket-web` in `docket-web/` holds the GUI and builds the binary `dk-web`. The GUI is a
+  library, which `dk-web` and the Mac app ([app.md](app.md)) run.
 - `docket-web` depends on `docket`; `docket` never depends on `docket-web`.
 - `dk-web` is a separate process that I start by hand, like `dk serve`. `dk serve` does not start it, and it does not
   start `dk serve`.
@@ -318,7 +319,8 @@ The spikes' operations
   `Host` gives 403, a foreign `Origin` on the WebSocket gives 403, `/?token=` sets the cookie, `/api/op` passes a
   request through with `caller` `me` (a session it starts has `started_by` `me`), `/api/op` gives 503 when `dk serve`
   is down, and a WebSocket `attach` relays replay and live updates.
-- The page: Playwright tests against `dk-web` and `dk serve` with the fake agent, in their own CI job:
+- The page: Playwright tests against `dk-web` and `dk serve` with the fake agent, in their own CI job, in Chromium
+  and in WebKit, the Mac app's engine:
   the spinner while working, answering a permission request in place, "answered by" when the CLI answers first,
   a queued prompt, the banner when `dk serve` is killed and the reconnect when it comes back;
   the model and harness in the chat, the harness list and its launcher, the project tab, creating a workspace, and
@@ -399,3 +401,5 @@ None for this build.
   later request; the snapshot gives each project `available`; `/api/op` answers 400 to a request that is not JSON
   or that is a streaming operation.
 - 2026-12-19: accepted.
+- 2026-12-24, with phase 1 of [app.md](app.md): `docket-web` is a library with the `dk-web` binary; the page's tests
+  run in WebKit too, where Tab reaches every button; in the app, the page's banner has "Start".

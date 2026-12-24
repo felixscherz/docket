@@ -17,3 +17,26 @@ jobs:
           components: clippy
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --no-fail-fast
+
+  # The Mac app (docs/specs/app.md): a workspace of its own in docket-app/, built and tested on macOS only. Its tests
+  # run the dk built by the root workspace, in the same target folder.
+  app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo build --workspace
+      - run: cargo fmt --check
+        working-directory: docket-app
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: docket-app
+      - run: cargo test --no-fail-fast
+        working-directory: docket-app
+      # The install command, into a scratch folder: the app and dk are of one build, and the app is signed.
+      - run: |
+          scripts/install-app.sh --app-dir "$RUNNER_TEMP/Applications" --bin-dir "$RUNNER_TEMP/bin"
+          codesign --verify --strict "$RUNNER_TEMP/Applications/docket.app"
+          test "$("$RUNNER_TEMP/bin/dk" --version)" = "$("$RUNNER_TEMP/Applications/docket.app/Contents/MacOS/dk" --version)"
+          test -x "$RUNNER_TEMP/bin/dk-web"

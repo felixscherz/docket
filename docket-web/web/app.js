@@ -9,6 +9,25 @@ import { createOffice } from '/office.js';
 const NOT_RUNNING = 'dk serve is not running; start it with dk serve';
 const LOGIN = 'Not logged in: open the URL dk-web printed when it started.';
 const RETRY_MS = 2000;
+
+// ---------- the app ----------
+
+// In docket's Mac app (docs/specs/app.md) the page is opened with `#app=<key>`: the key goes into the links the
+// app catches, and the app ignores those without it, so the same link in an agent's text does nothing. It is kept
+// for reloads of this tab, and taken out of the address.
+const APP_KEY = (() => {
+  const m = location.hash.match(/^#app=([0-9a-f]+)$/);
+  if (m) {
+    sessionStorage.setItem('dk-app', m[1]);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+  return sessionStorage.getItem('dk-app');
+})();
+const appLink = (what) => `docket-app://${what}?k=${APP_KEY}`;
+// The app calls the page, never the other way round: window.docketApp.notice(text) shows a line in the banner.
+let showAppNotice = () => {};
+const queued = [];
+window.docketApp = { notice: (text) => { queued.push(String(text)); showAppNotice(); } };
 const READ_ONLY = {
   handed_over: 'This session was handed to its TUI; it is finished there.',
   ended: 'This session has ended.',
@@ -212,6 +231,13 @@ function loadTabs() {
 function App() {
   const [snap, setSnap] = useState(null);
   const [conn, setConn] = useState('connecting'); // connecting | up | down | login
+  const [wasUp, setWasUp] = useState(false);
+  const [appNotices, setAppNotices] = useState([]);
+  useEffect(() => {
+    showAppNotice = () => setAppNotices((n) => [...n, ...queued.splice(0)]);
+    showAppNotice();
+  }, []);
+  useEffect(() => { if (conn === 'up') setWasUp(true); }, [conn]);
   const [notices, setNotices] = useState([]);
   const [done, setDone] = useState({}); // session ID -> {n: session.done events seen, data: the last one's data}
   const initial = useMemo(loadTabs, []);
@@ -272,13 +298,19 @@ function App() {
     });
   };
   const up = conn === 'up';
-  const banner = conn === 'login' ? LOGIN : conn === 'down' ? NOT_RUNNING : '';
+  const down = conn === 'down';
+  const banner = conn === 'login' ? LOGIN
+    : down && APP_KEY ? html`${wasUp ? 'dk serve stopped.' : 'dk serve is not running.'}
+        <a class="start" href=${appLink('start')} data-testid="start-serve">Start</a>`
+    : down ? NOT_RUNNING : '';
 
   const projectOf = (path) => { const p = findProject(snap, path); return p && projectOwner(p); };
 
   return html`<${Snap.Provider} value=${snap}><${Nav.Provider} value=${{ sessions, open }}>
     <div class="layout">
-      <div class="banner" data-testid="banner">${banner}</div>
+      <div class="banner" data-testid="banner">${banner}${appNotices.map((t, i) => html`
+        <div class="app-notice" data-testid="app-notice">${t}
+          <span class="x" title="Dismiss" onClick=${() => setAppNotices((n) => n.filter((_, j) => j !== i))}>×</span></div>`)}</div>
       <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needs.length + notices.length} up=${up} />
       <div class="main">
         <div class="tabs">
@@ -1682,4 +1714,15 @@ function RequestCard({ it, tool, sessionId, up, patch }) {
   </div>`;
 }
 
+// WebKit's Tab skips buttons unless they have a tabindex, as Safari does by default; the app runs in WebKit
+// (docs/specs/app.md). Every button without one of its own gets tabindex 0, so Tab reaches it as in Chromium.
+const tabbable = (root) => {
+  for (const b of root.querySelectorAll ? root.querySelectorAll('button:not([tabindex])') : []) b.tabIndex = 0;
+  if (root.tagName === 'BUTTON' && !root.hasAttribute('tabindex')) root.tabIndex = 0;
+};
+new MutationObserver((records) => {
+  for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) tabbable(n);
+}).observe(document.body, { childList: true, subtree: true });
+
 render(html`<${App} />`, document.getElementById('app'));
+tabbable(document.body);

@@ -247,7 +247,8 @@ The running `dk serve` is the daemon; older text calls it the host. Which one a 
 [instances.md](instances.md).
 
 - One `dk serve` per user hosts every session over ACP. It runs only when I start it, by hand or as a login service
-  (guidance: a launchd agent or systemd user unit running `dk serve`). No command starts it implicitly.
+  (guidance: a launchd agent or systemd user unit running `dk serve`), or when the Mac app starts it as it opens or
+  on its "Start" ([app.md](app.md)). No command starts it implicitly.
 - Every `dk` command except `dk serve` and `dk debug` talks to it over a Unix socket (see below), since sessions, events and
   deletion run there. When it is not running, the command fails: `dk serve is not running; start it with dk serve`.
   Workspace creation runs in `dk serve` like deletion; `dk ws new` waits for its result. ("The command" in
@@ -739,3 +740,4 @@ listed under "Not in this spec", and this spec says what the build does until th
   added the minimal command set, the host's minimal behaviour (queueing, interruption), names and IDs,
   launcher precedence and `DOCKET_BOT_ID`/`DOCKET_STARTED_BY`, project resolution without a bot default,
   file locks, the event schema, hooks and exports for bots, and the test infrastructure.
+- 2026-12-24, with phase 1 of [app.md](app.md): the Mac app too may start `dk serve`.
