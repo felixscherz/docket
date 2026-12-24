@@ -636,7 +636,7 @@ export function createOffice(canvas, { onPick, iconUrl, textOn }) {
   function loop(ms) {
     if (!running) return;
     requestAnimationFrame(loop);
-    if (!office || !canvas.width || ms - last < 33) return; // 30 frames a second are plenty for this
+    if (!office || !sized || ms - last < 33) return; // 30 frames a second are plenty for this
     step(Math.min(0.1, (ms - last) / 1000), ms / 1000);
     last = ms;
     frame(ms / 1000);
@@ -650,15 +650,21 @@ export function createOffice(canvas, { onPick, iconUrl, textOn }) {
     screen.setTransform(1, 0, 0, 1, 0, 0);
   }
 
-  const sizes = new ResizeObserver(() => {
+  // The canvas's size in screen pixels. It is also measured when the tab is shown: WebKit can call the observer only
+  // after the first frames, which would draw the canvas's default 300 × 150 stretched, and a click would miss.
+  let sized = false;
+  function resize() {
     const w = Math.round(canvas.clientWidth * devicePixelRatio);
     const h = Math.round(canvas.clientHeight * devicePixelRatio);
-    if (!w || !h || (w === canvas.width && h === canvas.height)) return;
+    if (!w || !h) return;
+    sized = true;
+    if (w === canvas.width && h === canvas.height && dpr === devicePixelRatio) return;
     dpr = devicePixelRatio;
     canvas.width = w;
     canvas.height = h;
     if (snap) update(snap);
-  });
+  }
+  const sizes = new ResizeObserver(resize);
   sizes.observe(canvas);
 
   return {
@@ -667,7 +673,7 @@ export function createOffice(canvas, { onPick, iconUrl, textOn }) {
     run(on) {
       if (on === running) return;
       running = on;
-      if (on) { last = performance.now(); requestAnimationFrame(loop); return; }
+      if (on) { resize(); last = performance.now(); requestAnimationFrame(loop); return; }
       for (const [id, p] of people) { p.path = null; if (p.leaving) people.delete(id); }
     },
     select(x) { picked = x; },
@@ -675,8 +681,10 @@ export function createOffice(canvas, { onPick, iconUrl, textOn }) {
     // Bring a session into view, when I moved the camera.
     show(id) { const p = people.get(id); if (p && !cam.auto) { cam.x = p.seat.x; cam.y = p.seat.y; } },
     say(id, words) { said.set(id, { text: words, until: performance.now() / 1000 + 10 }); },
-    // Where a session is on the canvas, in CSS pixels, and whether it sits; for the tests.
+    // Where a session is on the canvas, in CSS pixels, and whether it sits; for the tests. Nothing before the canvas
+    // has its size, since the camera is fitted to it.
     locate(id) {
+      if (!sized) return null;
       const p = people.get(id);
       return p && { x: ((p.x - cam.x) * cam.zoom + canvas.width / 2) / dpr, y: ((p.y - 9 - cam.y) * cam.zoom + canvas.height / 2) / dpr, seated: !p.path, leaving: !!p.leaving };
     },

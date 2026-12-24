@@ -30,7 +30,8 @@ jobs:
       - run: cargo build --workspace
       - run: npm ci
         working-directory: docket-web/e2e
-      - run: npx playwright install --with-deps chromium-headless-shell
+      # WebKit too: it is the engine of the Mac app (docs/specs/app.md).
+      - run: npx playwright install --with-deps chromium-headless-shell webkit
         working-directory: docket-web/e2e
       - run: npx playwright test
         working-directory: docket-web/e2e
