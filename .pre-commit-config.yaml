@@ -24,6 +24,13 @@ repos:
         types: [rust]
         pass_filenames: false
         entry: cargo fmt --check
+      # The Mac app is a workspace of its own (docket-app/); its clippy runs on macOS (.github/workflows/macos.yml).
+      - id: cargo-fmt-app
+        name: cargo fmt (docket-app)
+        language: system
+        files: ^docket-app/.*\.rs$
+        pass_filenames: false
+        entry: cargo fmt --check --manifest-path docket-app/Cargo.toml
       - id: cargo-clippy
         name: cargo clippy
         language: system
