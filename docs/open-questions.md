@@ -116,11 +116,6 @@ on 2026-12-19 in [decisions.md](decisions.md).
 - **Telling agents they run in docket**: settled in the [awareness spec](specs/awareness.md). Bots are told in their
   system prompt; agents elsewhere have the `dk` skill. A status line per workspace is still open, and an agent in a
   workspace would not report one unprompted.
-- **Claude Code answers messages in its chat.** Asked by a bot to start an agent and report its session ID, Claude Code
-  (Sonnet, 2026-12-23) started it but told its own chat, in 3 of 3 runs, so the bot got no reply. The header had the reply
-  command and the agent had loaded the skill, which says the sender does not see the chat. Saying it again in the skill's
-  steps for starting an agent helped in 2 of 8 runs, and a sentence in the message in 3 of 6. opencode replied each time.
-  Should docket notice a turn that ends without a reply, and remind the agent or tell the sender?
 - **What is "in flight".** A view of all work in flight (`dk ps`) needs a definition first: open sessions, open PRs,
   workspaces not deleted?
 - **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers

@@ -286,3 +286,11 @@ From [specs/instances.md](specs/instances.md), accepted today.
 - **Development instances use the fake agent** unless a real harness is chosen.
 - **It prevents mistakes, not harm**: `cargo install`, `pkill` and copied builds are forbidden in `AGENTS.md` only.
 - **docket's own `docket.toml` is committed**, with generic names only, since this repository is public.
+
+## 2026-12-24, the header of messages
+
+- **The header says that a message comes from another agent and not from the user, and that `dk send` is the only way to
+  answer it.** It revises the wording of 2026-12-23, with which Claude Code often answered in its own chat
+  ([specs/messages.md](specs/messages.md), Reasoning, has the measurements).
+- **docket does not step in when an agent does not reply.** It sends no reminder and forwards no answer: docket stays out
+  of a conversation, and what an agent should do is said in the message and in the skill.

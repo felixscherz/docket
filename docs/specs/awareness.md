@@ -228,4 +228,4 @@ None that hold up building it.
   - A bot asked for a quick look with a subagent used its own: one run each.
   - An agent in a workspace, with the skill installed, that got a message loaded the skill and used `dk session new`: three
     of three runs each. opencode reported back with `dk send` every time, Claude Code in none of the three: it answered in
-    its chat. That is a question for messages.md ([open-questions.md](../open-questions.md), 10).
+    its chat. The header of messages was changed for that on 2026-12-24 ([messages.md](messages.md)).

@@ -124,8 +124,17 @@ fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, O
     if matches!(sender, Sender::Me) && reply.is_none() {
         return (None, from, None);
     }
+    // An agent easily takes a prompt for the user's and answers in its chat. The wording was measured
+    // (docs/specs/messages.md, "Reasoning"); a change to it needs measuring again.
+    let (who, answer) = match sender {
+        Sender::Session { .. } => (
+            format!("another agent, {who}, not from the user"),
+            "It does not see this chat: the only way to answer it is to run",
+        ),
+        _ => (who, "To reply:"),
+    };
     let how = match &reply {
-        Some(a) => format!("To reply: dk send {a} \"<text>\""),
+        Some(a) => format!("{answer} dk send {a} \"<text>\""),
         None => "It cannot receive replies.".to_string(),
     };
     (
@@ -268,22 +277,22 @@ mod tests {
         let thread = sender(Kind::Bot, "po", None, false, "active");
         assert_eq!(
             line(&thread, None),
-            "[docket: message from bot:po, session 3f9a1c2b7d10. To reply: dk send 3f9a1c2b7d10 \"<text>\"]"
+            "[docket: message from another agent, bot:po, session 3f9a1c2b7d10, not from the user. It does not see this chat: the only way to answer it is to run dk send 3f9a1c2b7d10 \"<text>\"]"
         );
         let main = sender(Kind::Bot, "po", None, true, "active");
         assert_eq!(
             line(&main, None),
-            "[docket: message from bot:po, session 3f9a1c2b7d10. To reply: dk send bot:po \"<text>\"]"
+            "[docket: message from another agent, bot:po, session 3f9a1c2b7d10, not from the user. It does not see this chat: the only way to answer it is to run dk send bot:po \"<text>\"]"
         );
         let ws = sender(Kind::Workspace, "w", Some("/p/ac\nme"), false, "active");
         assert_eq!(
             line(&ws, None),
-            "[docket: message from session 3f9a1c2b7d10 in workspace w of project ac me. To reply: dk send 3f9a1c2b7d10 \"<text>\"]"
+            "[docket: message from another agent, session 3f9a1c2b7d10 in workspace w of project ac me, not from the user. It does not see this chat: the only way to answer it is to run dk send 3f9a1c2b7d10 \"<text>\"]"
         );
         let proj = sender(Kind::Project, "acme", Some("/p/acme"), false, "active");
         assert_eq!(
             line(&proj, Some("bot:reviewer")),
-            "[docket: message from session 3f9a1c2b7d10 in project acme. To reply: dk send bot:reviewer \"<text>\"]"
+            "[docket: message from another agent, session 3f9a1c2b7d10 in project acme, not from the user. It does not see this chat: the only way to answer it is to run dk send bot:reviewer \"<text>\"]"
         );
         assert_eq!(line(&Sender::Me, None), "");
         assert_eq!(
@@ -298,9 +307,9 @@ mod tests {
             let gone = sender(Kind::Bot, "po", None, false, state);
             assert_eq!(
                 line(&gone, None),
-                "[docket: message from bot:po, session 3f9a1c2b7d10. It cannot receive replies.]"
+                "[docket: message from another agent, bot:po, session 3f9a1c2b7d10, not from the user. It cannot receive replies.]"
             );
-            assert!(line(&gone, Some("bot:po")).contains("To reply: dk send bot:po "));
+            assert!(line(&gone, Some("bot:po")).contains("to run dk send bot:po "));
         }
     }
 
