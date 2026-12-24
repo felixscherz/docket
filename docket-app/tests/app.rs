@@ -1,7 +1,7 @@
 //! The app and `dk serve` (docs/specs/app.md, "`dk serve` and the app"), through the binary's `__startup` and
 //! `__busy`, which run what the window runs. Each test has a docket of its own, with the real `dk` beside the app in
-//! Cargo's target folder: run `cargo build --workspace` at the root first. The window's parts are checked by hand
-//! (CHECKLIST.md).
+//! Cargo's target folder: run `cargo build --workspace` at the root first. One test opens the window, which needs a
+//! logged-in macOS desktop; the rest of the window's parts are checked by hand (CHECKLIST.md).
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,10 @@ impl Docket {
     }
 
     fn command(&self, program: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+        self.prepare(program, args, env).output().unwrap()
+    }
+
+    fn prepare(&self, program: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut c = Command::new(program);
         c.args(args).current_dir(self.root.join("proj"));
         for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("DOCKET_")) {
@@ -76,7 +80,7 @@ impl Docket {
         for (k, v) in env {
             c.env(k, v);
         }
-        c.output().unwrap()
+        c
     }
 
     fn app(&self, args: &[&str], env: &[(&str, &str)]) -> Value {
@@ -131,6 +135,47 @@ fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The window, with a WebKit store of its own (a development instance's ends with the app, so no cookie from earlier
+/// runs can log it in), shows docket's page logged in: the page's own script ran, rather than the bridge's 401 page.
+#[test]
+fn the_window_shows_docket_page_logged_in() {
+    use std::io::BufRead;
+    let d = Docket::new();
+    let mut child = d
+        .prepare(&app_bin(), &[], &[])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let err = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut log = Vec::new();
+    let shown = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(l) if l.starts_with("docket: the window shows") => {
+                log.push(l.clone());
+                break Some(l);
+            }
+            Ok(l) => log.push(l),
+            Err(_) => break None,
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    let log = log.join("\n");
+    assert_eq!(
+        shown.as_deref(),
+        Some("docket: the window shows docket's page"),
+        "{log}"
+    );
 }
 
 #[test]

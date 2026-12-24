@@ -212,6 +212,9 @@ pub enum Action {
     Start,
     /// Start `dk serve` again after it did not start: "Try again".
     Retry,
+    /// What the window shows once a page of docket's origin loaded, from the app's own check: docket's page
+    /// (`true`), or anything else, such as dk-web's page for a request without the token (`false`).
+    Shown(bool),
 }
 
 /// What the window does with a navigation.
@@ -241,6 +244,9 @@ pub fn navigation(url: &str, page: &str, key: &str) -> Nav {
             match u.host_str() {
                 Some("start") => Nav::App(Action::Start),
                 Some("retry") => Nav::App(Action::Retry),
+                Some("shown") => Nav::App(Action::Shown(
+                    u.query_pairs().any(|(k, v)| k == "docket" && v == "1"),
+                )),
                 _ => Nav::Nothing,
             }
         }
@@ -330,6 +336,18 @@ mod tests {
                 PAGE,
                 KEY
             ),
+            Nav::Nothing
+        );
+        assert_eq!(
+            navigation(&format!("{}&docket=1", link("shown", KEY)), PAGE, KEY),
+            Nav::App(Action::Shown(true))
+        );
+        assert_eq!(
+            navigation(&format!("{}&docket=0", link("shown", KEY)), PAGE, KEY),
+            Nav::App(Action::Shown(false))
+        );
+        assert_eq!(
+            navigation("docket-app://shown?k=&docket=1", PAGE, KEY),
             Nav::Nothing
         );
         assert_eq!(navigation(&link("stop", KEY), PAGE, KEY), Nav::Nothing);

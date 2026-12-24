@@ -235,11 +235,26 @@ These change when the part is built:
     identifier of its own for it stays unbuilt. The installed app's page is on port 7767, else any free one; a
     development build's on any free one.
   - **Tests.** The app has two internal commands, `docket-app __startup` and `docket-app __busy`, which run its
-    start-up and its list of busy sessions without a window, so Rust tests run them against the real `dk`. What needs a
-    window is in `docket-app/CHECKLIST.md`, checked by hand.
+    start-up and its list of busy sessions without a window, so Rust tests run them against the real `dk`. One test
+    opens the window (see "Logging the window in" below); the rest of what needs a window is in
+    `docket-app/CHECKLIST.md`, checked by hand.
   - **The office's missed click in WebKit**: the canvas got its size from a `ResizeObserver`, which WebKit can call
     only after the first frames. Until then the office drew the canvas's default 300 × 150 stretched over the pane,
     with the camera fitted to it, so a click there missed; the test read a person's place in that moment. The office
     now measures the canvas when its tab is shown, and reports no places before it has.
   - **Tab in WebKit**, which skips buttons by default, reaches every button: the page gives each button without a
     tabindex `tabindex="0"`. This is part of phase 3's keyboard, built now so that the page's tests pass in WebKit.
+- 2026-12-24, phase 1, after the first install showed only the bridge's 401 page. Adaptations:
+  - **Logging the window in.** Opening `/?token=` in the window did not log it in, for two reasons in WebKit: it
+    stores the cookie of that answer's redirect but leaves it off the redirected request, and it leaves the
+    `SameSite=Strict` cookie off a navigation away from the app's own page (`tauri://localhost`), which it counts as
+    coming from another site, though the request says `Sec-Fetch-Site: none`. The bridge and its cookie stay as
+    [gui.md](gui.md) has them. The app puts that cookie (`HttpOnly`, `SameSite=Strict`, `Path=/`, for `127.0.0.1`)
+    into the window's store itself, through `docket_web::Bridge::cookie`, and opens docket's page from
+    `about:blank`, without the token in the window's address or history.
+  - **Checking the window.** Once a page of docket's origin loads, the app checks that it is docket's page (its
+    script ran) and not the bridge's 401 page, and logs which. When it is not, the window shows the app's own page,
+    "docket did not open", with "Try again". A test opens the window and expects docket's page.
+  - **A development build's store.** The window of a development build has a WebKit store that ends with the app:
+    its page is on a new port every launch, so nothing it stored would be found again, and no cookie from an earlier
+    run can hide a login that fails. The installed app keeps its store, and so the page's tabs.

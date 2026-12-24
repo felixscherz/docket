@@ -104,6 +104,12 @@ impl Bridge {
         format!("{}/?token={}", self.origin(), self.app.token)
     }
 
+    /// The cookie `/?token=` sets, as its name and value: a client that holds the page's browser can set it there and
+    /// open the page without the token in its address.
+    pub fn cookie(&self) -> (String, String) {
+        (self.app.cookie.clone(), self.app.token.clone())
+    }
+
     /// Serve until `stop` completes, or until a development instance's source folder is gone.
     pub async fn serve(self, stop: impl Future<Output = ()> + Send + 'static) -> Result<()> {
         let app = self.app;

@@ -9,7 +9,8 @@ use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
-use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::webview::cookie::SameSite;
+use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent};
 use tauri::{
     AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -17,14 +18,18 @@ use tauri::{
 /// What the window's handlers share.
 struct Shared {
     app: AppHandle,
-    /// The origin of docket's page, and its address with the token and this launch's key.
+    /// The origin of docket's page, and its address with this launch's key.
     origin: String,
     page: String,
+    /// The cookie that logs in to docket's page: its name and value.
+    cookie: (String, String),
     key: String,
     /// What the app's own page shows when it loads.
     own: Mutex<serde_json::Value>,
     /// Lines for docket's page's banner, shown once it has loaded.
     notices: Mutex<Vec<String>>,
+    /// docket's page opens once `about:blank` has loaded.
+    opening: AtomicBool,
     /// A start is under way: "Start" and "Try again" do nothing meanwhile.
     starting: AtomicBool,
 }
@@ -67,7 +72,7 @@ fn main() {
             };
             match docket_web::Bridge::bind(port).await {
                 Ok(b) => {
-                    let _ = tx.send(Ok((b.origin(), b.url())));
+                    let _ = tx.send(Ok((b.origin(), b.cookie())));
                     if let Err(e) = b.serve(std::future::pending()).await {
                         eprintln!("docket: the page stopped: {e:#}");
                     }
@@ -78,7 +83,7 @@ fn main() {
             }
         });
     });
-    let (origin, url) = match rx.recv().expect("the bridge answers") {
+    let (origin, cookie) = match rx.recv().expect("the bridge answers") {
         Ok(v) => v,
         Err(e) => {
             eprintln!("docket: {e:#}");
@@ -87,7 +92,7 @@ fn main() {
     };
     eprintln!("docket: the page is on {origin}");
     let key = docket_app::new_key();
-    let page = format!("{url}#app={key}");
+    let page = format!("{origin}/#app={key}");
 
     tauri::Builder::default()
         .setup(move |app| {
@@ -95,9 +100,11 @@ fn main() {
                 app: app.handle().clone(),
                 origin,
                 page,
+                cookie,
                 key,
                 own: Mutex::new(json!({"state": "starting"})),
                 notices: Mutex::new(Vec::new()),
+                opening: AtomicBool::new(false),
                 starting: AtomicBool::new(true),
             });
             menu(app)?;
@@ -105,6 +112,9 @@ fn main() {
                 .title("docket")
                 .inner_size(1280., 820.)
                 .min_inner_size(640., 400.)
+                // A development instance's page is on a new port every launch, so nothing it stores would be found
+                // again: it gets a store that ends with the app, which also means no cookie from earlier runs.
+                .incognito(own)
                 .on_navigation(navigate)
                 .on_new_window(|u, _| {
                     if matches!(decide(&u), Nav::Browser) {
@@ -168,6 +178,10 @@ fn navigate(u: &Url) -> bool {
             browser(u);
             false
         }
+        Nav::App(Action::Shown(ok)) => {
+            shown(ok);
+            false
+        }
         Nav::App(a) => {
             std::thread::spawn(move || act(a));
             false
@@ -185,10 +199,16 @@ fn browser(u: &Url) {
 /// A page finished loading: fill the app's own in, or give docket's the lines that wait for it.
 fn loaded(w: &WebviewWindow, u: &Url) {
     let s = shared();
-    if u.scheme() == "tauri" {
+    if u.as_str() == "about:blank" {
+        if s.opening.swap(false, Ordering::SeqCst) {
+            go(&s.page);
+        }
+    } else if u.scheme() == "tauri" {
         let state = s.own.lock().unwrap().clone();
         let _ = w.eval(format!("show({state})"));
     } else if u.as_str().starts_with(&s.origin) {
+        // Whether this is docket's page, logged in, or the bridge's page for a request without the token.
+        let _ = w.eval(SHOWN.replace("KEY", &s.key));
         for n in s.notices.lock().unwrap().drain(..) {
             let _ = w.eval(format!(
                 "window.docketApp && window.docketApp.notice({})",
@@ -196,6 +216,36 @@ fn loaded(w: &WebviewWindow, u: &Url) {
             ));
         }
     }
+}
+
+/// Tell the app whether the window shows docket's page: its script has run (`window.docketApp`), or the page has no
+/// such script, as the bridge's page for a request without the cookie has not, or it has not run within 10 s.
+const SHOWN: &str = "(() => {
+  const t0 = Date.now();
+  const tell = (ok) => { location.href = 'docket-app://shown?k=KEY&docket=' + (ok ? 1 : 0); };
+  const look = () => {
+    if (window.docketApp) return tell(true);
+    if (!document.querySelector('script[src*=\"app.js\"]') || Date.now() - t0 > 10000) return tell(false);
+    setTimeout(look, 50);
+  };
+  look();
+})()";
+
+/// What the window shows once a page of docket's origin loaded. When it is not docket's page, the app's own says so.
+fn shown(docket: bool) {
+    if docket {
+        eprintln!("docket: the window shows docket's page");
+        return;
+    }
+    eprintln!("docket: the window shows no docket page: the bridge refused the app's login");
+    let s = shared();
+    let retry = format!("docket-app://retry?k={}", s.key);
+    *s.own.lock().unwrap() = json!({
+        "state": "refused",
+        "error": "docket's page did not let the app in: the bridge refused its login.",
+        "retry": retry,
+    });
+    go("tauri://localhost/index.html");
 }
 
 /// Put a line in docket's page's banner, now when it shows, else when it loads.
@@ -214,6 +264,27 @@ fn notice(text: String) {
     }
 }
 
+/// Open docket's page, logged in. WebKit sends the cookie of `/?token=` neither on the request its redirect makes
+/// nor, being `SameSite=Strict`, on a navigation away from the app's own page, which it counts as coming from
+/// another site; either way the window got the bridge's 401 page. So the app puts that cookie in the window's store
+/// itself and opens the page from `about:blank` (see `loaded`), without the token in the window's address.
+fn open_page() {
+    let s = shared();
+    let Some(w) = window() else { return };
+    let (name, value) = s.cookie.clone();
+    let cookie = Cookie::build((name, value))
+        .domain("127.0.0.1")
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .build();
+    if let Err(e) = w.set_cookie(cookie) {
+        eprintln!("docket: cannot set the page's cookie: {e}");
+    }
+    s.opening.store(true, Ordering::SeqCst);
+    go("about:blank");
+}
+
 fn go(url: &str) {
     if let (Some(w), Ok(u)) = (window(), url.parse()) {
         let _ = w.navigate(u);
@@ -228,10 +299,10 @@ fn begin(found: Startup) {
             if let Some(n) = note {
                 s.notices.lock().unwrap().push(n);
             }
-            go(&s.page);
+            open_page();
         }
         Startup::OtherBuild(build) => {
-            go(&s.page);
+            open_page();
             other_build(build);
         }
         Startup::Failed { error, log } => {

@@ -67,8 +67,9 @@ All of docket's design lives in this repository:
 - The Mac app `docket-app/` ([docs/specs/app.md](docs/specs/app.md)) is a Tauri app in a Cargo workspace of its own,
   which depends on `docket` and `docket-web` and shares the root's `target/`; nothing depends on it, and nothing at
   the root needs it. On macOS, after `cargo build --workspace`: `cargo test`, `cargo clippy --all-targets` in
-  `docket-app/`. Its tests run the app's start-up through `docket-app __startup` against the real `dk`; what needs
-  a window is in `docket-app/CHECKLIST.md`, checked by hand. `scripts/install-app.sh` builds and installs it: never
+  `docket-app/`. Its tests run the app's start-up through `docket-app __startup` against the real `dk`, and one opens
+  the window, which needs a logged-in desktop; the rest of what needs a window is in `docket-app/CHECKLIST.md`,
+  checked by hand. `scripts/install-app.sh` builds and installs it: never
   run it with its defaults in a session, which would replace the docket that hosts you; give it `--app-dir` and
   `--bin-dir` in a scratch folder.
 - The GUI's page is Preact with htm, vendored in `docket-web/web/vendor/` (see its README), with no build step.

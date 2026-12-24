@@ -32,6 +32,10 @@ A click in the Dock cannot be made from a script.
 12. From a terminal in a session of docket, `open -n docket.app` with the session's variables: the app does not start
     (it refuses inside a session).
 
-Last checked: 2026-12-24 by the agent that built phase 1, on a scratch install. Items 1 (from `open`, not the Dock),
-5, 6 (quit; with the fake agent), 9, 11 and 12 passed. Item 4 could not be checked from a script: macOS does not
+That the window shows docket's page logged in, not the bridge's 401 page, is also a test
+(`the_window_shows_docket_page_logged_in`), and the app logs it: "docket: the window shows docket's page".
+
+Last checked: 2026-12-24 by the agent that built phase 1, on a scratch install. Item 1 passed from `open`, not the
+Dock, but only once the app was fixed to log the window in; the first check took a page load for docket's page, and
+the user's first install showed the 401 page. Items 5, 6 (quit; with the fake agent), 9, 11 and 12 passed. Item 4 could not be checked from a script: macOS does not
 activate an app for a synthesized Dock click. Items 2, 3, 7, 8 and 10 were checked through tests only.

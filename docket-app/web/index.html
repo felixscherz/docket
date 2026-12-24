@@ -25,16 +25,18 @@
   <a id="retry" class="button" hidden>Try again</a>
 </main>
 <script>
-  // Called by the app: {state: 'starting'} or {state: 'failed', error, log, retry}.
+  // Called by the app: {state: 'starting'}, {state: 'failed', error, log, retry} when dk serve did not start, or
+  // {state: 'refused', error, retry} when docket's page did not let the app in.
   function show(s) {
-    const failed = s.state === 'failed';
-    document.getElementById('title').textContent = failed ? 'dk serve did not start' : 'Starting docket…';
+    const failed = s.state === 'failed' || s.state === 'refused';
+    document.getElementById('title').textContent =
+      s.state === 'failed' ? 'dk serve did not start' : s.state === 'refused' ? 'docket did not open' : 'Starting docket…';
     const e = document.getElementById('error');
     e.textContent = s.error || '';
     e.hidden = !failed;
     const l = document.getElementById('log');
     l.textContent = s.log ? 'The end of serve.log:\n\n' + s.log : 'serve.log is empty.';
-    l.hidden = !failed;
+    l.hidden = s.state !== 'failed';
     const r = document.getElementById('retry');
     r.href = s.retry || '#';
     r.hidden = !failed;
