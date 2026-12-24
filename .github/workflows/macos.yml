@@ -1,0 +1,19 @@
+# The tests on macOS, every night instead of for every pull request: GitHub often has no Mac free, and cancels a job
+# that waited 15 minutes for one. Start it by hand with `gh workflow run macos.yml --ref <branch>`.
+name: macOS
+
+on:
+  schedule:
+    - cron: "23 2 * * *" # UTC
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --no-fail-fast

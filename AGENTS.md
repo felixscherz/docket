@@ -70,6 +70,8 @@ All of docket's design lives in this repository:
   as each spec's "How it is verified" describes. They never call a real model.
 - Every `NORMATIVE` requirement in a spec has a test; keep it that way.
 - `cargo fmt` and `cargo clippy` run as pre-commit hooks and in CI (`.github/workflows/ci.yml`).
+- CI tests pull requests on Linux only; macOS runs every night on `main` (`.github/workflows/macos.yml`). So run
+  `cargo test --workspace` on the Mac before opening a pull request.
 
 ## Working on docket in docket
 
