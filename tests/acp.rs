@@ -99,6 +99,28 @@ fn new_in_a_space_starts_a_session_and_prompts_relay() {
 }
 
 #[test]
+fn a_prompts_response_comes_after_all_of_its_turns_output() {
+    let e = Env::serving();
+    let (_, w) = workspace(&e);
+    let mut c = AcpClient::start(&e, &w, &[]);
+    c.init(true);
+    let r = c.call("session/new", json!({"cwd": "/", "mcpServers": []}));
+    let sid = r["sessionId"].as_str().unwrap().to_string();
+    // Much output right before the end, so that both wait for the client at once.
+    let all: String = (1..=300).map(|i| format!("{i} ")).collect();
+    for turn in 1..=20 {
+        c.seen.clear();
+        let id = c.request(
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": prompt("flood 300")}),
+        );
+        let resp = c.response(id);
+        assert_eq!(resp["result"]["stopReason"], "end_turn", "{resp}");
+        assert_eq!(c.agent_text(), all, "turn {turn}");
+    }
+}
+
+#[test]
 fn a_session_target_attaches_with_replay_and_sees_other_turns() {
     let e = Env::serving();
     let (p, _) = workspace(&e);

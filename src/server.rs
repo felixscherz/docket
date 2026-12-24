@@ -1651,6 +1651,36 @@ async fn snapshot(host: &Arc<Host>) -> Value {
     json!({"bots": bots, "projects": projects, "new_in": new_in})
 }
 
+/// What an attached client gets for a push; nothing for a prompt it sent itself.
+fn push_line(push: Push, me: u64) -> Option<Value> {
+    Some(match push {
+        Push::Update(u) => json!({"type": "update", "update": u}),
+        Push::UserPrompt {
+            origin,
+            blocks,
+            meta,
+        } => {
+            if origin == Some(me) {
+                return None;
+            }
+            let mut v = json!({"type": "user", "blocks": blocks});
+            for (k, x) in meta.as_object().into_iter().flatten() {
+                v[k] = x.clone();
+            }
+            v
+        }
+        Push::Request {
+            rid,
+            method,
+            params,
+        } => json!({"type": "request", "rid": rid, "method": method, "params": params}),
+        Push::Resolved { rid, by, answer } => {
+            json!({"type": "resolved", "rid": rid, "by": by, "answer": answer})
+        }
+        Push::State(st) => json!({"type": "state", "state": st}),
+    })
+}
+
 /// A `dk acp` client attached to one session: replay, then live pushes; prompts, answers and cancel back.
 async fn attach(
     host: Arc<Host>,
@@ -1706,26 +1736,29 @@ async fn attach(
     loop {
         tokio::select! {
             push = rx.recv() => {
-                let v = match push {
-                    Ok(Push::Update(u)) => json!({"type": "update", "update": u}),
-                    Ok(Push::UserPrompt { origin, blocks, meta }) => {
-                        if origin == Some(me) { continue; }
-                        let mut v = json!({"type": "user", "blocks": blocks});
-                        for (k, x) in meta.as_object().into_iter().flatten() {
-                            v[k] = x.clone();
-                        }
-                        v
-                    }
-                    Ok(Push::Request { rid, method, params }) => json!({"type": "request", "rid": rid, "method": method, "params": params}),
-                    Ok(Push::Resolved { rid, by, answer }) => json!({"type": "resolved", "rid": rid, "by": by, "answer": answer}),
-                    Ok(Push::State(st)) => json!({"type": "state", "state": st}),
+                let push = match push {
+                    Ok(p) => p,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 };
-                if write_line(&mut w, &v).await.is_err() { break; }
+                if let Some(v) = push_line(push, me) {
+                    if write_line(&mut w, &v).await.is_err() { break; }
+                }
             }
             out = out_rx.recv() => {
                 if let Some(v) = out {
+                    // The end of a turn. The turn's output is in `rx` by now, and must reach the client first.
+                    for _ in 0..rx.len() {
+                        match rx.try_recv() {
+                            Ok(p) => {
+                                if let Some(v) = push_line(p, me) {
+                                    if write_line(&mut w, &v).await.is_err() { return Ok(()); }
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    }
                     if write_line(&mut w, &v).await.is_err() { break; }
                 }
             }
