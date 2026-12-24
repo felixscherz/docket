@@ -370,12 +370,7 @@ fn a_clone_that_fails_after_the_check_keeps_the_project() {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(e.root().join("fail-web"), "").unwrap();
-    // macOS can take long to check a program it runs for the first time; the scaled time limit is short.
-    let warm = std::process::Command::new(bin.join("git"))
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(warm.status.success());
+    common::first_run(&bin.join("git"));
     e.dk(&["serve", "stop"]).ok();
     e.serve.take().unwrap().wait().unwrap();
     let path = e.path_with(&bin);

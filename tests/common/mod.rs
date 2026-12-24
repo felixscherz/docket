@@ -72,15 +72,32 @@ fn answers(sock: &Path) -> bool {
         && BufReader::new(s).read_line(&mut line).is_ok_and(|n| n > 0)
 }
 
-/// A program at another path. It runs once here, since macOS checks each new copy when it first runs, which can take
-/// longer than the tests' short timeouts.
+/// A program at another path, run once.
 pub fn copy_program(from: &Path, to: &Path) {
     // Never copied over a link to itself, which would empty the program.
     if !to.exists() && std::fs::hard_link(from, to).is_err() {
         std::fs::copy(from, to).unwrap();
     }
-    let o = Command::new(to).arg("--version").output().unwrap();
-    assert!(o.status.success());
+    first_run(to);
+}
+
+/// Run a new program once with `--version`, which it must accept: macOS checks it then, which can take longer than the
+/// tests' short timeouts. On Linux it cannot run while another test's new process still has it open for writing, which
+/// lasts a moment.
+pub fn first_run(program: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match Command::new(program).arg("--version").output() {
+            Ok(o) => return assert!(o.status.success(), "{}", program.display()),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("{}: {e}", program.display()),
+        }
+    }
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
