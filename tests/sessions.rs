@@ -317,7 +317,8 @@ fn launcher_precedence_and_harness_choice() {
 fn builtin_launchers_and_default_harness() {
     let mut e = Env::new();
     // No npx on dk serve's PATH, so the built-in launcher fails without downloading anything.
-    e.start_serve_with(&[("PATH", "/usr/bin:/bin")]);
+    let path = e.path_without_npx();
+    e.start_serve_with(&[("PATH", &path)]);
     let (p, w) = workspace(&e);
     // With no harness anywhere, claude is chosen; its built-in launcher is recorded.
     let _ = e.dk_in(&p, &["session", "new", "w"]);
