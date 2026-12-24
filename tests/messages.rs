@@ -129,7 +129,7 @@ fn a_message_says_who_sent_it_and_where_to_reply() {
     dk_as(&e, &main, &["send", &s, "--reply-to", &other[..8], "e"]).ok();
     e.dk(&["send", &s, "f", "--reply-to=bot:po"]).ok();
     let head = |who: &str, to: &str| {
-        format!("[docket: message from {who}. To reply: dk send {to} \"<text>\"]\n")
+        format!("[docket: message from another agent, {who}, not from the user. It does not see this chat: the only way to answer it is to run dk send {to} \"<text>\"]\n")
     };
     let in_w = format!("session {other} in workspace w of project proj");
     let from_main = format!("bot:po, session {main}");
@@ -140,7 +140,7 @@ fn a_message_says_who_sent_it_and_where_to_reply() {
         head(&in_w, &other) + "c",
         head(&format!("session {folder} in project proj"), "bot:po") + "d",
         head(&from_main, &other) + "e",
-        head("the user", "bot:po") + "f",
+        "[docket: message from the user. To reply: dk send bot:po \"<text>\"]\nf".to_string(),
     ];
     wait_prompts(&e, &w, &s, &want.each_ref().map(String::as_str));
     // The log says the same beside each prompt.
@@ -172,7 +172,7 @@ fn prompts_of_new_sessions_and_bots_are_messages_too() {
     let bot = e.bot("po");
     let reviewer = e.bot("reviewer");
     let thread = Env::id(e.dk(&["session", "new", "bot:po"]).ok());
-    let head = format!("[docket: message from bot:po, session {thread}. To reply: dk send");
+    let head = format!("[docket: message from another agent, bot:po, session {thread}, not from the user. It does not see this chat: the only way to answer it is to run dk send");
     let args = ["session", "new", "w", "--prompt", "go"];
     let s = Env::id(e.dk_env(&p, &[("DOCKET_SESSION", &thread)], &args).ok());
     wait_prompts(&e, &w, &s, &[&format!("{head} {thread} \"<text>\"]\ngo")]);
@@ -480,7 +480,8 @@ fn a_message_to_a_bot_whose_main_session_is_handed_over_waits_for_the_next() {
     assert_eq!(bot_queue(&bot).len(), 1);
     // The TUI can still send, but docket cannot deliver a reply to it.
     dk_as(&e, &main, &["send", &thread, "x"]).ok();
-    let from = format!("[docket: message from bot:po, session {main}.");
+    let from =
+        format!("[docket: message from another agent, bot:po, session {main}, not from the user.");
     wait_prompts(
         &e,
         &bot,
@@ -506,7 +507,8 @@ fn messages_for_a_session_that_ends_are_undelivered() {
     assert_eq!(ev["data"]["to"], s.as_str());
     let text = ev["data"]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("[docket: message from session ") && text.ends_with("\nlate"),
+        text.starts_with("[docket: message from another agent, session ")
+            && text.ends_with("\nlate"),
         "{text}"
     );
     let log = e.log(&w, &s);
@@ -653,7 +655,7 @@ fn an_agent_finds_the_dk_of_this_serve_and_reports_back_with_it() {
     ];
     let worker = Env::id(e.dk(&new).ok());
     let want = format!(
-        "[docket: message from bot:po, session {worker}. To reply: dk send {worker} \"<text>\"]\ndone"
+        "[docket: message from another agent, bot:po, session {worker}, not from the user. It does not see this chat: the only way to answer it is to run dk send {worker} \"<text>\"]\ndone"
     );
     wait_prompts(&e, &bot, &main, &[&want]);
 }
@@ -674,12 +676,12 @@ fn prompts_of_attached_clients_run_in_turn_with_messages_and_get_no_header() {
     c.response(r);
     e.until("all three", || prompts(&e, &w, &s).len() == 3);
     let got = prompts(&e, &w, &s);
-    assert!(got[0].starts_with("[docket: message from session "));
+    assert!(got[0].starts_with("[docket: message from another agent, session "));
     assert_eq!(got[1..], ["mine", "last"]);
     // The client sees a message as the agent got it; the log marks only messages as such.
     assert!(c
         .updates("user_message_chunk")
-        .contains("[docket: message from session "));
+        .contains("[docket: message from another agent, session "));
     let log = e.log(&w, &s);
     let mine = log.iter().find(|l| prompt_of(l) == Some("mine")).unwrap();
     assert!(mine.get("message_id").is_none() && mine.get("from").is_none());

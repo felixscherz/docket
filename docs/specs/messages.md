@@ -59,6 +59,21 @@ Non-goals:
 - **The header shows the short, quoted form.** A report with backticks and `$(…)` could be run by the shell, so that
   form was tried against one that shows a heredoc: three runs each, four with Claude Code and two with opencode, on a
   report that had to quote both. Every report arrived intact, so the shorter form stays.
+- **The header says that the sender is another agent, not the user, and that `dk send` is the only way to answer it.**
+  Claude Code often took a message for the user's and answered in its chat, where the sender does not see it. Measured on
+  2026-12-24 with Claude Code (Sonnet) and the `dk` skill: an agent asked by a bot to start another agent and report its
+  session ID, the headers taking turns under the same conditions.
+
+  | Header | `bot:po` | `bot:po`, repeated | `bot:b-claude` |
+  |---|---|---|---|
+  | `message from <sender>. To reply: …` | 7 of 12 replied | 9 of 12 | 4 of 8 |
+  | `another agent, <sender>, not from the user. To reply: …` | 7 of 12 | | |
+  | the same with `It does not see this chat. To reply, run: …` | 6 of 12 | | |
+  | the same with `It does not see this chat: the only way to answer it is to run …` | 11 of 12 | 11 of 12 | 8 of 8 |
+
+  An FYI got no needless reply with the first or the last header, 6 runs each. Runs of eight or fewer misled twice here, so
+  a new wording needs as many runs, beside the old one. docket does nothing when an agent still does not reply: it neither
+  reminds the agent nor forwards its last answer, which would be docket acting in a conversation on its own.
 - **Reports end an exchange.** The header offers a reply on every message, so two agents could go on forever. In four
   two-turn runs with Claude Code, the bot answered a question and left three final reports without a reply.
 - **The reply address is fixed by the sender when it sends**, so nothing has to work out later whose conversation a
@@ -130,7 +145,7 @@ dk send <address> -         [--reply-to <address>]     # the text is read from s
 A message from a session starts with one line, then a line break, then the text as given, all in one text block:
 
 ```
-[docket: message from <sender>. To reply: dk send <reply address> "<text>"]
+[docket: message from another agent, <sender>, not from the user. It does not see this chat: the only way to answer it is to run dk send <reply address> "<text>"]
 ```
 
 - `<sender>` is one of `bot:<name>, session <id>`; `session <id> in workspace <slug> of project <name>`;
@@ -141,8 +156,9 @@ A message from a session starts with one line, then a line break, then the text 
 - The reply address is the one from `--reply-to`, with a handle written as the full ID. Without it, it is
   `bot:<name>` when the sender is that bot's main session at that moment, else the sender's session ID.
 - When docket cannot deliver to the sender (`handed_over`, `ended` or `error`) and `--reply-to` is not given, the
-  second sentence is `It cannot receive replies.`
-- A message from me has no header. With `--reply-to` it has one, whose sender is `the user`.
+  part after `not from the user.` is only `It cannot receive replies.`
+- A message from me has no header. With `--reply-to` it is
+  `[docket: message from the user. To reply: dk send <reply address> "<text>"]`.
 - `<sender>` is read from `DOCKET_SESSION`. When it names a session `dk serve` does not know, sending fails:
   `DOCKET_SESSION names no session: <id>`.
 - What docket sends to bots when a workspace is deleted is a message to `bot:<name>`, and starts with the
@@ -266,6 +282,8 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 
 ## Changes
 
+- 2026-12-24: the header of a message from a session says that its sender is another agent, not the user, and that
+  `dk send` is the only way to answer it. Claude Code often answered in its own chat.
 - 2026-12-23, with [instances.md](instances.md): `dk` is found first in terminals, handlers, hooks and setups too.
 - 2026-12-23, implemented. Adaptations and readings, none of which changes the design:
   - A turn that was lost leaves the note `turn lost` in the session's log, so that a later `dk serve` does not report
