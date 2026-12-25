@@ -258,3 +258,13 @@ These change when the part is built:
   - **A development build's store.** The window of a development build has a WebKit store that ends with the app:
     its page is on a new port every launch, so nothing it stored would be found again, and no cookie from an earlier
     run can hide a login that fails. The installed app keeps its store, and so the page's tabs.
+- 2026-12-25, phase 1, after a review. Adaptations:
+  - **The page's dialogs.** The app's web view shows none of the browser's: `confirm` answers "Cancel" and `alert`
+    shows nothing. So "Delete workspace" and "Done" on a busy session did nothing. The page asks and tells in dialogs
+    of its own, in the browser too. The focus starts on "Cancel".
+  - **The login environment** is read up to a mark after it, not to the end of the shell's output, which a process
+    that the shell's startup files leave running can hold open past the time limit.
+  - **Busy sessions that cannot be listed.** The alerts then say so, rather than that no session is busy.
+  - **A `dk serve` that does not stop** within 25 s (scaled by `DOCKET_TIMEOUT_SCALE`), which leaves room for the
+    20 s it may take, is a failed stop: the app shows it, stays open and starts no other. `dk serve stop` and
+    `dk serve restart` fail the same way.

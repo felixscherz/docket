@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 /// The port of an installed app's page: not dk-web's 7766, since the page keeps its open tabs per address.
 pub const PORT: u16 = 7767;
@@ -34,12 +35,13 @@ pub fn login_env(limit: Duration) -> (Vec<(String, String)>, Option<String>) {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/bin/zsh".into());
     const MARK: &str = "\0__docket_env__\0";
+    const END: &str = "\0__docket_env_end__\0";
     let mut cmd = Command::new(&shell);
     cmd.args([
         "-l",
         "-i",
         "-c",
-        "printf '\\000__docket_env__\\000'; /usr/bin/env -0",
+        "printf '\\000__docket_env__\\000'; /usr/bin/env -0; printf '\\000__docket_env_end__\\000'",
     ])
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -60,31 +62,43 @@ pub fn login_env(limit: Duration) -> (Vec<(String, String)>, Option<String>) {
         Err(e) => return own(format!("Your login shell {shell} did not run ({e})")),
     };
     let mut out = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = out.read_to_end(&mut b);
-        b
-    });
-    let deadline = Instant::now() + limit;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                let _ = child.wait();
-                return own(format!(
-                    "Your login shell {shell} gave no environment within {} s",
-                    limit.as_secs_f64()
-                ));
+    // Up to the end mark, not the end of the output: a process the shell's startup files leave running can hold that
+    // open for as long as it runs.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut all, mut part) = (Vec::new(), [0u8; 8192]);
+        let mut sent = false;
+        // After the end mark it reads on, so that such a process can still write.
+        while let Ok(n @ 1..) = out.read(&mut part) {
+            if sent {
+                continue;
+            }
+            all.extend_from_slice(&part[..n]);
+            let text = String::from_utf8_lossy(&all);
+            let env = text.split_once(MARK).and_then(|(_, t)| t.split_once(END));
+            if let Some((env, _)) = env {
+                let _ = tx.send(env.to_string());
+                sent = true;
             }
         }
-    }
-    let bytes = reader.join().unwrap_or_default();
-    let text = String::from_utf8_lossy(&bytes);
-    let Some((_, env)) = text.split_once(MARK) else {
-        return own(format!("Your login shell {shell} gave no environment"));
+    });
+    let env = match rx.recv_timeout(limit) {
+        Ok(env) => env,
+        Err(RecvTimeoutError::Timeout) => {
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            let _ = child.wait();
+            return own(format!(
+                "Your login shell {shell} gave no environment within {} s",
+                limit.as_secs_f64()
+            ));
+        }
+        Err(RecvTimeoutError::Disconnected) => {
+            std::thread::spawn(move || child.wait());
+            return own(format!("Your login shell {shell} gave no environment"));
+        }
     };
+    // Reap the shell when it ends.
+    std::thread::spawn(move || child.wait());
     let vars = env
         .split('\0')
         .filter_map(|kv| kv.split_once('='))
@@ -150,19 +164,14 @@ pub fn start() -> Startup {
 /// Stop the running `dk serve`.
 pub fn stop() -> Result<()> {
     docket::client::request(Request::Stop)?;
-    daemon::wait_gone();
-    Ok(())
+    daemon::wait_gone()
 }
 
-/// Stop the running `dk serve` of another build and start this build's.
-pub fn restart() -> Startup {
-    if let Err(e) = stop() {
-        return Startup::Failed {
-            error: format!("{e:#}"),
-            log: daemon::log_tail(LOG_LINES),
-        };
-    }
-    start()
+/// Stop the running `dk serve` of another build and start this build's. Fails when the running one does not stop;
+/// then none is started.
+pub fn restart() -> Result<Startup> {
+    stop()?;
+    Ok(start())
 }
 
 /// The sessions that are working or waiting, as `<space> › <title> (working)`: what stopping `dk serve` interrupts.
@@ -192,8 +201,16 @@ pub fn busy() -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// The sessions in a dialog's text.
-pub fn busy_text(busy: &[String]) -> String {
+/// The sessions in a dialog's text, or that they are not known.
+pub fn busy_text(busy: &Result<Vec<String>>) -> String {
+    let busy = match busy {
+        Ok(b) => b,
+        Err(e) => {
+            return format!(
+                "docket could not find out which sessions are working or waiting; any that are would be interrupted.\n\n{e:#}"
+            )
+        }
+    };
     if busy.is_empty() {
         return "No session is working or waiting.".into();
     }
@@ -366,11 +383,18 @@ mod tests {
 
     #[test]
     fn the_dialog_names_busy_sessions() {
-        assert_eq!(busy_text(&[]), "No session is working or waiting.");
-        let t = busy_text(&["proj › w › fix (working)".into()]);
+        assert_eq!(busy_text(&Ok(vec![])), "No session is working or waiting.");
+        let t = busy_text(&Ok(vec!["proj › w › fix (working)".into()]));
         assert!(
             t.contains("would be interrupted") && t.contains("• proj › w › fix (working)"),
             "{t}"
         );
+        // Not knowing is not the same as none.
+        let t = busy_text(&Err(anyhow::anyhow!("dk serve closed the connection")));
+        assert!(
+            t.contains("could not find out") && t.contains("dk serve closed the connection"),
+            "{t}"
+        );
+        assert!(!t.contains("No session"), "{t}");
     }
 }

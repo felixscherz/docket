@@ -699,7 +699,7 @@ fn serve(action: Option<String>, as_json: bool) -> Result<i32> {
         }
         Some("stop") => {
             request(Request::Stop)?;
-            crate::daemon::wait_gone();
+            crate::daemon::wait_gone()?;
             println!("dk serve stopped");
             Ok(0)
         }
@@ -726,7 +726,7 @@ fn serve(action: Option<String>, as_json: bool) -> Result<i32> {
                     config = r.config;
                 }
                 request(Request::Stop)?;
-                crate::daemon::wait_gone();
+                crate::daemon::wait_gone()?;
             }
             crate::daemon::start(&binary, &config, &[])?;
             println!(

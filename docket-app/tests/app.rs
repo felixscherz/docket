@@ -255,6 +255,46 @@ fn a_login_shell_that_hangs_gives_the_apps_own_environment_and_a_note() {
 }
 
 #[test]
+fn a_process_the_login_shell_leaves_running_does_not_hold_the_app_up() {
+    let d = Docket::new();
+    // As a shell's startup files can: it keeps the shell's output open.
+    script(
+        &d.root.join("login-shell"),
+        "#!/bin/sh\nsleep 30 &\nexport LOGIN_MARK=from-login\nexec /bin/sh -c \"$4\"\n",
+    );
+    let t = Instant::now();
+    let v = d.startup();
+    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+    assert_eq!(
+        (&v["state"], &v["started"], &v["note"]),
+        (&"ready".into(), &true.into(), &Value::Null)
+    );
+}
+
+#[test]
+fn when_the_busy_sessions_cannot_be_listed_the_app_says_so() {
+    let d = Docket::new();
+    // A daemon that does not know the request.
+    let listener = std::os::unix::net::UnixListener::bind(d.sock()).unwrap();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for mut s in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&s).read_line(&mut line);
+            let _ = s.write_all(b"{\"ok\":false,\"error\":\"unknown op\"}\n");
+        }
+    });
+    let v = d.app(&["__busy"], &[]);
+    assert_eq!(v["busy"], Value::Null);
+    let text = v["text"].as_str().unwrap();
+    assert!(
+        text.contains("could not find out") && text.contains("unknown op"),
+        "{text}"
+    );
+    std::fs::remove_file(d.sock()).unwrap();
+}
+
+#[test]
 fn when_dk_serve_does_not_start_the_app_says_so_with_the_end_of_its_log() {
     let d = Docket::new();
     // dk serve fails when it cannot write instance.toml.

@@ -51,13 +51,11 @@ fn main() {
             println!("{}", docket_app::connect_or_start().to_json());
             return;
         }
-        Some("__busy") => match docket_app::busy() {
-            Ok(b) => return println!("{}", json!({"busy": b, "text": docket_app::busy_text(&b)})),
-            Err(e) => {
-                eprintln!("docket: {e:#}");
-                std::process::exit(1);
-            }
-        },
+        Some("__busy") => {
+            let busy = docket_app::busy();
+            let text = docket_app::busy_text(&busy);
+            return println!("{}", json!({"busy": busy.ok(), "text": text}));
+        }
         _ => {}
     }
     // The bridge, in a runtime of its own; it serves for as long as the app runs.
@@ -327,7 +325,7 @@ fn begin(found: Startup) {
 fn other_build(build: Option<String>) {
     let s = shared();
     let theirs = build.unwrap_or_else(|| "one from before build ids".into());
-    let busy = docket_app::busy().unwrap_or_default();
+    let busy = docket_app::busy();
     let restart = ask(
         "Restart dk serve?",
         format!(
@@ -340,12 +338,16 @@ fn other_build(build: Option<String>) {
     if restart {
         s.starting.store(true, Ordering::SeqCst);
         match docket_app::restart() {
-            Startup::Ready { note, .. } => {
+            // The old one may stop yet: then the page's banner offers "Start".
+            Err(e) => {
+                ask("dk serve did not stop", format!("{e:#}"), &["OK"]);
+            }
+            Ok(Startup::Ready { note, .. }) => {
                 if let Some(n) = note {
                     notice(n);
                 }
             }
-            failed => begin(failed),
+            Ok(failed) => begin(failed),
         }
         s.starting.store(false, Ordering::SeqCst);
     } else {
@@ -434,7 +436,7 @@ fn quit_and_stop() {
     if docket::client::connect().is_err() {
         return app.exit(0);
     }
-    let busy = docket_app::busy().unwrap_or_default();
+    let busy = docket_app::busy();
     let stop = ask(
         "Stop dk serve and quit docket?",
         docket_app::busy_text(&busy),

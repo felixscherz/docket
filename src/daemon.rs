@@ -5,7 +5,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the daemon at the socket says it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,14 +40,22 @@ pub fn ping(limit: Duration) -> Answer {
     }
 }
 
-/// Wait up to ten seconds for the daemon to stop answering.
-pub fn wait_gone() {
-    for _ in 0..200 {
-        if crate::client::connect().is_err() {
-            return;
+/// Wait for the daemon, told to stop, to stop answering. It gives running setups ten seconds to end, and then
+/// running git commands ten, so it fails after 25.
+pub fn wait_gone() -> Result<()> {
+    let limit = crate::paths::timeout(25);
+    let deadline = Instant::now() + limit;
+    while crate::client::connect().is_ok() {
+        if Instant::now() >= deadline {
+            bail!(
+                "dk serve was told to stop, but still runs after {} s; see {}",
+                limit.as_secs_f64(),
+                crate::paths::server_log().display()
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    Ok(())
 }
 
 /// Start `binary serve` on this process's instance, with its configuration folder, in a session of its own so that

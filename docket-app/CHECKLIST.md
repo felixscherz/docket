@@ -31,6 +31,7 @@ A click in the Dock cannot be made from a script.
     "Keep this one" leaves a line in the banner; "Restart dk serve" restarts it with the app's `dk`.
 12. From a terminal in a session of docket, `open -n docket.app` with the session's variables: the app does not start
     (it refuses inside a session).
+13. "Delete workspace" on a throwaway workspace: the page asks. "Cancel" keeps it; "Delete workspace" deletes it.
 
 That the window shows docket's page logged in, not the bridge's 401 page, is also a test
 (`the_window_shows_docket_page_logged_in`), and the app logs it: "docket: the window shows docket's page".

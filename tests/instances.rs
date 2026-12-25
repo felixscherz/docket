@@ -292,3 +292,24 @@ fn ping_says_the_build() {
     let out = e.dk(&["--version"]).ok().stdout.clone();
     assert_eq!(out.trim(), format!("dk {}", docket::BUILD));
 }
+
+/// A daemon that says it stops but goes on answering: `stop` and `restart` fail, and `restart` starts no other.
+#[test]
+fn a_daemon_that_does_not_stop_is_not_reported_as_stopped() {
+    let e = Env::new();
+    let listener = std::os::unix::net::UnixListener::bind(sock(&e)).unwrap();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&s).read_line(&mut line);
+            let _ = s.write_all(b"{\"ok\":true,\"data\":\"stopping\"}\n");
+        }
+    });
+    for action in ["stop", "restart"] {
+        let out = e.dk(&["serve", action]);
+        assert_eq!(out.code, 1, "{action}: {}", out.stdout);
+        assert!(out.stderr.contains("still runs after"), "{}", out.stderr);
+        assert_eq!(out.stdout, "", "{action}");
+    }
+    assert!(!e.root().join("state/serve.log").exists());
+}
