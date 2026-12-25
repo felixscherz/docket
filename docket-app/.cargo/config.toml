@@ -1,0 +1,4 @@
+# The app shares the repository's target folder, so that an app run from it is a development build of the same
+# instance as target/debug/dk, and finds that dk beside itself, as the installed app finds the dk in its bundle.
+[build]
+target-dir = "../target"

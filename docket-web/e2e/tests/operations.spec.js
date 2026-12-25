@@ -125,15 +125,16 @@ test('Delete workspace names its sessions, and closes its tabs once it is gone',
   const view = page.getByTestId('workspace-view');
   await expect(page.getByTestId('tab')).toHaveCount(5);
 
-  let message = '';
-  page.once('dialog', (dlg) => { message = dlg.message(); dlg.dismiss(); });
+  const dialog = page.getByTestId('dialog');
   await view.getByTestId('ws-delete').click();
-  expect(message).toContain(`Its sessions end: ${id.slice(0, 4)}`);
-  expect(message).toContain('Unpushed and uncommitted work in it is lost.');
+  await expect(dialog).toContainText(`Its sessions end: ${id.slice(0, 4)}`);
+  await expect(dialog).toContainText('Unpushed and uncommitted work in it is lost.');
+  await page.getByTestId('dialog-cancel').click();
+  await expect(dialog).toHaveCount(0);
   expect(fs.existsSync(dir('w'))).toBe(true);
 
-  page.once('dialog', (dlg) => dlg.accept());
   await view.getByTestId('ws-delete').click();
+  await page.getByTestId('dialog-yes').click();
   await expect(page.getByTestId('ws-w')).toHaveCount(0);
   await expect(page.getByTestId('tab')).toHaveCount(2); // Needs you and the project's session
   await expect(page.locator('[data-testid="chat-where"]:visible')).toContainText('proj › ');
@@ -143,8 +144,8 @@ test('Delete workspace names its sessions, and closes its tabs once it is gone',
 test('a deletion that fails says why in the tab', async ({ page }) => {
   docketToml('', '[[before_delete]]\nrun = "echo keep it >&2; exit 1"');
   const view = await openWorkspace(page);
-  page.once('dialog', (dlg) => dlg.accept());
   await view.getByTestId('ws-delete').click();
+  await page.getByTestId('dialog-yes').click();
   await expect(view.getByTestId('ws-delete-error')).toContainText('--force');
   await expect(view.getByTestId('ws-delete')).toBeEnabled();
   expect(fs.existsSync(dir('w'))).toBe(true);

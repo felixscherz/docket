@@ -297,7 +297,7 @@ fn api_op_passes_requests_through_as_me() {
     let w = start_web(&e);
     assert_eq!(
         api(&w, json!({"op": "ping"})).json(),
-        json!({"ok": true, "data": "pong"})
+        json!({"ok": true, "data": "pong", "build": docket::BUILD})
     );
 
     // A ctx from the page is replaced: dk-web always acts as me.

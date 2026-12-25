@@ -1,11 +1,16 @@
 //! docket: an agentic development environment. See `docs/specs/spaces.md`.
 
+/// This build: `<version>+<commit>`, with `.dirty.<hash>` for sources that differ from the commit (see `build.rs`).
+/// `dk serve` answers `ping` with it, so a client knows a daemon of another build (docs/specs/app.md).
+pub const BUILD: &str = env!("DK_BUILD");
+
 pub mod acp;
 pub mod acp_agent;
 pub mod awareness;
 pub mod cli;
 pub mod client;
 pub mod config;
+pub mod daemon;
 pub mod events;
 pub mod fake_agent;
 pub mod forge;

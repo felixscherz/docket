@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 #[derive(Parser)]
 #[command(
     name = "dk",
-    version,
+    version = crate::BUILD,
     about = "docket: direct agent work through bots, workspaces and sessions"
 )]
 struct Cli {
@@ -699,7 +699,7 @@ fn serve(action: Option<String>, as_json: bool) -> Result<i32> {
         }
         Some("stop") => {
             request(Request::Stop)?;
-            wait_gone();
+            crate::daemon::wait_gone()?;
             println!("dk serve stopped");
             Ok(0)
         }
@@ -726,9 +726,9 @@ fn serve(action: Option<String>, as_json: bool) -> Result<i32> {
                     config = r.config;
                 }
                 request(Request::Stop)?;
-                wait_gone();
+                crate::daemon::wait_gone()?;
             }
-            spawn_detached(&binary, &config)?;
+            crate::daemon::start(&binary, &config, &[])?;
             println!(
                 "dk serve restarted; it logs to {}",
                 crate::paths::server_log().display()
@@ -737,54 +737,6 @@ fn serve(action: Option<String>, as_json: bool) -> Result<i32> {
         }
         _ => unreachable!(),
     }
-}
-
-fn wait_gone() {
-    for _ in 0..200 {
-        if crate::client::connect().is_err() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
-/// Start `dk serve` on this instance, with its configuration folder.
-fn spawn_detached(binary: &std::path::Path, config: &std::path::Path) -> Result<()> {
-    instance::make_folder()?;
-    use std::os::unix::process::CommandExt;
-    std::fs::create_dir_all(crate::paths::state_dir())?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(crate::paths::server_log())?;
-    let mut cmd = std::process::Command::new(binary);
-    cmd.arg("serve")
-        .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        .env("DOCKET_STATE_DIR", crate::paths::state_dir())
-        .env("DOCKET_CONFIG_DIR", config)
-        .env_remove(instance::SOCKET_VAR);
-    for v in crate::names::IDENTITY_VARS {
-        cmd.env_remove(v);
-    }
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    cmd.spawn()?;
-    for _ in 0..100 {
-        if crate::client::connect().is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    bail!(
-        "dk serve did not start; see {}",
-        crate::paths::server_log().display()
-    )
 }
 
 /// Is a `dk ws rm` argument a path (with `/`, from `~`, or `.` or `..`) rather than a slug?

@@ -9,6 +9,60 @@ import { createOffice } from '/office.js';
 const NOT_RUNNING = 'dk serve is not running; start it with dk serve';
 const LOGIN = 'Not logged in: open the URL dk-web printed when it started.';
 const RETRY_MS = 2000;
+
+// ---------- the app ----------
+
+// In docket's Mac app (docs/specs/app.md) the page is opened with `#app=<key>`: the key goes into the links the
+// app catches, and the app ignores those without it, so the same link in an agent's text does nothing. It is kept
+// for reloads of this tab, and taken out of the address.
+const APP_KEY = (() => {
+  const m = location.hash.match(/^#app=([0-9a-f]+)$/);
+  if (m) {
+    sessionStorage.setItem('dk-app', m[1]);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+  return sessionStorage.getItem('dk-app');
+})();
+const appLink = (what) => `docket-app://${what}?k=${APP_KEY}`;
+// The app calls the page, never the other way round: window.docketApp.notice(text) shows a line in the banner.
+let showAppNotice = () => {};
+const queued = [];
+window.docketApp = { notice: (text) => { queued.push(String(text)); showAppNotice(); } };
+
+// ---------- dialogs ----------
+
+// The page's own, since the Mac app's web view has none of the browser's: there `confirm` answers "Cancel" and
+// `alert` shows nothing (docs/specs/app.md). Resolves to whether I chose `yes`; Escape does not. The focus starts on
+// "Cancel", so a stray Enter confirms nothing.
+function dialog(text, yes, cancel) {
+  return new Promise((resolve) => {
+    const button = (label, value, testid) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.dataset.testid = testid;
+      b.onclick = () => d.close(value);
+      return b;
+    };
+    const d = document.createElement('dialog');
+    d.className = 'ask';
+    d.dataset.testid = 'dialog';
+    const p = document.createElement('p');
+    p.textContent = text;
+    const row = document.createElement('div');
+    if (cancel) row.append(button(cancel, '', 'dialog-cancel'));
+    row.append(button(yes, 'yes', 'dialog-yes'));
+    d.append(p, row);
+    // Escape closes the dialog and nothing behind it.
+    d.addEventListener('keydown', (e) => e.stopPropagation());
+    d.addEventListener('close', () => { d.remove(); resolve(d.returnValue === 'yes'); });
+    document.body.append(d);
+    d.showModal();
+    row.firstChild.focus();
+  });
+}
+const ask = (text, yes) => dialog(text, yes, 'Cancel');
+const tell = (text) => dialog(text, 'OK');
+
 const READ_ONLY = {
   handed_over: 'This session was handed to its TUI; it is finished there.',
   ended: 'This session has ended.',
@@ -23,7 +77,7 @@ const canFinish = (s) => !!s && !s.main && s.state !== 'ended';
 async function finish(s) {
   const lost = s.activity === 'working' ? 'is working; its turn will be lost'
     : s.activity === 'waiting' ? 'is waiting on an answer; the request will be dropped' : '';
-  if (lost && !confirm(`Session ${s.handle} ${lost}. Mark it done?`)) return 'cancelled';
+  if (lost && !await ask(`Session ${s.handle} ${lost}. Mark it done?`, 'Mark it done')) return 'cancelled';
   const r = await op({ op: 'session_stop', id: s.id });
   return r.ok ? '' : r.error;
 }
@@ -212,6 +266,13 @@ function loadTabs() {
 function App() {
   const [snap, setSnap] = useState(null);
   const [conn, setConn] = useState('connecting'); // connecting | up | down | login
+  const [wasUp, setWasUp] = useState(false);
+  const [appNotices, setAppNotices] = useState([]);
+  useEffect(() => {
+    showAppNotice = () => setAppNotices((n) => [...n, ...queued.splice(0)]);
+    showAppNotice();
+  }, []);
+  useEffect(() => { if (conn === 'up') setWasUp(true); }, [conn]);
   const [notices, setNotices] = useState([]);
   const [done, setDone] = useState({}); // session ID -> {n: session.done events seen, data: the last one's data}
   const initial = useMemo(loadTabs, []);
@@ -272,13 +333,19 @@ function App() {
     });
   };
   const up = conn === 'up';
-  const banner = conn === 'login' ? LOGIN : conn === 'down' ? NOT_RUNNING : '';
+  const down = conn === 'down';
+  const banner = conn === 'login' ? LOGIN
+    : down && APP_KEY ? html`${wasUp ? 'dk serve stopped.' : 'dk serve is not running.'}
+        <a class="start" href=${appLink('start')} data-testid="start-serve">Start</a>`
+    : down ? NOT_RUNNING : '';
 
   const projectOf = (path) => { const p = findProject(snap, path); return p && projectOwner(p); };
 
   return html`<${Snap.Provider} value=${snap}><${Nav.Provider} value=${{ sessions, open }}>
     <div class="layout">
-      <div class="banner" data-testid="banner">${banner}</div>
+      <div class="banner" data-testid="banner">${banner}${appNotices.map((t, i) => html`
+        <div class="app-notice" data-testid="app-notice">${t}
+          <span class="x" title="Dismiss" onClick=${() => setAppNotices((n) => n.filter((_, j) => j !== i))}>×</span></div>`)}</div>
       <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needs.length + notices.length} up=${up} />
       <div class="main">
         <div class="tabs">
@@ -387,7 +454,7 @@ function SessionRow({ s, cls, active, open, close, up, label }) {
     setBusy(true);
     const err = await finish(s);
     setBusy(false);
-    if (!err) close(s.id); else if (err !== 'cancelled') alert(err);
+    if (!err) close(s.id); else if (err !== 'cancelled') tell(err);
   };
   return html`
     <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}
@@ -480,7 +547,7 @@ function TermButton({ req, up, open, label = '>_' }) {
     setBusy(true);
     const r = await op({ op: 'term_new', ...req });
     setBusy(false);
-    if (r.ok) open(`term:${r.data.id}`); else alert(r.error);
+    if (r.ok) open(`term:${r.data.id}`); else tell(r.error);
   };
   return html`<button class="mini" disabled=${!up || busy} title="New terminal" onClick=${start} data-testid="new-terminal">${label}</button>`;
 }
@@ -943,8 +1010,8 @@ function WorkspaceView({ project, slug, up, visible, active, open, close }) {
   const remove = async () => {
     const sessions = w?.sessions || [];
     const names = sessions.map((s) => (s.activity === 'idle' ? s.handle : `${s.handle} (${s.activity})`)).join(', ');
-    if (!confirm(`Delete workspace ${slug}?\n\n${names ? `Its sessions end: ${names}.` : 'It has no sessions.'}\n`
-      + 'Unpushed and uncommitted work in it is lost.')) return;
+    if (!await ask(`Delete workspace ${slug}?\n\n${names ? `Its sessions end: ${names}.` : 'It has no sessions.'}\n`
+      + 'Unpushed and uncommitted work in it is lost.', 'Delete workspace')) return;
     const tabs = [wsKey(project, slug), ...sessions.map((s) => s.id), ...(w?.terminals || []).map((t) => `term:${t.id}`)];
     setDeleting(true); setRmErr('');
     const r = await op({ op: 'ws_rm', slug, project });
@@ -1682,4 +1749,15 @@ function RequestCard({ it, tool, sessionId, up, patch }) {
   </div>`;
 }
 
+// WebKit's Tab skips buttons unless they have a tabindex, as Safari does by default; the app runs in WebKit
+// (docs/specs/app.md). Every button without one of its own gets tabindex 0, so Tab reaches it as in Chromium.
+const tabbable = (root) => {
+  for (const b of root.querySelectorAll ? root.querySelectorAll('button:not([tabindex])') : []) b.tabIndex = 0;
+  if (root.tagName === 'BUTTON' && !root.hasAttribute('tabindex')) root.tabIndex = 0;
+};
+new MutationObserver((records) => {
+  for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) tabbable(n);
+}).observe(document.body, { childList: true, subtree: true });
+
 render(html`<${App} />`, document.getElementById('app'));
+tabbable(document.body);

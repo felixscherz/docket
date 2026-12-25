@@ -197,4 +197,74 @@ These change when the part is built:
 
 - **Does the permission survive a rebuild?** An ad-hoc signature changes with each build. If it does not, the
   install command signs with a certificate made once on this Mac.
-- **Why does a click in the office sometimes miss in WebKit?** Holds up nothing; found and fixed while building.
+- ~~**Why does a click in the office sometimes miss in WebKit?**~~ Answered while building phase 1; see Changes.
+
+## Changes
+
+- 2026-12-24, phase 1 ([app-phases.md](app-phases.md)), settled with the tech lead before building. Adaptations, none
+  of which changes the design:
+  - **Which build.** A build id, `<version>+<commit>`, with `.dirty.<hash>` when the sources differ from the commit,
+    is fixed at compile time in one place, `docket::BUILD` (`build.rs`), so `dk`, `dk-web` and the app get it the
+    same way. `dk serve` puts it as `build` beside `data` in its answer to `ping` (`data` stays `"pong"` for older
+    clients), and `dk --version`, `dk-web --version` and `dk serve status` show it. The version alone, the same
+    everywhere today, could not tell builds apart.
+  - **The window's messages.** When `dk serve` does not start, the window shows a page of the app's own, not
+    docket's page, with the error, the last 20 lines of `serve.log` and "Try again". Lines for docket's page (the
+    login shell gave no environment; a daemon of another build was kept) go through one function the app calls on
+    the page, `window.docketApp.notice(text)`; the page never calls the app.
+  - **The caught links** are `docket-app://start` and `docket-app://retry` with a key new for each launch, `?k=…`,
+    which the app gives the page as `#app=<key>` when it opens it. The page keeps it for reloads of the tab and shows
+    "Start" only when it has one, so the page in the browser is unchanged. The app ignores a link without the key,
+    and the page's sanitizer already drops unknown schemes from agents' text.
+  - **The login environment** is read each time the app starts `dk serve`, not once per launch, within 5 s
+    (scaled by `DOCKET_TIMEOUT_SCALE`); after that `dk serve` has the app's own environment and the page's banner
+    says so.
+  - **Another build.** An alert names both builds and the sessions that are working or waiting, with
+    "Restart dk serve" and "Keep this one"; keeping it puts a line in the banner.
+  - **"Quit and Stop dk serve"** always asks, naming the sessions that are working or waiting or saying there are
+    none. A stop that fails is shown, and the app stays open. Both alerts are the app's own (`NSAlert`), not
+    Tauri's dialog plugin, which shows them through the system and cannot be driven by the checklist's scripts.
+  - **Installing.** `scripts/install-app.sh` builds `dk`, `dk-web` and the app once, in release, installs
+    `~/Applications/docket.app` with that `dk` inside, and copies `dk` and `dk-web` to `$CARGO_HOME/bin`, where
+    `cargo install` puts them, so the `dk` on `PATH` is the app's build. `--app-dir` and `--bin-dir` install
+    elsewhere; with either default it refuses to run in a session of docket. A running app at the destination is
+    quit first and not reopened. The bundle identifier is `dev.docket.app`.
+  - **The crate.** `docket-app/` is a Cargo workspace of its own, sharing the root's `target/`, so that the root
+    workspace and Linux need nothing of Tauri's. An app run from `target/` is a development build by the rules of
+    [instances.md](instances.md), so it already uses the development instance and the `dk` beside it; a bundle
+    identifier of its own for it stays unbuilt. The installed app's page is on port 7767, else any free one; a
+    development build's on any free one.
+  - **Tests.** The app has two internal commands, `docket-app __startup` and `docket-app __busy`, which run its
+    start-up and its list of busy sessions without a window, so Rust tests run them against the real `dk`. One test
+    opens the window (see "Logging the window in" below); the rest of what needs a window is in
+    `docket-app/CHECKLIST.md`, checked by hand.
+  - **The office's missed click in WebKit**: the canvas got its size from a `ResizeObserver`, which WebKit can call
+    only after the first frames. Until then the office drew the canvas's default 300 × 150 stretched over the pane,
+    with the camera fitted to it, so a click there missed; the test read a person's place in that moment. The office
+    now measures the canvas when its tab is shown, and reports no places before it has.
+  - **Tab in WebKit**, which skips buttons by default, reaches every button: the page gives each button without a
+    tabindex `tabindex="0"`. This is part of phase 3's keyboard, built now so that the page's tests pass in WebKit.
+- 2026-12-24, phase 1, after the first install showed only the bridge's 401 page. Adaptations:
+  - **Logging the window in.** Opening `/?token=` in the window did not log it in, for two reasons in WebKit: it
+    stores the cookie of that answer's redirect but leaves it off the redirected request, and it leaves the
+    `SameSite=Strict` cookie off a navigation away from the app's own page (`tauri://localhost`), which it counts as
+    coming from another site, though the request says `Sec-Fetch-Site: none`. The bridge and its cookie stay as
+    [gui.md](gui.md) has them. The app puts that cookie (`HttpOnly`, `SameSite=Strict`, `Path=/`, for `127.0.0.1`)
+    into the window's store itself, through `docket_web::Bridge::cookie`, and opens docket's page from
+    `about:blank`, without the token in the window's address or history.
+  - **Checking the window.** Once a page of docket's origin loads, the app checks that it is docket's page (its
+    script ran) and not the bridge's 401 page, and logs which. When it is not, the window shows the app's own page,
+    "docket did not open", with "Try again". A test opens the window and expects docket's page.
+  - **A development build's store.** The window of a development build has a WebKit store that ends with the app:
+    its page is on a new port every launch, so nothing it stored would be found again, and no cookie from an earlier
+    run can hide a login that fails. The installed app keeps its store, and so the page's tabs.
+- 2026-12-25, phase 1, after a review. Adaptations:
+  - **The page's dialogs.** The app's web view shows none of the browser's: `confirm` answers "Cancel" and `alert`
+    shows nothing. So "Delete workspace" and "Done" on a busy session did nothing. The page asks and tells in dialogs
+    of its own, in the browser too. The focus starts on "Cancel".
+  - **The login environment** is read up to a mark after it, not to the end of the shell's output, which a process
+    that the shell's startup files leave running can hold open past the time limit.
+  - **Busy sessions that cannot be listed.** The alerts then say so, rather than that no session is busy.
+  - **A `dk serve` that does not stop** within 25 s (scaled by `DOCKET_TIMEOUT_SCALE`), which leaves room for the
+    20 s it may take, is a failed stop: the app shows it, stays open and starts no other. `dk serve stop` and
+    `dk serve restart` fail the same way.

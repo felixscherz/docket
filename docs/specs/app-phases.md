@@ -8,7 +8,7 @@ Phase 1 comes first. Phases 2 and 3 need only phase 1 and can be built in either
 
 ## Phase 1: Open the app instead of two terminals
 
-Status: Planned
+Status: Implemented (2026-12-24; what was adapted is in [app.md](app.md), "Changes")
 
 - **Delivers:** "`dk serve` and the app" (NORMATIVE), "The window and the page" (its NORMATIVE parts), and "Building and
   installing" (NORMATIVE). The page's tests also run in WebKit, with the office's missed click explained and fixed.

@@ -1,5 +1,5 @@
-//! `dk-web`: docket's GUI. Serves the page on localhost and passes the core's protocol through to `dk serve`
-//! (docs/specs/gui.md). It holds no state about sessions.
+//! docket's GUI: serves the page on localhost and passes the core's protocol through to `dk serve`
+//! (docs/specs/gui.md). It holds no state about sessions. The `dk-web` binary and the app (docs/specs/app.md) run it.
 
 use anyhow::{anyhow, bail, Context, Result};
 use axum::body::Body;
@@ -10,12 +10,12 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use clap::Parser;
 use docket::client::not_running;
 use docket::protocol::{self, Ctx};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -23,22 +23,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
-#[derive(Parser)]
-#[command(
-    name = "dk-web",
-    version,
-    about = "docket's GUI: a web UI on localhost, a client of dk serve"
-)]
-struct Cli {
-    /// The port on 127.0.0.1 (0 picks a free one); 7766 unless this is a development build, which takes a free one.
-    #[arg(long)]
-    port: Option<u16>,
-    /// Open the URL in the browser.
-    #[arg(long)]
-    open: bool,
-}
-
-struct App {
+pub(crate) struct App {
     token: String,
     /// The cookie's name: cookies are shared by all ports of a host.
     cookie: String,
@@ -47,80 +32,110 @@ struct App {
     origins: Vec<String>,
 }
 
-fn main() {
-    let cli = Cli::parse();
-    if let Err(e) = docket::instance::init(docket::instance::Role::Client)
-        .and_then(|_| docket::instance::make_folder())
-    {
-        eprintln!("dk-web: {e:#}");
-        std::process::exit(1);
-    }
+/// Settle the instance and refuse to run inside a session of it, as `dk serve` does. `name` is the program, for the
+/// message. Call it first, while the process has one thread.
+pub fn settle(name: &str) -> Result<()> {
+    docket::instance::init(docket::instance::Role::Client)?;
+    docket::instance::make_folder()?;
     if std::env::var("DOCKET_SESSION").is_ok_and(|s| !s.is_empty()) {
-        eprintln!("dk-web: dk-web refuses to start inside a session");
-        std::process::exit(1);
+        bail!("{name} refuses to start inside a session");
     }
     for v in docket::names::IDENTITY_VARS {
         std::env::remove_var(v);
     }
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    if let Err(e) = rt.block_on(run(cli)) {
-        eprintln!("dk-web: {e:#}");
-        std::process::exit(1);
-    }
+    Ok(())
 }
 
-async fn run(cli: Cli) -> Result<()> {
-    let token = token(&docket::paths::state_dir())?;
-    let own = docket::instance::current().dev.is_some();
-    let port = cli.port.unwrap_or(if own { 0 } else { 7766 });
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .with_context(|| format!("cannot listen on 127.0.0.1:{port}"))?;
-    let port = listener.local_addr()?.port();
-    let hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-    let origins = hosts.iter().map(|h| format!("http://{h}")).collect();
-    let app = Arc::new(App {
-        token,
-        cookie: format!("dk_token_{port}"),
-        sock: docket::paths::socket_path(),
-        hosts,
-        origins,
-    });
-    let url = format!("http://127.0.0.1:{port}/?token={}", app.token);
-    println!("dk-web on {url}");
-    if cli.open {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
+/// The port to listen on.
+#[derive(Clone, Copy, Debug)]
+pub enum Port {
+    /// This one, or fail.
+    Exactly(u16),
+    /// This one, else any free one.
+    Prefer(u16),
+}
+
+/// The GUI, listening on 127.0.0.1 and not yet serving.
+pub struct Bridge {
+    listener: tokio::net::TcpListener,
+    app: Arc<App>,
+    pub port: u16,
+}
+
+impl Bridge {
+    /// Listen on 127.0.0.1.
+    pub async fn bind(port: Port) -> Result<Bridge> {
+        let token = token(&docket::paths::state_dir())?;
+        let listener = match port {
+            Port::Exactly(p) => tokio::net::TcpListener::bind(("127.0.0.1", p))
+                .await
+                .with_context(|| format!("cannot listen on 127.0.0.1:{p}"))?,
+            Port::Prefer(p) => match tokio::net::TcpListener::bind(("127.0.0.1", p)).await {
+                Ok(l) => l,
+                Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                    .await
+                    .context("cannot listen on 127.0.0.1")?,
+            },
         };
-        let _ = std::process::Command::new(opener).arg(&url).spawn();
+        let port = listener.local_addr()?.port();
+        let hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+        let origins = hosts.iter().map(|h| format!("http://{h}")).collect();
+        let app = Arc::new(App {
+            token,
+            cookie: format!("dk_token_{port}"),
+            sock: docket::paths::socket_path(),
+            hosts,
+            origins,
+        });
+        Ok(Bridge {
+            listener,
+            app,
+            port,
+        })
     }
-    let router = Router::new()
-        .route("/", get(index))
-        .route(
-            "/{*path}",
-            get(|axum::extract::Path(p): axum::extract::Path<String>| file_owned(p)),
-        )
-        .route("/api/op", post(op))
-        .route("/api/icon", get(icon))
-        .route("/api/stream", get(stream))
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app);
-    let stop = async {
-        let mut term =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-            // Open pages would hold a graceful stop up.
-            _ = docket::instance::source_gone() => std::process::exit(0),
-        }
-    };
-    axum::serve(listener, router)
-        .with_graceful_shutdown(stop)
-        .await?;
-    Ok(())
+
+    /// The page's address without the token.
+    pub fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// The page's address with the token, which logs in.
+    pub fn url(&self) -> String {
+        format!("{}/?token={}", self.origin(), self.app.token)
+    }
+
+    /// The cookie `/?token=` sets, as its name and value: a client that holds the page's browser can set it there and
+    /// open the page without the token in its address.
+    pub fn cookie(&self) -> (String, String) {
+        (self.app.cookie.clone(), self.app.token.clone())
+    }
+
+    /// Serve until `stop` completes, or until a development instance's source folder is gone.
+    pub async fn serve(self, stop: impl Future<Output = ()> + Send + 'static) -> Result<()> {
+        let app = self.app;
+        let router = Router::new()
+            .route("/", get(index))
+            .route(
+                "/{*path}",
+                get(|axum::extract::Path(p): axum::extract::Path<String>| file_owned(p)),
+            )
+            .route("/api/op", post(op))
+            .route("/api/icon", get(icon))
+            .route("/api/stream", get(stream))
+            .layer(middleware::from_fn_with_state(app.clone(), guard))
+            .with_state(app);
+        let stop = async {
+            tokio::select! {
+                _ = stop => {}
+                // Open pages would hold a graceful stop up.
+                _ = docket::instance::source_gone() => std::process::exit(0),
+            }
+        };
+        axum::serve(self.listener, router)
+            .with_graceful_shutdown(stop)
+            .await?;
+        Ok(())
+    }
 }
 
 /// The token in `web-token` in the state folder, made on first start.

@@ -161,6 +161,7 @@ fn status_says_which_docket_it_is() {
     assert_eq!(v["instance"], "installed");
     assert_eq!(v["pid"], pid);
     assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["build"], docket::BUILD);
     let dk = e.bin.canonicalize().unwrap();
     assert_eq!(v["binary"], dk.display().to_string());
     assert_eq!(v["config"], e.root().join("config").display().to_string());
@@ -275,4 +276,40 @@ fn debug_paths_in_a_session_shows_that_dockets_configuration() {
     let out = e.dk_env(&e.root(), &env, &["debug", "paths"]);
     let want = format!("config  {}\n", e.config_path().display());
     assert_eq!(out.ok().stdout, want);
+}
+
+/// docs/specs/app.md: `dk serve` says its build in the answer to `ping`, beside `data`, which stays "pong" for clients
+/// that read only it; `dk --version` says the same build.
+#[test]
+fn ping_says_the_build() {
+    let mut e = Env::new();
+    e.start_serve();
+    let v = raw(&e, json!({"op": "ping"}));
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"], "pong");
+    assert_eq!(v["build"], docket::BUILD);
+    assert!(docket::BUILD.starts_with(env!("CARGO_PKG_VERSION")));
+    let out = e.dk(&["--version"]).ok().stdout.clone();
+    assert_eq!(out.trim(), format!("dk {}", docket::BUILD));
+}
+
+/// A daemon that says it stops but goes on answering: `stop` and `restart` fail, and `restart` starts no other.
+#[test]
+fn a_daemon_that_does_not_stop_is_not_reported_as_stopped() {
+    let e = Env::new();
+    let listener = std::os::unix::net::UnixListener::bind(sock(&e)).unwrap();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&s).read_line(&mut line);
+            let _ = s.write_all(b"{\"ok\":true,\"data\":\"stopping\"}\n");
+        }
+    });
+    for action in ["stop", "restart"] {
+        let out = e.dk(&["serve", action]);
+        assert_eq!(out.code, 1, "{action}: {}", out.stdout);
+        assert!(out.stderr.contains("still runs after"), "{}", out.stderr);
+        assert_eq!(out.stdout, "", "{action}");
+    }
+    assert!(!e.root().join("state/serve.log").exists());
 }

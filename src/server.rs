@@ -167,6 +167,14 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
         | Request::WsSetup { .. }
         | Request::ProjectNew { .. }) => return streamed(host, r, ctx, w).await,
         Request::TermAttach { id } => return term_attach(&id, lines, w).await,
+        // `build` beside `data`, so that a client that reads only `data` still finds "pong".
+        Request::Ping => {
+            return write_line(
+                &mut w,
+                &json!({"ok": true, "data": "pong", "build": crate::BUILD}),
+            )
+            .await
+        }
         Request::Stop => {
             // `dk` checks this first; this also stops one from before docs/specs/instances.md.
             if let Some(id) = ctx.session.as_deref().filter(|s| !s.is_empty()) {
@@ -217,6 +225,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         Request::Status => data(json!({
             "pid": std::process::id(),
             "version": env!("CARGO_PKG_VERSION"),
+            "build": crate::BUILD,
             "binary": crate::instance::this_binary()?,
             "config": paths::config_dir(),
         })),
