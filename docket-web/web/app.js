@@ -28,6 +28,41 @@ const appLink = (what) => `docket-app://${what}?k=${APP_KEY}`;
 let showAppNotice = () => {};
 const queued = [];
 window.docketApp = { notice: (text) => { queued.push(String(text)); showAppNotice(); } };
+
+// ---------- dialogs ----------
+
+// The page's own, since the Mac app's web view has none of the browser's: there `confirm` answers "Cancel" and
+// `alert` shows nothing (docs/specs/app.md). Resolves to whether I chose `yes`; Escape does not. The focus starts on
+// "Cancel", so a stray Enter confirms nothing.
+function dialog(text, yes, cancel) {
+  return new Promise((resolve) => {
+    const button = (label, value, testid) => {
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.dataset.testid = testid;
+      b.onclick = () => d.close(value);
+      return b;
+    };
+    const d = document.createElement('dialog');
+    d.className = 'ask';
+    d.dataset.testid = 'dialog';
+    const p = document.createElement('p');
+    p.textContent = text;
+    const row = document.createElement('div');
+    if (cancel) row.append(button(cancel, '', 'dialog-cancel'));
+    row.append(button(yes, 'yes', 'dialog-yes'));
+    d.append(p, row);
+    // Escape closes the dialog and nothing behind it.
+    d.addEventListener('keydown', (e) => e.stopPropagation());
+    d.addEventListener('close', () => { d.remove(); resolve(d.returnValue === 'yes'); });
+    document.body.append(d);
+    d.showModal();
+    row.firstChild.focus();
+  });
+}
+const ask = (text, yes) => dialog(text, yes, 'Cancel');
+const tell = (text) => dialog(text, 'OK');
+
 const READ_ONLY = {
   handed_over: 'This session was handed to its TUI; it is finished there.',
   ended: 'This session has ended.',
@@ -42,7 +77,7 @@ const canFinish = (s) => !!s && !s.main && s.state !== 'ended';
 async function finish(s) {
   const lost = s.activity === 'working' ? 'is working; its turn will be lost'
     : s.activity === 'waiting' ? 'is waiting on an answer; the request will be dropped' : '';
-  if (lost && !confirm(`Session ${s.handle} ${lost}. Mark it done?`)) return 'cancelled';
+  if (lost && !await ask(`Session ${s.handle} ${lost}. Mark it done?`, 'Mark it done')) return 'cancelled';
   const r = await op({ op: 'session_stop', id: s.id });
   return r.ok ? '' : r.error;
 }
@@ -419,7 +454,7 @@ function SessionRow({ s, cls, active, open, close, up, label }) {
     setBusy(true);
     const err = await finish(s);
     setBusy(false);
-    if (!err) close(s.id); else if (err !== 'cancelled') alert(err);
+    if (!err) close(s.id); else if (err !== 'cancelled') tell(err);
   };
   return html`
     <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}
@@ -512,7 +547,7 @@ function TermButton({ req, up, open, label = '>_' }) {
     setBusy(true);
     const r = await op({ op: 'term_new', ...req });
     setBusy(false);
-    if (r.ok) open(`term:${r.data.id}`); else alert(r.error);
+    if (r.ok) open(`term:${r.data.id}`); else tell(r.error);
   };
   return html`<button class="mini" disabled=${!up || busy} title="New terminal" onClick=${start} data-testid="new-terminal">${label}</button>`;
 }
@@ -975,8 +1010,8 @@ function WorkspaceView({ project, slug, up, visible, active, open, close }) {
   const remove = async () => {
     const sessions = w?.sessions || [];
     const names = sessions.map((s) => (s.activity === 'idle' ? s.handle : `${s.handle} (${s.activity})`)).join(', ');
-    if (!confirm(`Delete workspace ${slug}?\n\n${names ? `Its sessions end: ${names}.` : 'It has no sessions.'}\n`
-      + 'Unpushed and uncommitted work in it is lost.')) return;
+    if (!await ask(`Delete workspace ${slug}?\n\n${names ? `Its sessions end: ${names}.` : 'It has no sessions.'}\n`
+      + 'Unpushed and uncommitted work in it is lost.', 'Delete workspace')) return;
     const tabs = [wsKey(project, slug), ...sessions.map((s) => s.id), ...(w?.terminals || []).map((t) => `term:${t.id}`)];
     setDeleting(true); setRmErr('');
     const r = await op({ op: 'ws_rm', slug, project });

@@ -17,15 +17,13 @@ const stateOf = (id) => d.dk(['session', 'ls', '--all']).split('\n').find((l) =>
 test('Done in the chat ends an idle session without asking, closes its tab and drops it from the sidebar', async ({ page }) => {
   const id = d.dk(['session', 'new', 'w']);
   await page.goto(d.url);
-  let asked = false;
-  page.on('dialog', (dlg) => { asked = true; dlg.dismiss(); });
   await page.getByTestId(`session-${id}`).click();
   await expect(page.getByTestId('prompt')).toBeEnabled();
   await page.getByTestId('done').click();
   await expect(page.getByTestId(`session-${id}`)).toHaveCount(0);
   await expect(page.getByTestId('chat')).toHaveCount(0);
   await expect(page.getByTestId('tab')).toHaveText(['Needs you×']);
-  expect(asked).toBe(false);
+  await expect(page.getByTestId('dialog')).toHaveCount(0);
   expect(stateOf(id)).toContain('ended');
 });
 
@@ -36,17 +34,25 @@ test('Done on a waiting session asks first; cancelling keeps it', async ({ page 
   const row = page.getByTestId(`session-${id}`);
   await expect(row.locator('.act.waiting')).toHaveCount(1);
 
-  let message = '';
-  page.once('dialog', (dlg) => { message = dlg.message(); dlg.dismiss(); });
+  const dialog = page.getByTestId('dialog');
   await row.hover();
   await row.getByTestId('session-done').click();
-  await expect.poll(() => message).toContain('waiting on an answer');
+  await expect(dialog).toContainText('waiting on an answer');
+  // "Cancel" has the focus, so a stray Enter ends nothing; Escape does not either.
+  await expect(page.getByTestId('dialog-cancel')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await row.hover();
+  await row.getByTestId('session-done').click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
   await expect(row).toHaveCount(1);
   expect(stateOf(id)).not.toContain('ended');
 
-  page.once('dialog', (dlg) => dlg.accept());
   await row.hover();
   await row.getByTestId('session-done').click();
+  await page.getByTestId('dialog-yes').click();
   await expect(row).toHaveCount(0);
   expect(stateOf(id)).toContain('ended');
 });
@@ -58,12 +64,11 @@ test('Done on a working session asks first and cancels the turn', async ({ page 
   await page.getByTestId('prompt').fill('sleep 30');
   await page.getByTestId('send').click();
   await expect(page.getByTestId(`session-${id}`).locator('.act.working')).toHaveCount(1);
-  let message = '';
-  page.once('dialog', (dlg) => { message = dlg.message(); dlg.accept(); });
   await page.getByTestId('done').click();
+  await expect(page.getByTestId('dialog')).toContainText('its turn will be lost');
+  await page.getByTestId('dialog-yes').click();
   await expect(page.getByTestId(`session-${id}`)).toHaveCount(0);
   await expect(page.getByTestId('chat')).toHaveCount(0);
-  expect(message).toContain('its turn will be lost');
   expect(stateOf(id)).toContain('ended');
 });
 
@@ -79,4 +84,27 @@ test("a bot's main session has no Done, its other sessions do", async ({ page })
   await expect(page.getByTestId('bot-helper').getByTestId('session-done')).toHaveCount(0);
   await expect(page.getByTestId(`session-${side}`).getByTestId('session-done')).toHaveCount(1);
   expect(main).not.toBe(side);
+});
+
+// The Mac app's web view has no `confirm` or `alert`: a dialog of the browser's would answer "Cancel" unseen
+// (docs/specs/app.md). Playwright answers them itself, so the tests would not notice.
+test('the page asks and tells in dialogs of its own, never the browser\'s', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.nativeDialogs = 0;
+    window.confirm = () => { window.nativeDialogs++; return false; };
+    window.alert = () => { window.nativeDialogs++; };
+  });
+  const id = d.dk(['session', 'new', 'w']);
+  await page.route('**/api/op', (route) => (JSON.parse(route.request().postData()).op === 'session_stop'
+    ? route.fulfill({ json: { ok: false, error: 'it <b>did not</b> end' } }) : route.continue()));
+  await page.goto(d.url);
+  const row = page.getByTestId(`session-${id}`);
+  await row.hover();
+  await row.getByTestId('session-done').click();
+  await expect(page.getByTestId('dialog')).toContainText('it <b>did not</b> end');
+  await expect(page.getByTestId('dialog-cancel')).toHaveCount(0);
+  await page.getByTestId('dialog-yes').click();
+  await expect(page.getByTestId('dialog')).toHaveCount(0);
+  await expect(row).toHaveCount(1);
+  expect(await page.evaluate(() => window.nativeDialogs)).toBe(0);
 });

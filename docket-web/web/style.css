@@ -267,6 +267,15 @@ details.msg.tool[open] summary::after { content: '▾'; }
 .details .row { --row: var(--bg); margin: 0 -8px; }
 button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
 
+/* A question or an error of the page's own (`ask` and `tell` in app.js). */
+dialog.ask {
+  max-width: 460px; padding: 16px 18px; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px;
+}
+dialog.ask::backdrop { background: rgb(0 0 0 / .5); }
+dialog.ask p { margin: 0 0 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+dialog.ask div { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* The office (docs/specs/office.md) */
 .office { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #477a48; font: 700 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #f4ecd8; }
 .office canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }

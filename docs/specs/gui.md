@@ -403,3 +403,5 @@ None for this build.
 - 2026-12-19: accepted.
 - 2026-12-24, with phase 1 of [app.md](app.md): `docket-web` is a library with the `dk-web` binary; the page's tests
   run in WebKit too, where Tab reaches every button; in the app, the page's banner has "Start".
+- 2026-12-25: the page asks and shows errors in dialogs of its own, not the browser's, which the Mac app's web view
+  lacks ([app.md](app.md), "Changes").
