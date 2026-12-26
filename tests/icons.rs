@@ -610,7 +610,7 @@ fn a_bot_sets_its_own_icon_and_a_snapshot_follows() {
 #[test]
 fn a_change_waits_for_the_lock_of_the_space() {
     use std::os::unix::io::AsRawFd;
-    let e = Env::serving();
+    let e = Env::serving_with_short_timeouts();
     for k in both(&e) {
         std::fs::create_dir_all(k.dir.join(".docket")).unwrap();
         let f = std::fs::File::create(k.dir.join(".docket/lock")).unwrap();

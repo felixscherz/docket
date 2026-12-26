@@ -12,7 +12,14 @@ pub struct Env {
     pub serve: Option<Child>,
     /// The `dk` to run: Cargo's, which is a development build, or an installed one.
     pub bin: PathBuf,
+    /// `DOCKET_TIMEOUT_SCALE` for `dk` and `dk serve`: `SCALE`, or `SHORT_SCALE` in a test that waits for a timeout.
+    pub scale: &'static str,
 }
+
+/// Long enough that a machine busy with other builds does not reach a timeout: a session gets 60 seconds to start.
+pub const SCALE: &str = "0.5";
+/// For tests that wait for a timeout to pass: 120 seconds become 6, and 10 become half a second.
+pub const SHORT_SCALE: &str = "0.05";
 
 pub struct Out {
     pub code: i32,
@@ -149,6 +156,7 @@ impl Env {
             tmp,
             serve: None,
             bin: dk_bin(),
+            scale: SCALE,
         }
     }
 
@@ -168,6 +176,13 @@ impl Env {
     /// A fresh environment with `dk serve` running and the fake launcher as the default harness `fake`.
     pub fn serving() -> Env {
         Env::new().serve_fake()
+    }
+
+    /// `serving` with timeouts short enough to wait for.
+    pub fn serving_with_short_timeouts() -> Env {
+        let mut e = Env::new();
+        e.scale = SHORT_SCALE;
+        e.serve_fake()
     }
 
     /// `new` with an installed `dk`.
@@ -229,7 +244,7 @@ impl Env {
             .env("HOME", root.join("home"))
             .env("DOCKET_CONFIG_DIR", root.join("config"))
             .env("DOCKET_STATE_DIR", root.join("state"))
-            .env("DOCKET_TIMEOUT_SCALE", "0.05")
+            .env("DOCKET_TIMEOUT_SCALE", self.scale)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
             .env("GIT_COMMITTER_NAME", "t")
@@ -458,9 +473,9 @@ if [ \"$1\" = fetch ] && [ -e \"{root}/hang-fetch\" ]; then touch \"{root}/fetch
         p
     }
 
-    /// Wait until a condition holds, or panic.
+    /// Wait until a condition holds, or panic. Long, for a machine under load; it returns as soon as it can.
     pub fn until(&self, what: &str, mut f: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             if f() {
                 return;
