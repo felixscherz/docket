@@ -2,6 +2,7 @@
 
 mod common;
 use common::{git, Env};
+use std::path::Path;
 
 #[test]
 fn every_command_needs_dk_serve() {
@@ -146,6 +147,50 @@ fn project_must_be_in_the_inventory() {
         "{}",
         out.stderr
     );
+}
+
+#[test]
+fn dk_ws_show_outside_a_project_finds_a_slug_only_one_project_has() {
+    let e = Env::serving();
+    let (a, b) = (e.project("a", &["api"]), e.project("b", &["web"]));
+    e.dk_in(&a, &["ws", "new", "one", "--repo", "api"]).ok();
+    e.dk_in(&a, &["ws", "new", "both", "--repo", "api"]).ok();
+    e.dk_in(&b, &["ws", "new", "both", "--repo", "web"]).ok();
+    let home = e.root().join("home");
+    let show = |cwd: &Path, args: &[&str]| e.dk_in(cwd, &[&["ws", "show"], args].concat());
+    let dir = |p: &Path, slug: &str| p.join("workspaces").join(slug).display().to_string();
+    assert!(show(&home, &["one"])
+        .ok()
+        .stdout
+        .starts_with(&dir(&a, "one")));
+    // In several projects it fails, naming them; --project chooses.
+    let out = show(&home, &["both"]);
+    out.fails();
+    for want in [
+        "is in several projects",
+        "--project",
+        a.to_str().unwrap(),
+        b.to_str().unwrap(),
+    ] {
+        assert!(out.stderr.contains(want), "{want}: {}", out.stderr);
+    }
+    assert!(show(&home, &["both", "--project", "b"])
+        .ok()
+        .stdout
+        .starts_with(&dir(&b, "both")));
+    let out = show(&home, &["none"]);
+    out.fails();
+    assert!(
+        out.stderr.contains("no workspace none in any project"),
+        "{}",
+        out.stderr
+    );
+    // In a project, only that one is searched, and the commands that change a workspace still need one.
+    show(&b, &["one"]).fails();
+    let out = e.dk_in(&home, &["ws", "rm", "one"]);
+    out.fails();
+    assert!(out.stderr.contains("no project"), "{}", out.stderr);
+    assert!(a.join("workspaces/one").exists());
 }
 
 #[test]
@@ -520,7 +565,7 @@ fn bot_new_add_and_ls() {
 
 #[test]
 fn locks_time_out_with_a_message() {
-    let e = Env::serving();
+    let e = Env::serving_with_short_timeouts();
     let p = e.project("proj", &["api"]);
     e.dk_in(&p, &["ws", "new", "l", "--repo", "api"]).ok();
     let lock = p.join("workspaces/l/.docket/lock");

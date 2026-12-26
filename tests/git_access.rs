@@ -138,7 +138,7 @@ fn a_remote_that_asks_for_a_password_fails_with_what_to_do() {
 /// An askpass program that never answers is ended with git after the time limit, before a clone and a fetch.
 #[test]
 fn a_password_program_that_never_answers_runs_out_of_time() {
-    let mut e = Env::serving();
+    let mut e = Env::serving_with_short_timeouts();
     let p = project(&e);
     let file = format!("file://{}", e.remote("api"));
     e.dk_in(&p, &["repo", "add", &file]).ok();

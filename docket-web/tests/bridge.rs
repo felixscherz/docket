@@ -685,7 +685,7 @@ fn dk_web_of_a_development_instance_ends_with_its_worktree() {
         c.env_remove(k);
     }
     c.env("HOME", tmp.join("h"))
-        .env("DOCKET_TIMEOUT_SCALE", "0.05");
+        .env("DOCKET_TIMEOUT_SCALE", common::SCALE);
     let (mut w, _) = web_line(c, &[]);
     assert!(page(&w).contains("development docket <b>wt</b>"));
     std::fs::remove_dir_all(tmp.join("wt")).unwrap();
