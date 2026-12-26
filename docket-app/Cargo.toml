@@ -28,7 +28,7 @@ docket = { path = ".." }
 docket-web = { path = "../docket-web" }
 libc = "0.2"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "NSRunningApplication"] }
 objc2-foundation = { version = "0.3", features = ["NSString", "objc2-core-services"] }
 objc2-service-management = "0.3"
 objc2-user-notifications = "0.3"

@@ -26,7 +26,8 @@ const APP_KEY = (() => {
 const appLink = (what) => `docket-app://${what}?k=${APP_KEY}`;
 // The app calls the page, never the other way round. `notice(text)` shows a line in the banner; `open(session)` is a
 // click on a notification, for "Needs you" when `session` is null; `state(allowed)` says what the app's notifications
-// go by, and takes whether macOS allows them (null when that is not known).
+// go by, and takes whether macOS allows them (null when that is not known). `commands` has a function per shortcut,
+// which the app's menu calls (`SHORTCUTS` in docket-app/src/lib.rs); `App` fills it in.
 let showAppNotice = () => {};
 let showAppClick = () => {};
 let appState = () => null;
@@ -36,6 +37,7 @@ window.docketApp = {
   notice: (text) => { queued.push(String(text)); showAppNotice(); },
   open: (session) => { clicked.push(session); showAppClick(); },
   state: (allowed) => appState(allowed),
+  commands: {},
 };
 // What tells an event from others, made the same way by the app (`event_key` in docket-app/src/notify.rs).
 const eventKey = (ev) => [ev.event, ev.time, ev.session?.id, ev.data?.from, ev.data?.text].map((x) => x || '').join('|');
@@ -244,12 +246,12 @@ function indexTerminals(snap) {
   const map = {};
   if (!snap) return map;
   for (const b of snap.bots || []) {
-    for (const t of b.terminals || []) map[`term:${t.id}`] = { ...t, owner: botOwner(b), title: `${b.name} · terminal` };
+    for (const t of b.terminals || []) map[`term:${t.id}`] = { ...t, bot: b.name, owner: botOwner(b), where: [b.name, 'terminal'], title: `${b.name} · terminal` };
   }
   for (const p of snap.projects || []) {
-    for (const t of p.terminals || []) map[`term:${t.id}`] = { ...t, owner: projectOwner(p), title: `${p.name} · terminal` };
+    for (const t of p.terminals || []) map[`term:${t.id}`] = { ...t, project: p.path, owner: projectOwner(p), where: [p.name, 'terminal'], title: `${p.name} · terminal` };
     for (const w of p.workspaces || []) {
-      for (const t of w.terminals || []) map[`term:${t.id}`] = { ...t, owner: projectOwner(p), title: `${w.slug} · terminal` };
+      for (const t of w.terminals || []) map[`term:${t.id}`] = { ...t, project: p.path, slug: w.slug, owner: projectOwner(p), where: [p.name, w.slug, 'terminal'], title: `${w.slug} · terminal` };
     }
   }
   return map;
@@ -261,6 +263,15 @@ const wsKey = (project, slug) => `ws:${project}/${slug}`;
 const isWs = (k) => k && k.startsWith('ws:');
 const wsOf = (k) => { const i = k.lastIndexOf('/'); return { project: k.slice(3, i), slug: k.slice(i + 1) }; };
 const isProject = (k) => k && k.startsWith('project:');
+const isChat = (k) => !!k && k !== 'needs' && k !== 'office' && !isTerm(k) && !isWs(k) && !isProject(k);
+// The space a tab is about, as the core's requests name it, or null for "Needs you", the office and what is gone.
+function spaceOf(k, sessions, terminals) {
+  if (isWs(k)) { const { project, slug } = wsOf(k); return { space: slug, project }; }
+  if (isProject(k)) return { space: k };
+  const x = sessions[k] || terminals[k];
+  if (!x) return null;
+  return x.bot ? { space: `bot:${x.bot}` } : x.slug ? { space: x.slug, project: x.project } : { space: `project:${x.project}` };
+}
 const modelName = (m) => (m ? m.name || m.id : '');
 
 function loadTabs() {
@@ -295,6 +306,13 @@ function App() {
   const initial = useMemo(loadTabs, []);
   const [tabs, setTabs] = useState(initial.tabs);
   const [active, setActive] = useState(initial.active);
+  // Where a command put the focus: a new object each time, for the tab that is active then. `request` is for an open
+  // request rather than the text box, `notice` for an entry of "Needs you". The mouse leaves the focus alone.
+  const [aim, setAim] = useState(null);
+  const [popup, setPopup] = useState(null); // {go: true}, {pick: 'session' | 'terminal'} or {session: <space>}
+  const pane = useRef(null);
+  const tabBar = useRef(null);
+  const lastNeed = useRef({ key: null, at: 0 }); // the entry ⌘J went to last, and its place
 
   useEffect(() => {
     let alive = true;
@@ -341,7 +359,10 @@ function App() {
   const open = (key) => {
     setTabs((t) => (t.includes(key) ? t : [...t, key]));
     setActive(key);
+    setAim(null);
   };
+  // As `open`, from the keyboard or a notification: the focus goes along.
+  const come = (key, at = {}) => { open(key); setAim({ ...at }); };
   const close = (...keys) => {
     setTabs((t) => {
       const next = t.filter((k) => !keys.includes(k));
@@ -363,9 +384,92 @@ function App() {
     if (!click || !snap) return;
     const there = click.session && sessions[click.session];
     setGone(!!click.session && !there);
-    open(there ? click.session : 'needs');
+    setPopup(null);
+    come(there ? click.session : 'needs', { request: true });
     setClick(null);
   }, [click, snap]);
+
+  // ---------- the keyboard (docs/specs/app.md, "Keyboard") ----------
+
+  const newTerminal = async (space) => {
+    const r = await op({ op: 'term_new', ...space });
+    if (r.ok) come(`term:${r.data.id}`); else tell(r.error);
+  };
+  const newIn = (what, space) => {
+    if (!space) setPopup({ pick: what });
+    else if (what === 'session') setPopup({ session: space });
+    else newTerminal(space);
+  };
+  const tabAt = (i) => { if (tabs[i]) come(tabs[i]); };
+  const step = (by) => { if (tabs.length) tabAt((tabs.indexOf(active) + by + tabs.length) % tabs.length); };
+  // In a chat that waits, first its request; from there, or from elsewhere, the entry after the last one.
+  const nextNeed = () => {
+    const here = needs.some((s) => s.id === active);
+    // On a card I just answered, the snapshot can still say that the chat waits.
+    const card = document.activeElement?.closest('.chat .card');
+    const over = card && (card.matches('.open') || !card.closest('.chat').querySelector('.card.open'));
+    if (here && !over) { come(active, { request: true }); return; }
+    const keys = [...needs.map((s) => s.id), ...notices.map((n) => n.key)];
+    if (!keys.length) { come('needs'); return; }
+    const last = keys.indexOf(here ? active : lastNeed.current.key);
+    // An entry that is gone left its place to the one after it.
+    const at = (last < 0 ? lastNeed.current.at : last + 1) % keys.length;
+    lastNeed.current = { key: keys[at], at };
+    if (at < needs.length) come(keys[at], { request: true }); else come('needs', { notice: keys[at] });
+  };
+  // While the page asks something, a command does nothing; else it closes what an earlier one opened.
+  const command = (f) => (...args) => {
+    if (document.querySelector('dialog.ask')) return true;
+    setPopup(null);
+    return f(...args);
+  };
+  Object.assign(window.docketApp.commands, {
+    goTo: command(() => { if (!popup) setPopup({ go: true }); }),
+    next: command(nextNeed),
+    needs: command(() => come('needs')),
+    tab: command((n) => tabAt(n - 1)),
+    lastTab: command(() => tabAt(tabs.length - 1)),
+    left: command(() => step(-1)),
+    right: command(() => step(1)),
+    // False when there was nothing to close: the app then closes the window.
+    closeTab: command(() => {
+      if (popup) return true;
+      if (!tabs.length) return false;
+      close(active);
+      setAim({});
+      return true;
+    }),
+    newSession: command(() => newIn('session', spaceOf(active, sessions, terminals))),
+    newTerminal: command(() => newIn('terminal', spaceOf(active, sessions, terminals))),
+  });
+  // In the app its menu has ⌘K. Capturing, so that a terminal does not take it first.
+  useEffect(() => {
+    if (APP_KEY) return undefined;
+    const key = (e) => {
+      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'k') return;
+      e.preventDefault();
+      e.stopPropagation();
+      window.docketApp.commands.goTo();
+    };
+    addEventListener('keydown', key, true);
+    return () => removeEventListener('keydown', key, true);
+  }, []);
+  // A chat and a terminal take the focus themselves; in any other tab it is on the pane, so that Tab goes on in it.
+  useEffect(() => {
+    if (!aim || isTerm(active) || isChat(active)) return;
+    const entry = aim.notice && [...pane.current.querySelectorAll('.entry')].find((e) => e.dataset.key === aim.notice);
+    (entry || pane.current).focus();
+  }, [aim]);
+  useEffect(() => { tabBar.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [active]);
+  const goThere = async (it) => {
+    setPopup(null);
+    if (popup.pick) newIn(popup.pick, it.space);
+    else if (it.key) come(it.key);
+    else {
+      const r = await op({ op: 'bot_start', name: it.start });
+      if (r.ok) come(r.data); else tell(r.error);
+    }
+  };
   const up = conn === 'up';
   const down = conn === 'down';
   const banner = conn === 'login' ? LOGIN
@@ -382,9 +486,9 @@ function App() {
           <span class="x" title="Dismiss" onClick=${() => setAppNotices((n) => n.filter((_, j) => j !== i))}>×</span></div>`)}</div>
       <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needsCount} up=${up} />
       <div class="main">
-        <div class="tabs">
+        <div class="tabs" ref=${tabBar}>
           ${tabs.map((k) => html`
-            <div class=${`tab ${k === active ? 'active' : ''}`} onClick=${() => setActive(k)} key=${k} data-testid="tab">
+            <div class=${`tab ${k === active ? 'active' : ''}`} onClick=${() => open(k)} key=${k} data-testid="tab">
               ${k === 'needs' ? 'Needs you'
                 : k === 'office' ? 'Office'
                 : isTerm(k) ? html`<${Icon} owner=${terminals[k]?.owner} size=${15} /> <span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${k.slice(5)}`}`
@@ -394,7 +498,7 @@ function App() {
               <span class="x" title="Close" onClick=${(e) => { e.stopPropagation(); close(k); }}>×</span>
             </div>`)}
         </div>
-        <div class="pane">
+        <div class="pane" ref=${pane} tabindex="-1">
           ${!active && html`<div class="empty">Pick a bot or a session on the left.</div>`}
           ${active === 'needs' && html`<${Needs} needs=${needs} notices=${notices} open=${open}
               dismiss=${dismiss} off=${APP_KEY && allowed === false} gone=${gone} forget=${() => setGone(false)} />`}
@@ -403,16 +507,112 @@ function App() {
               ${k === 'office'
                 ? html`<${OfficeView} snap=${snap} sessions=${sessions} needs=${needs} notice=${notices[0]} up=${up} visible=${k === active} open=${open} />`
                 : isTerm(k)
-                ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} up=${up} close=${() => close(k)} />`
+                ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} aim=${k === active ? aim : null} up=${up} close=${() => close(k)} />`
                 : isWs(k)
                 ? html`<${WorkspaceView} ...${wsOf(k)} up=${up} visible=${k === active} active=${active} open=${open} close=${close} />`
                 : isProject(k)
                 ? html`<${ProjectView} path=${k.slice(8)} up=${up} visible=${k === active} open=${open} />`
-                : html`<${Chat} id=${k} info=${sessions[k]} up=${up} close=${() => close(k)} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
+                : html`<${Chat} id=${k} info=${sessions[k]} aim=${k === active ? aim : null} up=${up} close=${() => close(k)} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
             </div>`)}
         </div>
       </div>
+      ${popup && (popup.session
+        ? html`<${Popup} key="start" label=${`New session in ${popup.session.space.replace(/^project:.*\//, '')}`} close=${() => setPopup(null)}>
+            <${NewSession} ...${popup.session.project ? { project: popup.session.project, slug: popup.session.space } : popup.session} main=${findBot(snap, popup.session.space.replace(/^bot:/, ''))?.main} up=${up}
+              done=${(id) => { setPopup(null); come(id); }} /><//>`
+        : html`<${Popup} key=${popup.pick || 'go'} label=${popup.pick ? `New ${popup.pick} in` : 'Go to'} close=${() => setPopup(null)}>
+            <${GoTo} snap=${snap} spaces=${!!popup.pick} go=${goThere} /><//>`)}
     </div><//><//>`;
+}
+
+// ---------- go to, and a new session, over the page (docs/specs/app.md, "Keyboard") ----------
+
+// Escape and a click beside it close it, and the focus goes back to where it was.
+function Popup({ label, close, children }) {
+  const box = useRef(null);
+  const onClose = useRef(null);
+  onClose.current = close;
+  useLayoutEffect(() => {
+    const d = box.current;
+    const closed = () => onClose.current();
+    d.addEventListener('close', closed);
+    d.showModal();
+    d.querySelector('input, textarea')?.focus();
+    return () => { d.removeEventListener('close', closed); d.close(); };
+  }, []);
+  return html`<dialog class="popup" ref=${box} aria-label=${label} data-testid="popup"
+      onKeyDown=${(e) => e.stopPropagation()} onClick=${(e) => { if (e.target === box.current) close(); }}>
+    <div><h2>${label}</h2>${children}</div>
+  </dialog>`;
+}
+
+// Everything "Go to" can choose, in the sidebar's order: `key` is its tab. A bot without a main session has none;
+// choosing it starts one. `space` is set on what a session can start in.
+function places(snap) {
+  const list = [];
+  const session = (s, where, owner) => list.push({ id: s.id, key: s.id, kind: 'session', where: [...where, s.handle], owner, activity: s.activity, more: s.harness });
+  const terminal = (t, where, owner) => list.push({ id: `term:${t.id}`, key: `term:${t.id}`, kind: 'terminal', where: [...where, 'terminal'], owner });
+  for (const b of snap?.bots || []) {
+    if (b.status !== 'ok') continue;
+    const main = b.sessions.find((s) => s.main);
+    const owner = botOwner(b);
+    list.push({ id: `bot:${b.name}`, key: main?.id, start: b.name, kind: 'bot', where: [b.name], owner, activity: main?.activity,
+      more: main ? '' : 'starts its main session', space: { space: `bot:${b.name}` } });
+    for (const s of b.sessions) if (!s.main) session(s, [b.name], owner);
+    for (const t of b.terminals || []) terminal(t, [b.name], owner);
+  }
+  for (const p of snap?.projects || []) {
+    const owner = projectOwner(p);
+    const id = `project:${p.path}`;
+    list.push({ id, key: id, kind: 'project', where: [p.name], owner, space: p.available && { space: id } });
+    for (const s of p.sessions || []) session(s, [p.name], owner);
+    for (const t of p.terminals || []) terminal(t, [p.name], owner);
+    for (const w of p.workspaces) {
+      const key = wsKey(p.path, w.slug);
+      list.push({ id: key, key, kind: 'workspace', where: [p.name, w.slug], owner, space: startsIn(w.state) && { space: w.slug, project: p.path } });
+      for (const s of w.sessions) session(s, [p.name, w.slug], owner);
+      for (const t of w.terminals || []) terminal(t, [p.name, w.slug], owner);
+    }
+  }
+  return list;
+}
+
+// The places whose path has every word of `text`; first those whose own name starts with it, then has it.
+function matching(list, text) {
+  const q = text.trim().toLowerCase();
+  const words = q.split(/\s+/);
+  const rank = ({ where }) => {
+    const name = where[where.length - 1].toLowerCase();
+    return name.startsWith(q) ? 0 : name.includes(q) ? 1 : 2;
+  };
+  return list.filter(({ where }) => { const path = where.join(' ').toLowerCase(); return words.every((w) => path.includes(w)); })
+    .sort((a, b) => rank(a) - rank(b));
+}
+
+function GoTo({ snap, spaces, go }) {
+  const [text, setText] = useState('');
+  const [picked, setPicked] = useState(null); // the ID of the chosen place; the first one until I move
+  const list = useRef(null);
+  const found = matching(places(snap).filter((p) => !spaces || p.space), text);
+  const at = Math.max(0, found.findIndex((p) => p.id === picked));
+  useEffect(() => { list.current.children[at]?.scrollIntoView({ block: 'nearest' }); }, [at, text]);
+  const onKey = (e) => {
+    if (e.isComposing || !found.length) return;
+    const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (by) { e.preventDefault(); setPicked(found[(at + by + found.length) % found.length].id); }
+    else if (e.key === 'Enter') { e.preventDefault(); go(found[at]); }
+  };
+  return html`
+    <input role="combobox" aria-expanded="true" aria-controls="places" aria-activedescendant=${found.length ? `place-${at}` : null}
+      placeholder="Part of a name" value=${text} data-testid="goto"
+      onInput=${(e) => { setText(e.target.value); setPicked(null); }} onKeyDown=${onKey} />
+    <div class="places" id="places" role="listbox" ref=${list}>
+      ${found.map((p, i) => html`<div class=${`place ${i === at ? 'on' : ''}`} key=${p.id} id=${`place-${i}`} role="option"
+          aria-selected=${i === at} onClick=${() => go(p)} data-testid="place">
+        <${Icon} owner=${p.owner} size=${18} /><span class="name">${p.where.join(' › ')}</span>
+        <${Activity} activity=${p.activity} /><span class="meta">${[p.kind, p.more].filter(Boolean).join(' · ')}</span></div>`)}
+    </div>
+    ${!found.length && html`<div class="meta">Nothing has that name.</div>`}`;
 }
 
 // ---------- sidebar ----------
@@ -626,7 +826,7 @@ function bytesOf(b64) {
   return out;
 }
 
-function TerminalView({ id, visible, up, close }) {
+function TerminalView({ id, visible, aim, up, close }) {
   const box = useRef(null);
   const term = useRef(null);
   const fit = useRef(null);
@@ -693,6 +893,15 @@ function TerminalView({ id, visible, up, close }) {
     if (!visible || !term.current) return;
     requestAnimationFrame(() => { try { fit.current.fit(); } catch {} term.current.focus(); });
   }, [visible, status]);
+  useEffect(() => { if (aim) term.current?.focus(); }, [aim]);
+  // The terminal would take ⌘ keys for the shell and mark them as handled, so the app's menu would never get them.
+  // It keeps those it uses itself: ⌘C and ⌘V.
+  useEffect(() => {
+    const el = box.current;
+    const key = (e) => { if (e.metaKey && e.code !== 'KeyC' && e.code !== 'KeyV') e.stopPropagation(); };
+    el.addEventListener('keydown', key, true);
+    return () => el.removeEventListener('keydown', key, true);
+  }, []);
 
   const kill = async () => { await op({ op: 'term_kill', id }); };
   return html`
@@ -1151,7 +1360,7 @@ function Needs({ needs, notices, open, dismiss, off, gone, forget }) {
           <div class="what">${requestSummary(s.request)}</div></div>
         </div>`)}
       ${notices.map((n) => html`
-        <div class="entry" key=${n.key} data-testid="notice">
+        <div class="entry" key=${n.key} data-key=${n.key} tabindex="-1" data-testid="notice">
           <${Icon} owner=${ownerOf(n.space)} size=${28} />
           <div class="body"><div class="where">${n.from || 'notify'}${n.space ? ` · ${n.space.name}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
           <div class="what">${n.text}</div></div>
@@ -1515,7 +1724,7 @@ function Markdown({ text }) {
   return html`<div class="msg agent" dangerouslySetInnerHTML=${{ __html: h }}></div>`;
 }
 
-function Chat({ id, info, up, close, doneTick, doneData }) {
+function Chat({ id, info, aim, up, close, doneTick, doneData }) {
   const [items, setItems] = useState([]);
   const [commands, setCommands] = useState([]);
   const [pick, setPick] = useState(0);
@@ -1641,6 +1850,16 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
     setText('');
   };
 
+  // A command brought me here: the focus goes to the open request, once the chat has it, or to the text box.
+  const aimed = useRef(null);
+  useEffect(() => {
+    if (!aim || aimed.current === aim) return;
+    const card = aim.request && scroller.current?.querySelector('.card.open');
+    if (aim.request && !card && info?.activity === 'waiting') return;
+    aimed.current = aim;
+    (card || (box.current?.disabled ? scroller.current : box.current))?.focus();
+  }, [aim, items, info?.activity]);
+
   const [finishing, setFinishing] = useState(false);
   const markDone = async () => {
     setFinishing(true);
@@ -1663,7 +1882,7 @@ function Chat({ id, info, up, close, doneTick, doneData }) {
       <span class="now" data-testid="chat-state"><${Activity} activity=${info?.activity} />
         ${(st || '').replace('_', ' ')}${info?.activity && info.activity !== 'idle' ? ` · ${info.activity}` : ''}</span>
     </div>
-    <div class="chat" ref=${scroller} data-testid="chat">
+    <div class="chat" ref=${scroller} tabindex="-1" data-testid="chat">
       ${items.length === 0 && conn === 'up' && html`<div class="msg note">No messages yet.</div>`}
       ${blocks.map((b) => (b.run
         ? html`<${ToolRun} key=${b.key} run=${b.run} live=${b.live} working=${working} item=${item}
@@ -1738,21 +1957,35 @@ function Item({ it, sessionId, up, patch, tools }) {
 
 function RequestCard({ it, tool, sessionId, up, patch }) {
   const [fields, setFields] = useState({});
+  const card = useRef(null);
   const isPermission = it.method === 'session/request_permission';
   const answer = async (text) => {
+    // What has the focus is about to be disabled. On the card, Tab goes on from here, and an answer that fails can be
+    // given again.
+    if (card.current?.contains(document.activeElement)) card.current.focus();
     patch((x) => ({ ...x, sending: true, err: '' }));
     const r = await op({ op: 'session_answer', id: sessionId, rid: it.rid, answer: text });
     patch((x) => (r.ok ? { ...x, sending: false, status: 'answered' } : { ...x, sending: false, err: r.error }));
   };
   if (it.status !== 'open') {
-    return html`<div class="card closed" data-testid="request-closed">
+    return html`<div class="card closed" ref=${card} tabindex="-1" data-testid="request-closed">
       <div>${requestSummary(it)}</div>
       <div data-testid="resolved-by">${it.status === 'answered' ? 'answered' : `answered by ${it.by}`}</div>
     </div>`;
   }
   const disabled = !up || it.sending;
   if (isPermission) {
-    return html`<div class="card" data-testid="request">
+    // The card has the focus first, so that nothing is chosen; the arrows then go through the options, and Enter
+    // presses the one that has the focus.
+    const arrows = (e) => {
+      const by = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+      const options = [...card.current.querySelectorAll('.opts button:not(:disabled)')];
+      if (!by || !options.length || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      const at = options.indexOf(document.activeElement);
+      options[at < 0 ? (by > 0 ? 0 : options.length - 1) : (at + by + options.length) % options.length].focus();
+    };
+    return html`<div class="card open" ref=${card} tabindex="-1" onKeyDown=${arrows} data-testid="request">
       <div class="title">Permission: ${tool?.title || 'a tool call'}</div>
       ${tool && hasDetails(tool) && html`<${ToolDetails} t=${tool} />`}
       <div class="opts">${(it.params?.options || []).map((o) => html`
@@ -1774,7 +2007,7 @@ function RequestCard({ it, tool, sessionId, up, patch }) {
     }
     return answer(JSON.stringify(obj));
   };
-  return html`<div class="card" data-testid="request">
+  return html`<div class="card open" ref=${card} tabindex="-1" data-testid="request">
     <div class="title">${it.params?.message || 'Question'}</div>
     <form onSubmit=${submit}>
       ${props.map(([k, p]) => html`<label key=${k}>${p.title || k}${p.description ? ` (${p.description})` : ''}
@@ -1790,11 +2023,12 @@ function RequestCard({ it, tool, sessionId, up, patch }) {
   </div>`;
 }
 
-// WebKit's Tab skips buttons unless they have a tabindex, as Safari does by default; the app runs in WebKit
-// (docs/specs/app.md). Every button without one of its own gets tabindex 0, so Tab reaches it as in Chromium.
+// WebKit's Tab skips buttons and checkboxes unless they have a tabindex, as Safari does by default; the app runs in
+// WebKit (docs/specs/app.md). Each without one of its own gets tabindex 0, so Tab reaches it as in Chromium.
+const SKIPPED = ['button', 'select', 'input'].map((t) => `${t}:not([tabindex])`).join(', ');
 const tabbable = (root) => {
-  for (const b of root.querySelectorAll ? root.querySelectorAll('button:not([tabindex])') : []) b.tabIndex = 0;
-  if (root.tagName === 'BUTTON' && !root.hasAttribute('tabindex')) root.tabIndex = 0;
+  for (const b of root.querySelectorAll ? root.querySelectorAll(SKIPPED) : []) b.tabIndex = 0;
+  if (root.matches?.(SKIPPED)) root.tabIndex = 0;
 };
 new MutationObserver((records) => {
   for (const r of records) for (const n of r.addedNodes) if (n.nodeType === 1) tabbable(n);

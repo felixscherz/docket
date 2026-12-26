@@ -3,22 +3,25 @@
 //!
 //! `docket-app __startup` and `docket-app __busy` run the start-up and the list of busy sessions without a window,
 //! printing JSON, and `docket-app __notifications` the notifications with a stub for macOS; `docket-app __handlers`
-//! prints what it says about the notification handlers. All are for the tests.
+//! prints what it says about the notification handlers, and `docket-app __shortcuts` presses every shortcut and prints
+//! the menu item it reached. All are for the tests.
 
 mod login;
 mod mac;
 
-use docket_app::{Action, Nav, Startup};
+use docket_app::{Action, Does, Nav, Shortcut, Startup};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::menu::{
-    CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
+    CheckMenuItem, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem,
+    SubmenuBuilder,
 };
 use tauri::webview::cookie::SameSite;
 use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent};
 use tauri::{
-    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent, Wry,
 };
 
 /// What the window's handlers share.
@@ -63,6 +66,7 @@ fn main() {
             return println!("{}", json!({"busy": busy.ok(), "text": text}));
         }
         Some("__handlers") => return println!("{}", json!(docket_app::handlers_note())),
+        Some("__shortcuts") => return shortcuts(),
         Some("__notifications") => {
             let delivered = std::env::args().nth(2).unwrap_or_default();
             return docket_app::notify::stub(&delivered);
@@ -120,7 +124,8 @@ fn main() {
                 starting: AtomicBool::new(true),
             });
             login::settle();
-            menu(app)?;
+            let at_login = menu(app)?;
+            app.on_menu_event(move |app, e| chosen(app, e.id().as_ref(), &at_login));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("docket")
                 .inner_size(1280., 820.)
@@ -410,11 +415,9 @@ fn act(a: Action) {
     }
 }
 
-fn menu(app: &tauri::App) -> tauri::Result<()> {
+/// The menu; every shortcut is an item of it. The item "Open at Login" is returned, for its check mark.
+fn menu(app: &tauri::App) -> tauri::Result<CheckMenuItem<Wry>> {
     let quit_stop = MenuItemBuilder::with_id("quit_stop", "Quit and Stop dk serve").build(app)?;
-    let close = MenuItemBuilder::with_id("close_window", "Close Window")
-        .accelerator("CmdOrCtrl+W")
-        .build(app)?;
     let at_login = CheckMenuItemBuilder::with_id("open_at_login", "Open at Login")
         .enabled(login::available())
         .checked(login::on())
@@ -442,19 +445,33 @@ fn menu(app: &tauri::App) -> tauri::Result<()> {
         .build()?;
     let win = SubmenuBuilder::new(app, "Window")
         .item(&PredefinedMenuItem::minimize(app, None)?)
-        .item(&close)
         .build()?;
+    let of = |title: &str, items: &[Shortcut]| {
+        let mut m = SubmenuBuilder::new(app, title);
+        for s in items {
+            if s.apart {
+                m = m.separator();
+            }
+            m = m.item(
+                &MenuItemBuilder::with_id(s.id, s.label)
+                    .accelerator(s.keys)
+                    .build(app)?,
+            );
+        }
+        m.build()
+    };
+    let (file, go_menu) = (of("File", docket_app::FILE)?, of("Go", docket_app::GO)?);
     app.set_menu(
         MenuBuilder::new(app)
-            .items(&[&docket, &edit, &win])
+            .items(&[&docket, &file, &edit, &go_menu, &win])
             .build()?,
     )?;
-    app.on_menu_event(move |app, e| match e.id().as_ref() {
-        "close_window" => {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.hide();
-            }
-        }
+    Ok(at_login)
+}
+
+/// An item of the menu was chosen, with the mouse or its shortcut.
+fn chosen(app: &AppHandle, id: &str, at_login: &CheckMenuItem<Wry>) {
+    match id {
         "quit_stop" => {
             std::thread::spawn(quit_and_stop);
         }
@@ -462,9 +479,73 @@ fn menu(app: &tauri::App) -> tauri::Result<()> {
             login::turn(!login::on());
             let _ = at_login.set_checked(login::on());
         }
-        _ => {}
+        _ => {
+            if let Some(s) = docket_app::shortcut(id) {
+                run_shortcut(app, s);
+            }
+        }
+    }
+}
+
+fn run_shortcut(app: &AppHandle, s: &Shortcut) {
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let docket = w
+        .url()
+        .is_ok_and(|u| u.as_str().starts_with(&shared().origin));
+    let call = |c: &str| format!("window.docketApp?.commands?.{c}");
+    match s.does {
+        Does::Page(c) => {
+            // Also when the window was closed: the command is to be seen.
+            if !w.is_focused().unwrap_or(false) {
+                show(app);
+            }
+            if docket {
+                let _ = w.eval(call(c));
+            }
+        }
+        // A tab of a window I do not see stays.
+        Does::CloseTab if docket => {
+            if w.is_visible().unwrap_or(false) {
+                let window = w.clone();
+                let _ = w.eval_with_callback(call("closeTab()"), move |closed| {
+                    if closed == "false" {
+                        let _ = window.hide();
+                    }
+                });
+            }
+        }
+        Does::CloseTab | Does::CloseWindow => {
+            let _ = w.hide();
+        }
+    }
+}
+
+/// `docket-app __shortcuts`: the menu without a window. It presses each shortcut and prints, one JSON object per line,
+/// `{"pressed": id}` and the `{"chosen": id}` that came of it.
+fn shortcuts() {
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            menu(app)?;
+            app.on_menu_event(|_, e| println!("{}", json!({"chosen": e.id().as_ref()})));
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("docket's menu");
+    app.run(|app, e| {
+        if let RunEvent::Ready = e {
+            for s in docket_app::FILE.iter().chain(docket_app::GO) {
+                println!("{}", json!({"pressed": s.id, "taken": mac::press(s.keys)}));
+            }
+            // The items report through the event loop.
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                app.exit(0);
+            });
+        }
     });
-    Ok(())
 }
 
 /// "Quit and Stop dk serve": name what it interrupts, ask, stop, quit. A failed stop leaves the app open.
