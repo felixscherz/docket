@@ -2,7 +2,8 @@
 //! this process and `dk serve` found or started outside it.
 //!
 //! `docket-app __startup` and `docket-app __busy` run the start-up and the list of busy sessions without a window,
-//! printing JSON, and `docket-app __notifications` the notifications with a stub for macOS, for the tests.
+//! printing JSON, and `docket-app __notifications` the notifications with a stub for macOS; `docket-app __handlers`
+//! prints what it says about the notification handlers. All are for the tests.
 
 mod login;
 mod mac;
@@ -61,6 +62,7 @@ fn main() {
             let text = docket_app::busy_text(&busy);
             return println!("{}", json!({"busy": busy.ok(), "text": text}));
         }
+        Some("__handlers") => return println!("{}", json!(docket_app::handlers_note())),
         Some("__notifications") => {
             let delivered = std::env::args().nth(2).unwrap_or_default();
             return docket_app::notify::stub(&delivered);
@@ -148,7 +150,12 @@ fn main() {
                 })
                 .build()?;
             mac::start();
-            std::thread::spawn(|| begin(docket_app::connect_or_start()));
+            std::thread::spawn(|| {
+                begin(docket_app::connect_or_start());
+                if let Some(n) = docket_app::handlers_note() {
+                    notice(n);
+                }
+            });
             Ok(())
         })
         // Closing the window hides it; the app stays in the Dock.

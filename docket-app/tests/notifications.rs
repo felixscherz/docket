@@ -54,10 +54,8 @@ impl Docket {
             &format!("#!/bin/sh\nexec '{}' __fake-agent\n", dk.display()),
         );
         let on = |event: &str, by: &str| {
-            format!(
-                "[[on]]\nevent = \"{event}\"\n{by}run = \"'{}' __notify\"\n",
-                dk.display()
-            )
+            // As the default configuration has them.
+            format!("[[on]]\nevent = \"{event}\"\n{by}run = \"dk __notify\"\n")
         };
         let mine = "started_by = \"me\"\n";
         std::fs::write(
@@ -423,4 +421,35 @@ fn a_second_app_leaves_the_first_its_socket() {
     d.dk(&["notify", "look"]);
     assert_eq!(first.next("show")["body"], "look");
     second.never("show");
+}
+
+#[test]
+fn a_handler_that_runs_another_dk_is_named() {
+    let d = Docket::new();
+    let note = || {
+        let o = d.command(&app_bin(), &["__handlers"]).output().unwrap();
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    // `dk` by name is the daemon's.
+    assert_eq!(note(), Value::Null);
+    let config = d.root.join("config/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let with = |dk: &Path| {
+        let run = format!("'{}' __notify", dk.display());
+        std::fs::write(&config, text.replacen("dk __notify", &run, 1)).unwrap();
+    };
+    // Its path, of this build.
+    with(&dk_bin());
+    assert_eq!(note(), Value::Null);
+    // An older one, as an earlier configuration can name, and one that is gone.
+    let old = d.root.join("bin/old-dk");
+    script(&old, "#!/bin/sh\necho dk 0.1.0\n");
+    with(&old);
+    let n = note();
+    assert!(
+        n.as_str().unwrap().contains(&old.display().to_string()),
+        "{n}"
+    );
+    with(&d.root.join("gone/dk"));
+    assert!(note().is_string());
 }

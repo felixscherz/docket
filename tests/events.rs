@@ -287,9 +287,7 @@ fn default_handlers_are_written_with_a_new_config() {
             ("notify".to_string(), None)
         ]
     );
-    assert!(on
-        .iter()
-        .all(|h| h["run"].as_str().unwrap().contains("__notify")));
+    assert!(on.iter().all(|h| h["run"].as_str() == Some("dk __notify")));
     // Removing the file again for the rest of the test run: nothing emits events here.
     std::fs::remove_file(e.config_path()).unwrap();
 }

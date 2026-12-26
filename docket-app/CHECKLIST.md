@@ -60,5 +60,6 @@ answered for `dev.docket.app` yet.
 8. With a session's chat in front, let it finish a turn: no banner. In another app, it comes.
 9. docket › Open at Login is checked, and docket is in the system's Login Items. Log out and in: docket is in the Dock
    without a window. Uncheck it, quit and open docket: it stays unchecked.
-10. Install again with `scripts/install-app.sh` from a changed build and open it: notifications still come, without a
+10. Name an older `dk` by its path in a `__notify` handler of `config.toml` and open docket: the banner says so.
+11. Install again with `scripts/install-app.sh` from a changed build and open it: notifications still come, without a
     new question.

@@ -294,3 +294,8 @@ These change when the part is built:
   - **The signature.** `scripts/install-app.sh` still signs ad hoc, but gives the signature a requirement that names only
     the bundle identifier. Without one it names the hash of the one build. Whether macOS then keeps the permission is
     not shown yet, so the open question stays, and with it the certificate as the way out.
+  - **Handlers that name another `dk`.** The first try by hand showed no notification of docket's: the handlers named
+    the path of the `dk` that had first written the configuration, a build from before the app that no installation
+    replaced, so `osascript` showed them. A new configuration now has `dk __notify`, which is the daemon's own `dk`
+    (messages.md, "Finding `dk`"). For an earlier one, the app says in the page's banner which other `dk` its handlers
+    run; it does not change the configuration.

@@ -154,6 +154,11 @@ fn target_folder(binary: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Whether the `dk` at a path is a development build, which uses an instance of its own.
+pub fn is_development(binary: &Path) -> bool {
+    target_folder(&real(binary)).is_some()
+}
+
 /// `~/.docket/dev`, with a folder per development instance.
 fn dev_root() -> PathBuf {
     paths::home().join(".docket/dev")
