@@ -210,7 +210,8 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   Clicking an entry opens its tab; a `notify` entry can be dismissed. The default notification
   handlers still notify me only of sessions I started. `notify` events are held in the page only, so those sent while
   no page is open reach me only through the
-  notification handlers.
+  notification handlers. In the Mac app, "Needs you" also says when notifications are off, and when a clicked
+  notification's session is gone ([app.md](app.md), "Notifications").
 - **Harness and model.** The chat's footer shows the session's harness and model; hovering it shows the launcher.
   The model is what the agent reports in ACP config options of category `model` (in the responses to
   `session/new` and `session/load`, and in `config_option_update`), or in the unstable `models` field; the core

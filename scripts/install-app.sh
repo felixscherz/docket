@@ -66,7 +66,9 @@ cat > "$C/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --sign - "$NEW/docket.app/Contents/MacOS/dk"
-codesign --force --sign - "$NEW/docket.app"
+# An ad-hoc signature is tied to one build. With a requirement that names only the identifier, macOS can take the next
+# build for the same app.
+codesign --force --sign - -r='designated => identifier "dev.docket.app"' "$NEW/docket.app"
 codesign --verify --strict "$NEW/docket.app"
 
 if pgrep -f "^$APP/Contents/MacOS/docket-app" >/dev/null 2>&1; then

@@ -110,6 +110,10 @@ base_commit = "…"
   removal goes on from there instead of stopping sessions, exporting and running hooks again.
 - `$DOCKET_STATE_DIR/bin/dk`: a symlink to the binary `dk serve` runs from, first on the `PATH` of launchers and TUIs.
 - `$DOCKET_STATE_DIR/dk.sock` and `serve.log`: the socket of `dk serve` and its log.
+- `$DOCKET_STATE_DIR/app.sock` (mode 0600): where the Mac app takes events from `dk __notify`, one JSON line with the
+  event, answered by `{"answer": "handled"}` when `osascript` is not to show it ([specs/app.md](specs/app.md)). It is
+  left behind when the app quits; nothing answers on it then.
+- `$DOCKET_STATE_DIR/app-login-off`: empty; there while "Open at Login" is turned off in the app's menu.
 - `$DOCKET_STATE_DIR/note.md`: the note that tells a bot it runs in docket ([specs/awareness.md](specs/awareness.md)),
   written when `dk serve` starts. Launchers of bots find it through `DOCKET_NOTE`.
 - `$DOCKET_STATE_DIR/instance.toml`: the `binary` of the `dk serve` that last ran there, its `config` folder,

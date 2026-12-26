@@ -22,7 +22,7 @@ Status: Implemented (2026-12-24; what was adapted is in [app.md](app.md), "Chang
 
 ## Phase 2: Notifications that lead to the session
 
-Status: Planned
+Status: Implemented (2026-12-26; what was adapted is in [app.md](app.md), "Changes")
 
 - **Delivers:** "Notifications" (NORMATIVE), with opening at login and the link to the notification settings.
 - **Leaves out:** the request taking the focus after a click (phase 3).

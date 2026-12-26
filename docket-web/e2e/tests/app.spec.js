@@ -63,3 +63,68 @@ test('the app puts lines in the banner, which I can dismiss', async ({ page }) =
   await expect(notes).toHaveCount(1);
   await expect(notes.first()).toContainText('dk serve is another build');
 });
+
+// ---------- notifications: the app calls window.docketApp, and shows them itself ----------
+
+const state = (page, allowed = true) => page.evaluate((a) => window.docketApp.state(a), allowed);
+const inProject = (...args) => d.dk(['session', 'new', 'project:proj', ...args]);
+
+test('a click on a notification opens its session, also before the page has connected', async ({ page }) => {
+  const id = inProject('--prompt', 'permission');
+  await page.addInitScript((s) => {
+    window.addEventListener('DOMContentLoaded', () => { if (!sessionStorage.getItem('went')) window.docketApp.open(s); sessionStorage.setItem('went', '1'); });
+  }, id);
+  await page.goto(`${d.url}#app=${KEY}`);
+  await expect(page.getByText('Run rm -rf build').first()).toBeVisible();
+  await expect.poll(async () => (await state(page)).looking).toBe(id);
+  // Again, from another tab.
+  await page.getByTestId('needs-row').click();
+  await expect.poll(async () => (await state(page)).looking).toBe(null);
+  await page.evaluate((s) => window.docketApp.open(s), id);
+  await expect.poll(async () => (await state(page)).looking).toBe(id);
+});
+
+test('a click for a session that is gone opens Needs you, which says so', async ({ page }) => {
+  await page.goto(`${d.url}#app=${KEY}`);
+  await page.getByTestId('office-row').click();
+  await page.evaluate(() => window.docketApp.open('0123456789ab'));
+  await expect(page.getByTestId('session-gone')).toContainText('gone');
+  await expect(page.getByTestId('needs-row')).toHaveClass(/active/);
+  // An event without a session opens Needs you and has nothing to say.
+  await page.getByTestId('office-row').click();
+  await page.evaluate(() => window.docketApp.open(null));
+  await expect(page.getByTestId('needs-row')).toHaveClass(/active/);
+  await expect(page.getByTestId('session-gone')).toHaveCount(0);
+});
+
+test('the page tells the app the number on Needs you and what I dismissed there', async ({ page }) => {
+  await page.goto(`${d.url}#app=${KEY}`);
+  await expect(page.getByTestId('ws-w')).toBeVisible();
+  expect(await state(page)).toEqual({ looking: null, needs: 0, dismissed: [] });
+  inProject('--prompt', 'permission');
+  d.dk(['notify', 'look', 'here']);
+  await expect(page.getByTestId('needs-count')).toHaveText('2');
+  expect((await state(page)).needs).toBe(2);
+  await page.getByTestId('needs-row').click();
+  await page.getByTestId('notice').getByRole('button', { name: 'Dismiss' }).click();
+  await expect.poll(async () => (await state(page)).needs).toBe(1);
+  // The key the app makes of the same event (event_key in docket-app/src/notify.rs).
+  expect((await state(page)).dismissed).toEqual([expect.stringMatching(/^notify\|\d{4}-[^|]+Z\|\|me\|look here$/)]);
+});
+
+test('while macOS allows no notifications, Needs you says so, in the app only', async ({ page }) => {
+  await page.goto(`${d.url}#app=${KEY}`);
+  await page.getByTestId('needs-row').click();
+  const off = page.getByTestId('notifications-off');
+  await expect(off).toHaveCount(0);
+  await state(page, false);
+  await expect(off).toContainText('Notifications are off.');
+  await expect(off.getByRole('link')).toHaveAttribute('href', `docket-app://notifications?k=${KEY}`);
+  await state(page, true);
+  await expect(off).toHaveCount(0);
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto(d.url);
+  await page.getByTestId('needs-row').click();
+  await state(page, false);
+  await expect(off).toHaveCount(0);
+});

@@ -2,6 +2,8 @@
 //! the login shell's environment for it, the sessions a stop would interrupt, and which navigations the window
 //! follows. `main.rs` puts it in a window; the tests run it through the binary's `__startup` and `__busy`.
 
+pub mod notify;
+
 use anyhow::Result;
 use docket::daemon::{self, Answer};
 use docket::protocol::Request;
@@ -229,6 +231,8 @@ pub enum Action {
     Start,
     /// Start `dk serve` again after it did not start: "Try again".
     Retry,
+    /// Open the system's settings of docket's notifications: the button in "Needs you" while they are off.
+    Notifications,
     /// What the window shows once a page of docket's origin loaded, from the app's own check: docket's page
     /// (`true`), or anything else, such as dk-web's page for a request without the token (`false`).
     Shown(bool),
@@ -261,6 +265,7 @@ pub fn navigation(url: &str, page: &str, key: &str) -> Nav {
             match u.host_str() {
                 Some("start") => Nav::App(Action::Start),
                 Some("retry") => Nav::App(Action::Retry),
+                Some("notifications") => Nav::App(Action::Notifications),
                 Some("shown") => Nav::App(Action::Shown(
                     u.query_pairs().any(|(k, v)| k == "docket" && v == "1"),
                 )),
@@ -348,6 +353,10 @@ mod tests {
         assert_eq!(navigation("docket-app://start", PAGE, KEY), Nav::Nothing);
         assert_eq!(navigation(&link("start", ""), PAGE, KEY), Nav::Nothing);
         assert_eq!(
+            navigation("docket-app://notifications", PAGE, KEY),
+            Nav::Nothing
+        );
+        assert_eq!(
             navigation(
                 &link("start", "ffffffffffffffffffffffffffffffff"),
                 PAGE,
@@ -370,7 +379,7 @@ mod tests {
         assert_eq!(navigation(&link("stop", KEY), PAGE, KEY), Nav::Nothing);
         assert_eq!(
             navigation(&link("notifications", KEY), PAGE, KEY),
-            Nav::Nothing
+            Nav::App(Action::Notifications)
         );
     }
 

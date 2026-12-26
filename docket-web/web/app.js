@@ -24,10 +24,21 @@ const APP_KEY = (() => {
   return sessionStorage.getItem('dk-app');
 })();
 const appLink = (what) => `docket-app://${what}?k=${APP_KEY}`;
-// The app calls the page, never the other way round: window.docketApp.notice(text) shows a line in the banner.
+// The app calls the page, never the other way round. `notice(text)` shows a line in the banner; `open(session)` is a
+// click on a notification, for "Needs you" when `session` is null; `state(allowed)` says what the app's notifications
+// go by, and takes whether macOS allows them (null when that is not known).
 let showAppNotice = () => {};
+let showAppClick = () => {};
+let appState = () => null;
 const queued = [];
-window.docketApp = { notice: (text) => { queued.push(String(text)); showAppNotice(); } };
+const clicked = [];
+window.docketApp = {
+  notice: (text) => { queued.push(String(text)); showAppNotice(); },
+  open: (session) => { clicked.push(session); showAppClick(); },
+  state: (allowed) => appState(allowed),
+};
+// What tells an event from others, made the same way by the app (`event_key` in docket-app/src/notify.rs).
+const eventKey = (ev) => [ev.event, ev.time, ev.session?.id, ev.data?.from, ev.data?.text].map((x) => x || '').join('|');
 
 // ---------- dialogs ----------
 
@@ -268,9 +279,15 @@ function App() {
   const [conn, setConn] = useState('connecting'); // connecting | up | down | login
   const [wasUp, setWasUp] = useState(false);
   const [appNotices, setAppNotices] = useState([]);
+  const [click, setClick] = useState(null); // {session} of a clicked notification, until there is a snapshot
+  const [gone, setGone] = useState(false); // the last click was for a session that is gone
+  const [allowed, setAllowed] = useState(null); // whether macOS allows the app's notifications
+  const dismissed = useRef([]); // the keys of the `notify` events I dismissed
   useEffect(() => {
     showAppNotice = () => setAppNotices((n) => [...n, ...queued.splice(0)]);
     showAppNotice();
+    showAppClick = () => { if (clicked.length) setClick({ session: clicked.splice(0).pop() }); };
+    showAppClick();
   }, []);
   useEffect(() => { if (conn === 'up') setWasUp(true); }, [conn]);
   const [notices, setNotices] = useState([]);
@@ -295,7 +312,7 @@ function App() {
           else if (m.type === 'event') {
             const ev = m.event;
             if (ev.event === 'notify') {
-              setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, time: ev.time, text: ev.data?.text, from: ev.data?.from, space: ev.space, session: ev.session?.id }, ...n]);
+              setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, event: eventKey(ev), time: ev.time, text: ev.data?.text, from: ev.data?.from, space: ev.space, session: ev.session?.id }, ...n]);
             }
             if (ev.event === 'session.done' && ev.session) {
               setDone((d) => ({ ...d, [ev.session.id]: { n: (d[ev.session.id]?.n || 0) + 1, data: ev.data || {} } }));
@@ -332,6 +349,23 @@ function App() {
       return next;
     });
   };
+  const dismiss = (n) => {
+    dismissed.current = [...dismissed.current, n.event].slice(-200);
+    setNotices((all) => all.filter((x) => x.key !== n.key));
+  };
+  const needsCount = needs.length + notices.length;
+  // `looking` is the session whose chat is in the active tab; whether the window has the focus, the app knows.
+  appState = (ok) => {
+    setAllowed(ok);
+    return { looking: sessions[active] ? active : null, needs: needsCount, dismissed: dismissed.current };
+  };
+  useEffect(() => {
+    if (!click || !snap) return;
+    const there = click.session && sessions[click.session];
+    setGone(!!click.session && !there);
+    open(there ? click.session : 'needs');
+    setClick(null);
+  }, [click, snap]);
   const up = conn === 'up';
   const down = conn === 'down';
   const banner = conn === 'login' ? LOGIN
@@ -346,7 +380,7 @@ function App() {
       <div class="banner" data-testid="banner">${banner}${appNotices.map((t, i) => html`
         <div class="app-notice" data-testid="app-notice">${t}
           <span class="x" title="Dismiss" onClick=${() => setAppNotices((n) => n.filter((_, j) => j !== i))}>×</span></div>`)}</div>
-      <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needs.length + notices.length} up=${up} />
+      <${Sidebar} snap=${snap} active=${active} open=${open} close=${close} needsCount=${needsCount} up=${up} />
       <div class="main">
         <div class="tabs">
           ${tabs.map((k) => html`
@@ -363,7 +397,7 @@ function App() {
         <div class="pane">
           ${!active && html`<div class="empty">Pick a bot or a session on the left.</div>`}
           ${active === 'needs' && html`<${Needs} needs=${needs} notices=${notices} open=${open}
-              dismiss=${(key) => setNotices((n) => n.filter((x) => x.key !== key))} />`}
+              dismiss=${dismiss} off=${APP_KEY && allowed === false} gone=${gone} forget=${() => setGone(false)} />`}
           ${tabs.filter((k) => k !== 'needs').map((k) => html`
             <div key=${k} style=${{ display: k === active ? 'contents' : 'none' }}>
               ${k === 'office'
@@ -1091,17 +1125,24 @@ function AddRepositories({ project, slug, has, up, done }) {
 
 // ---------- needs you ----------
 
-function Needs({ needs, notices, open, dismiss }) {
+function Needs({ needs, notices, open, dismiss, off, gone, forget }) {
   const snap = useContext(Snap);
   const ownerOf = (space) => {
     const bot = space?.kind === 'bot' && findBot(snap, space.name);
     const project = space && space.kind !== 'bot' && findProject(snap, space.kind === 'project' ? space.dir : space.project);
     return bot ? botOwner(bot) : project ? projectOwner(project) : null;
   };
+  // In the app only: what its notifications have to say here (docs/specs/app.md).
+  const lines = html`
+    ${off && html`<div class="needs-line" data-testid="notifications-off">Notifications are off.
+      <a class="start" href=${appLink('notifications')}>Open notification settings</a></div>`}
+    ${gone && html`<div class="needs-line" data-testid="session-gone">The session of that notification is gone.
+      <button class="mini" onClick=${forget}>Dismiss</button></div>`}`;
   if (needs.length === 0 && notices.length === 0) {
-    return html`<div class="empty">Nothing needs you.</div>`;
+    return html`${lines}<div class="empty">Nothing needs you.</div>`;
   }
   return html`
+    ${lines}
     <div class="needs-list">
       ${needs.map((s) => html`
         <div class="entry" onClick=${() => open(s.id)} key=${s.id} data-testid="needs-entry">
@@ -1114,7 +1155,7 @@ function Needs({ needs, notices, open, dismiss }) {
           <${Icon} owner=${ownerOf(n.space)} size=${28} />
           <div class="body"><div class="where">${n.from || 'notify'}${n.space ? ` · ${n.space.name}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
           <div class="what">${n.text}</div></div>
-          <button class="mini" onClick=${() => dismiss(n.key)}>Dismiss</button>
+          <button class="mini" onClick=${() => dismiss(n)}>Dismiss</button>
         </div>`)}
     </div>`;
 }
