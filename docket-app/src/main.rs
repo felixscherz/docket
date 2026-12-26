@@ -2,13 +2,19 @@
 //! this process and `dk serve` found or started outside it.
 //!
 //! `docket-app __startup` and `docket-app __busy` run the start-up and the list of busy sessions without a window,
-//! printing JSON, for the tests.
+//! printing JSON, and `docket-app __notifications` the notifications with a stub for macOS; `docket-app __handlers`
+//! prints what it says about the notification handlers. All are for the tests.
+
+mod login;
+mod mac;
 
 use docket_app::{Action, Nav, Startup};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{
+    CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder,
+};
 use tauri::webview::cookie::SameSite;
 use tauri::webview::{Cookie, NewWindowResponse, PageLoadEvent};
 use tauri::{
@@ -56,6 +62,11 @@ fn main() {
             let text = docket_app::busy_text(&busy);
             return println!("{}", json!({"busy": busy.ok(), "text": text}));
         }
+        Some("__handlers") => return println!("{}", json!(docket_app::handlers_note())),
+        Some("__notifications") => {
+            let delivered = std::env::args().nth(2).unwrap_or_default();
+            return docket_app::notify::stub(&delivered);
+        }
         _ => {}
     }
     // The bridge, in a runtime of its own; it serves for as long as the app runs.
@@ -92,6 +103,9 @@ fn main() {
     let key = docket_app::new_key();
     let page = format!("{origin}/#app={key}");
 
+    // Before macOS hands over the click that opened the app.
+    mac::take_clicks();
+
     tauri::Builder::default()
         .setup(move |app| {
             let _ = SHARED.set(Shared {
@@ -105,6 +119,7 @@ fn main() {
                 opening: AtomicBool::new(false),
                 starting: AtomicBool::new(true),
             });
+            login::settle();
             menu(app)?;
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("docket")
@@ -113,6 +128,8 @@ fn main() {
                 // A development instance's page is on a new port every launch, so nothing it stores would be found
                 // again: it gets a store that ends with the app, which also means no cookie from earlier runs.
                 .incognito(own)
+                // Opened at login, it waits in the Dock.
+                .visible(!login::opened_at_login())
                 .on_navigation(navigate)
                 .on_new_window(|u, _| {
                     if matches!(decide(&u), Nav::Browser) {
@@ -132,7 +149,13 @@ fn main() {
                     }
                 })
                 .build()?;
-            std::thread::spawn(|| begin(docket_app::connect_or_start()));
+            mac::start();
+            std::thread::spawn(|| {
+                begin(docket_app::connect_or_start());
+                if let Some(n) = docket_app::handlers_note() {
+                    notice(n);
+                }
+            });
             Ok(())
         })
         // Closing the window hides it; the app stays in the Dock.
@@ -178,6 +201,10 @@ fn navigate(u: &Url) -> bool {
         }
         Nav::App(Action::Shown(ok)) => {
             shown(ok);
+            false
+        }
+        Nav::App(Action::Notifications) => {
+            mac::open_settings();
             false
         }
         Nav::App(a) => {
@@ -388,8 +415,14 @@ fn menu(app: &tauri::App) -> tauri::Result<()> {
     let close = MenuItemBuilder::with_id("close_window", "Close Window")
         .accelerator("CmdOrCtrl+W")
         .build(app)?;
+    let at_login = CheckMenuItemBuilder::with_id("open_at_login", "Open at Login")
+        .enabled(login::available())
+        .checked(login::on())
+        .build(app)?;
     let docket = SubmenuBuilder::new(app, "docket")
         .item(&PredefinedMenuItem::about(app, Some("About docket"), None)?)
+        .separator()
+        .item(&at_login)
         .separator()
         .item(&PredefinedMenuItem::hide(app, None)?)
         .item(&PredefinedMenuItem::hide_others(app, None)?)
@@ -416,7 +449,7 @@ fn menu(app: &tauri::App) -> tauri::Result<()> {
             .items(&[&docket, &edit, &win])
             .build()?,
     )?;
-    app.on_menu_event(|app, e| match e.id().as_ref() {
+    app.on_menu_event(move |app, e| match e.id().as_ref() {
         "close_window" => {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.hide();
@@ -424,6 +457,10 @@ fn menu(app: &tauri::App) -> tauri::Result<()> {
         }
         "quit_stop" => {
             std::thread::spawn(quit_and_stop);
+        }
+        "open_at_login" => {
+            login::turn(!login::on());
+            let _ = at_login.set_checked(login::on());
         }
         _ => {}
     });

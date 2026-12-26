@@ -2,6 +2,8 @@
 //! the login shell's environment for it, the sessions a stop would interrupt, and which navigations the window
 //! follows. `main.rs` puts it in a window; the tests run it through the binary's `__startup` and `__busy`.
 
+pub mod notify;
+
 use anyhow::Result;
 use docket::daemon::{self, Answer};
 use docket::protocol::Request;
@@ -174,6 +176,56 @@ pub fn restart() -> Result<Startup> {
     Ok(start())
 }
 
+/// A line for the window when handlers of mine show notifications with another `dk` than the running one's: an older
+/// build does not know the app, and a development build looks for its own, so clicking what they show leads nowhere.
+pub fn handlers_note() -> Option<String> {
+    let user = docket::config::load_user().ok()?;
+    let mut others: Vec<PathBuf> = Vec::new();
+    for h in &user.on {
+        if let Some(p) = notify_program(&h.run) {
+            if !others.contains(&p) && !is_current(&p) {
+                others.push(p);
+            }
+        }
+    }
+    if others.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = others.iter().map(|p| p.display().to_string()).collect();
+    Some(format!(
+        "Notification handlers in {} run another dk ({}), so clicking their notifications does not open docket. \
+         Write `dk __notify` there instead.",
+        docket::paths::user_config().display(),
+        names.join(", ")
+    ))
+}
+
+/// The `dk` a handler runs as `<path>/dk __notify`; none for one found on `PATH`, which is the daemon's, and for a
+/// command that is not of this form.
+fn notify_program(run: &str) -> Option<PathBuf> {
+    let run = run.trim();
+    let (program, rest) = match run.chars().next()? {
+        q @ ('\'' | '"') => run[1..].split_once(q)?,
+        _ => run.split_once(char::is_whitespace)?,
+    };
+    if rest.split_whitespace().next() != Some("__notify") || !program.contains('/') {
+        return None;
+    }
+    Some(docket::paths::expand_tilde(program))
+}
+
+fn is_current(dk: &std::path::Path) -> bool {
+    // A development app and its dk are of one instance; for an installed one, a development dk is of another.
+    if docket::instance::current().dev.is_none() && docket::instance::is_development(dk) {
+        return false;
+    }
+    Command::new(dk)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == format!("dk {}", docket::BUILD))
+}
+
 /// The sessions that are working or waiting, as `<space> › <title> (working)`: what stopping `dk serve` interrupts.
 pub fn busy() -> Result<Vec<String>> {
     let list = docket::client::request(Request::SessionLs {
@@ -229,6 +281,8 @@ pub enum Action {
     Start,
     /// Start `dk serve` again after it did not start: "Try again".
     Retry,
+    /// Open the system's settings of docket's notifications: the button in "Needs you" while they are off.
+    Notifications,
     /// What the window shows once a page of docket's origin loaded, from the app's own check: docket's page
     /// (`true`), or anything else, such as dk-web's page for a request without the token (`false`).
     Shown(bool),
@@ -261,6 +315,7 @@ pub fn navigation(url: &str, page: &str, key: &str) -> Nav {
             match u.host_str() {
                 Some("start") => Nav::App(Action::Start),
                 Some("retry") => Nav::App(Action::Retry),
+                Some("notifications") => Nav::App(Action::Notifications),
                 Some("shown") => Nav::App(Action::Shown(
                     u.query_pairs().any(|(k, v)| k == "docket" && v == "1"),
                 )),
@@ -348,6 +403,10 @@ mod tests {
         assert_eq!(navigation("docket-app://start", PAGE, KEY), Nav::Nothing);
         assert_eq!(navigation(&link("start", ""), PAGE, KEY), Nav::Nothing);
         assert_eq!(
+            navigation("docket-app://notifications", PAGE, KEY),
+            Nav::Nothing
+        );
+        assert_eq!(
             navigation(
                 &link("start", "ffffffffffffffffffffffffffffffff"),
                 PAGE,
@@ -370,8 +429,20 @@ mod tests {
         assert_eq!(navigation(&link("stop", KEY), PAGE, KEY), Nav::Nothing);
         assert_eq!(
             navigation(&link("notifications", KEY), PAGE, KEY),
-            Nav::Nothing
+            Nav::App(Action::Notifications)
         );
+    }
+
+    #[test]
+    fn the_dk_of_a_notification_handler() {
+        let p = |run: &str| notify_program(run).map(|p| p.display().to_string());
+        assert_eq!(p("'/a b/dk' __notify").as_deref(), Some("/a b/dk"));
+        assert_eq!(p("/a/dk __notify").as_deref(), Some("/a/dk"));
+        // The daemon's own, and other commands.
+        assert_eq!(p("dk __notify"), None);
+        assert_eq!(p("/a/dk notify x"), None);
+        assert_eq!(p("say hello"), None);
+        assert_eq!(p(""), None);
     }
 
     #[test]

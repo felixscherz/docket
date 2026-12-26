@@ -268,3 +268,34 @@ These change when the part is built:
   - **A `dk serve` that does not stop** within 25 s (scaled by `DOCKET_TIMEOUT_SCALE`), which leaves room for the
     20 s it may take, is a failed stop: the app shows it, stays open and starts no other. `dk serve stop` and
     `dk serve restart` fail the same way.
+- 2026-12-26, phase 2 ([app-phases.md](app-phases.md)). What the spec left open, and adaptations, none of which changes
+  the design:
+  - **How the app knows what I look at.** The page still never calls the app. The app asks it, once a second and for
+    every offer, through `window.docketApp.state(allowed)`: the session in the active tab, the number on "Needs you",
+    and the `notify` events dismissed there, each named by a key both sides make from the event. So a notification of
+    a chat I open goes within about a second, and the number in the Dock follows as late. A click calls
+    `window.docketApp.open(session)`, again each second until a page is there to take it.
+  - **What still holds.** The app follows `dk serve` with `watch`. Before it shows or withdraws anything it asks for a
+    new snapshot, since one in the stream can be older than the notification. A `session.done` is also left out when the
+    session already works again, and a `session.waiting` when another request is open by then, which has its own event.
+  - **The session I look at** has no notification for any of its events, `dk notify` included.
+  - **A click on a `notify` event** opens the chat of the session that sent it, or "Needs you" without one; its entry in
+    "Needs you" stays until I dismiss it. Other events a handler of mine passes to `dk __notify` are treated alike.
+  - **The offer.** One JSON line each way. The app gives up on an offer after 0.8 of the second its sender waits, so
+    that both do not show it. The app asks macOS not to slow it down in the background, which would cost it that second.
+  - **After a restart**, a left notification is known by its identifier, which has the session and a hash of the
+    docket's state folder, so apps of several instances leave each other's alone. A request is compared by its text.
+  - **Opening at login** uses `SMAppService`, whose switch is also in the system's settings; what I turn off in either
+    place stays off. Only the installed app on the default folders does it. An app run from a target folder is in no
+    bundle, so macOS gives it no notifications, and `osascript` shows them.
+  - **No sound**, as before.
+  - **Tests.** `docket-app __notifications` runs all of it but macOS and the window, for which it has a stub that prints
+    what it is told, against the real `dk serve` and `dk __notify`.
+  - **The signature.** `scripts/install-app.sh` still signs ad hoc, but gives the signature a requirement that names only
+    the bundle identifier. Without one it names the hash of the one build. Whether macOS then keeps the permission is
+    not shown yet, so the open question stays, and with it the certificate as the way out.
+  - **Handlers that name another `dk`.** The first try by hand showed no notification of docket's: the handlers named
+    the path of the `dk` that had first written the configuration, a build from before the app that no installation
+    replaced, so `osascript` showed them. A new configuration now has `dk __notify`, which is the daemon's own `dk`
+    (messages.md, "Finding `dk`"). For an earlier one, the app says in the page's banner which other `dk` its handlers
+    run; it does not change the configuration.

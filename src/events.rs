@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
 
@@ -259,12 +260,48 @@ pub async fn run_hook(space: &Space, hook: &Hook) -> Result<()> {
     }
 }
 
-/// `dk __notify`: show a macOS notification for the event on stdin.
+/// How long the app has to answer an offer (docs/specs/app.md, "Notifications"): a second, scaled by
+/// `DOCKET_TIMEOUT_SCALE`.
+pub fn offer_limit() -> Duration {
+    paths::timeout(1)
+}
+
+/// Offer an event to the app: one JSON line with the event, answered by one with `answer`. True when the app says it
+/// has `handled` it. False when there is no app, it has no permission, or it does not answer in time; the connection
+/// is closed by then, which tells the app not to show it any more.
+fn offer_to_app(ev: &Value) -> bool {
+    use std::io::{Read, Write};
+    let deadline = Instant::now() + offer_limit();
+    let Ok(mut s) = std::os::unix::net::UnixStream::connect(paths::app_socket()) else {
+        return false;
+    };
+    let _ = s.set_write_timeout(Some(offer_limit()));
+    if s.write_all(format!("{ev}\n").as_bytes()).is_err() {
+        return false;
+    }
+    let (mut line, mut part) = (Vec::new(), [0u8; 256]);
+    while !line.contains(&b'\n') {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            return false;
+        }
+        match s.read(&mut part) {
+            Ok(n @ 1..) => line.extend_from_slice(&part[..n]),
+            _ => return false,
+        }
+    }
+    serde_json::from_slice::<Value>(&line).is_ok_and(|v| v["answer"] == "handled")
+}
+
+/// `dk __notify`: show a macOS notification for the event on stdin, by the app, else through `osascript`.
 pub fn notify_mac() -> i32 {
     use std::io::Read;
     let mut s = String::new();
     let _ = std::io::stdin().read_to_string(&mut s);
     let ev: Value = serde_json::from_str(&s).unwrap_or(Value::Null);
+    if ev.is_object() && offer_to_app(&ev) {
+        return 0;
+    }
     let event = ev["event"].as_str().unwrap_or("docket");
     let space = ev["space"]["name"].as_str().unwrap_or("");
     let text = match event {

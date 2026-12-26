@@ -27,6 +27,11 @@ pub fn socket_path() -> PathBuf {
     crate::instance::current().socket.clone()
 }
 
+/// The socket at which the Mac app takes events to show (docs/specs/app.md, "Notifications").
+pub fn app_socket() -> PathBuf {
+    state_dir().join("app.sock")
+}
+
 pub fn server_log() -> PathBuf {
     state_dir().join("serve.log")
 }

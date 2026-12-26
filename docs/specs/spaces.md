@@ -558,7 +558,8 @@ Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`
   `serve.log`, not retried.
 - **Notifications are handlers.** docket has no other notification mechanism. The first `dk` command that writes the
   user configuration file, when it does not exist, writes, on macOS, handlers that show a notification (`osascript`) for `session.waiting` and
-  `session.done` with `started_by = "me"`, and for every `notify`. I change or remove them like any handler.
+  `session.done` with `started_by = "me"`, and for every `notify`. When docket's Mac app runs, it shows them instead
+  ([app.md](app.md), "Notifications"). I change or remove them like any handler.
 
 ### Deleting a workspace (NORMATIVE)
 

@@ -308,3 +308,8 @@ dialog.ask div { display: flex; justify-content: flex-end; gap: 8px; }
 .side form details[open] { display: grid; gap: 6px; }
 .side form summary { color: var(--dim); cursor: pointer; }
 .side form details > input, .side form details > select { margin-top: 6px; }
+
+/* What the Mac app's notifications say in "Needs you" (docs/specs/app.md). */
+.needs-line { padding: 10px max(20px, calc((100% - 860px) / 2)); border-bottom: 1px solid var(--line); color: var(--dim); }
+.needs-line .start { margin-left: 8px; font-weight: 600; }
+.needs-line .mini { margin-left: 8px; }

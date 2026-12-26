@@ -486,10 +486,9 @@ pub fn default_user_config() -> String {
          # bots_dir = {BOTS_DIR:?}\n# projects_dir = {PROJECTS_DIR:?}\n"
     ));
     if cfg!(target_os = "macos") {
-        let exe = std::env::current_exe()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "dk".into());
-        let run = format!("'{exe}' __notify");
+        // By name, not by the path of this binary, which can grow old: `dk serve` puts its own `dk` first on the PATH
+        // of handlers.
+        let run = "dk __notify";
         s.push_str(&format!(
             "\n# Notifications are handlers; change or remove them like any other.\n\
              [[on]]\nevent = \"session.waiting\"\nstarted_by = \"me\"\nrun = \"{run}\"\n\n\

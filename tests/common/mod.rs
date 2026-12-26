@@ -369,6 +369,13 @@ if [ \"$1\" = fetch ] && [ -e \"{root}/hang-fetch\" ]; then touch \"{root}/fetch
         }
     }
 
+    /// A `dk` command, not run yet.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut c = self.base_cmd(&self.root());
+        c.args(args);
+        c
+    }
+
     pub fn dk_in(&self, cwd: &Path, args: &[&str]) -> Out {
         self.base_cmd(cwd).args(args).output().unwrap().into()
     }
