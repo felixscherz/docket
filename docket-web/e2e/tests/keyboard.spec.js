@@ -156,6 +156,8 @@ test('the next entry of Needs you takes the focus, and the arrows and Enter answ
   await expect(card).toBeFocused();
   await run(page, 'next');
   await expect.poll(() => page.evaluate(() => window.docketApp.state(true).looking)).toBe(first);
+  // The focus follows the tab a moment later.
+  await expect(card).toBeFocused();
 
   // In a chat that waits, from elsewhere in it, its own request.
   await page.getByTestId('prompt').filter({ visible: true }).focus();

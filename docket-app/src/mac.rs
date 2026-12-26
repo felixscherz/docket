@@ -247,54 +247,47 @@ impl Mac for Window {
     }
 }
 
-/// Press a shortcut as [`docket_app::Shortcut::keys`] has it, on a US keyboard, and give it to the menu alone: whether
-/// an item took it. For the tests.
-pub fn press(keys: &str) -> bool {
-    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+/// Press a shortcut as [`docket_app::Shortcut::keys`] has it, by the places of a US keyboard, and give it to the menu
+/// alone: what macOS makes of the keys, and whether an item took them. For the tests.
+pub fn press(keys: &str) -> (String, bool) {
+    use objc2_app_kit::{NSApplication, NSEvent};
+    use objc2_core_graphics::{CGEvent, CGEventFlags};
     let mtm = objc2::MainThreadMarker::new().expect("the main thread");
-    let shift = keys.contains("Shift+");
-    let key = keys.rsplit('+').next().unwrap_or_default().to_lowercase();
-    // Without the other modifiers, a key still has its Shift.
-    let (typed, code) = match (key.as_str(), shift) {
-        ("[", true) => ("{", 33),
-        ("]", true) => ("}", 30),
-        ("t", true) => ("T", 17),
-        ("w", true) => ("W", 13),
-        ("t", false) => ("t", 17),
-        ("w", false) => ("w", 13),
-        ("k", false) => ("k", 40),
-        ("j", false) => ("j", 38),
-        ("0", false) => ("0", 29),
-        ("1", false) => ("1", 18),
-        ("2", false) => ("2", 19),
-        ("3", false) => ("3", 20),
-        ("4", false) => ("4", 21),
-        ("5", false) => ("5", 23),
-        ("6", false) => ("6", 22),
-        ("7", false) => ("7", 26),
-        ("8", false) => ("8", 28),
-        ("9", false) => ("9", 25),
+    let code = match keys.rsplit('+').next().unwrap_or_default() {
+        "[" => 33,
+        "]" => 30,
+        "T" => 17,
+        "W" => 13,
+        "K" => 40,
+        "J" => 38,
+        "0" => 29,
+        "1" => 18,
+        "2" => 19,
+        "3" => 20,
+        "4" => 21,
+        "5" => 23,
+        "6" => 22,
+        "7" => 26,
+        "8" => 28,
+        "9" => 25,
         _ => panic!("no key code for {keys}"),
     };
-    let mut flags = NSEventModifierFlags::Command;
-    if shift {
-        flags |= NSEventModifierFlags::Shift;
+    let mut flags = CGEventFlags::MaskCommand;
+    if keys.contains("Shift+") {
+        flags |= CGEventFlags::MaskShift;
     }
-    let typed = NSString::from_str(typed);
-    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        NSEventType::KeyDown,
-        objc2_foundation::NSPoint::new(0., 0.),
-        flags,
-        0.,
-        0,
-        None,
-        &typed,
-        &typed,
-        false,
-        code,
-    );
-    match (NSApplication::sharedApplication(mtm).mainMenu(), event) {
-        (Some(menu), Some(event)) => menu.performKeyEquivalent(&event),
-        _ => false,
-    }
+    // From the key's code, so that macOS decides which characters it types, as for a real key.
+    let key = CGEvent::new_keyboard_event(None, code, true).expect("a key event");
+    CGEvent::set_flags(Some(&key), flags);
+    let event = NSEvent::eventWithCGEvent(&key).expect("a key event");
+    let typed = |s: Option<Retained<NSString>>| s.map(|s| s.to_string()).unwrap_or_default();
+    let menu = NSApplication::sharedApplication(mtm).mainMenu();
+    (
+        format!(
+            "{} {}",
+            typed(event.characters()),
+            typed(event.charactersIgnoringModifiers())
+        ),
+        menu.is_some_and(|m| m.performKeyEquivalent(&event)),
+    )
 }

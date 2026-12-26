@@ -536,7 +536,11 @@ fn shortcuts() {
     app.run(|app, e| {
         if let RunEvent::Ready = e {
             for s in docket_app::FILE.iter().chain(docket_app::GO) {
-                println!("{}", json!({"pressed": s.id, "taken": mac::press(s.keys)}));
+                let (typed, taken) = mac::press(s.keys);
+                println!(
+                    "{}",
+                    json!({"pressed": s.id, "typed": typed, "taken": taken})
+                );
             }
             // The items report through the event loop.
             let app = app.clone();
