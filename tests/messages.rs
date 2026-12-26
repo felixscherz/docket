@@ -258,6 +258,57 @@ fn what_cannot_be_sent_is_refused_with_its_reason() {
 }
 
 #[test]
+fn dk_send_says_where_the_message_went() {
+    let e = Env::serving();
+    let (p, _) = workspace(&e);
+    let s = session(&e, &p);
+    e.bot("po");
+    // The ID alone on stdout, for scripts; the sentence on stderr.
+    let o = e.dk(&["send", &s[..8], "x"]);
+    assert_eq!(o.ok().stdout, format!("{s}\n"));
+    assert_eq!(o.stderr, format!("sent to session {s}\n"));
+    let o = e.dk(&["send", "bot:po", "x"]);
+    let id = Env::id(o.ok());
+    assert_eq!(o.stdout, format!("{id}\n"));
+    assert_eq!(o.stderr, format!("sent to bot:po (session {id})\n"));
+}
+
+#[test]
+fn a_prompt_comes_from_stdin() {
+    let e = Env::serving();
+    let (_, w) = workspace(&e);
+    let bot = e.bot("po");
+    let text = "- a `b` $(c) \"d\"\n\n- $E\n";
+    let run = |args: &[&str], text: &str| -> Out {
+        let mut c = e
+            .command(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        c.wait_with_output().unwrap().into()
+    };
+    let new = ["session", "new", "w", "--project", "proj", "--prompt", "-"];
+    let id = Env::id(run(&new, text).ok());
+    wait_prompts(&e, &w, &id, &[text]);
+    let id = Env::id(run(&["bot", "start", "po", "--prompt", "-"], text).ok());
+    wait_prompts(&e, &bot, &id, &[text]);
+    // Nothing on stdin is refused before a session is started.
+    let sessions = || {
+        std::fs::read_dir(w.join(".docket/sessions"))
+            .unwrap()
+            .count()
+    };
+    let before = sessions();
+    let out = run(&new, "");
+    out.fails();
+    assert!(out.stderr.contains("nothing to send"), "{}", out.stderr);
+    assert_eq!(sessions(), before);
+}
+
+#[test]
 fn text_comes_from_stdin_and_may_start_with_a_hyphen() {
     let e = Env::serving();
     let (p, w) = workspace(&e);

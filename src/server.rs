@@ -249,10 +249,9 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             let (text, failed) = crate::project::repo_clone(&p, &repos).await?;
             Ok(Reply::Exit(json!(text), if failed { 1 } else { 0 }))
         }
-        Request::WsShow { slug, project } => {
-            let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
-            data(workspaces::ws_show(&space::find_workspace(&p, &slug)?)?)
-        }
+        Request::WsShow { slug, project } => data(workspaces::ws_show(
+            &space::find_workspace_to_show(&user()?, &slug, project.as_deref(), &ctx.cwd)?,
+        )?),
         Request::WsLs { project } => {
             let cfg = user()?;
             let projects = match project {

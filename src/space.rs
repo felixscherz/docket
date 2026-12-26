@@ -455,6 +455,39 @@ pub fn find_workspace(project: &Path, slug: &str) -> Result<Space> {
         .ok_or_else(|| anyhow!("no workspace {slug} in {}", project.display()))
 }
 
+/// The workspace of `dk ws show`: in the project named or around `cwd`; with neither, the one with that slug in any
+/// available project.
+pub fn find_workspace_to_show(
+    cfg: &UserConfig,
+    slug: &str,
+    project: Option<&str>,
+    cwd: &Path,
+) -> Result<Space> {
+    if project.is_some() || inventory::find_project_from(cwd)?.is_some() {
+        return find_workspace(&inventory::resolve_project(cfg, project, cwd)?, slug);
+    }
+    let mut hits: Vec<Space> = inventory::projects(cfg)
+        .into_iter()
+        .filter(|p| p.available)
+        .filter_map(|p| find_workspace(&p.path, slug).ok())
+        .collect();
+    match hits.len() {
+        0 => bail!("no workspace {slug} in any project"),
+        1 => Ok(hits.remove(0)),
+        _ => {
+            let list: Vec<String> = hits
+                .iter()
+                .filter_map(|s| s.project.as_ref())
+                .map(|p| p.display().to_string())
+                .collect();
+            bail!(
+                "workspace {slug} is in several projects, name one with --project: {}",
+                list.join(", ")
+            )
+        }
+    }
+}
+
 /// Every available space: every available bot, every available project and every workspace of it.
 pub fn all_spaces(cfg: &UserConfig) -> Vec<Space> {
     let mut out = Vec::new();

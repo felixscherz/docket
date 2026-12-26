@@ -126,6 +126,7 @@ dk send <address> -         [--reply-to <address>]     # the text is read from s
 - `bot:<name>` is the bot's main session, started if needed. An ID or handle is looked up as
   for every session command. An address that is neither fails: `no session or bot <address>`.
 - It returns when the message is accepted, without waiting for the turn, and prints the ID of the session it went to.
+  On stderr it says so in words: `sent to session <id>`, or `sent to bot:<name> (session <id>)`.
   A message is **accepted** once it is on disk (see Delivery).
 - **To a session.** An `interrupted` one is resumed first, and one in `starting` is waited for. One in `error`, `ended`
   or `handed_over` refuses, as spaces.md has it; when it belongs to a bot and is not its main session, the error
@@ -138,7 +139,8 @@ dk send <address> -         [--reply-to <address>]     # the text is read from s
 - `--reply-to` must name an address that exists; a session must not be in `error`, `ended` or `handed_over`. Otherwise
   the command fails and nothing is sent. Naming a bot does not start it.
 - `dk session new --prompt` and `dk bot start --prompt` send their prompt as a message, with the same header, and
-  take `--reply-to`, which needs `--prompt`. `--reply-to` is checked before a session is started.
+  take `--reply-to`, which needs `--prompt`. A prompt of `-` is read from stdin.
+  `--reply-to` is checked before a session is started.
 
 ### The header (NORMATIVE)
 
@@ -282,6 +284,8 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 
 ## Changes
 
+- 2026-12-26, from the test drive: `dk send` says on stderr where the message went, since a bare ID left an agent
+  guessing; `--prompt -` reads the prompt from stdin, as `dk send <address> -` does.
 - 2026-12-24: the header of a message from a session says that its sender is another agent, not the user, and that
   `dk send` is the only way to answer it. Claude Code often answered in its own chat.
 - 2026-12-23, with [instances.md](instances.md): `dk` is found first in terminals, handlers, hooks and setups too.
