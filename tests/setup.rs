@@ -137,9 +137,11 @@ fn setup_runs_in_the_workspace_with_its_variables_stdin_and_log() {
     assert!(log.contains("line30") && log.contains("to-stderr"), "{log}");
     assert!(!w.join(".docket/setup.pid").exists());
     assert_eq!(state(&w), "active");
-    // Events: setup_started, setup_done, created once.
-    e.until("workspace.created", || {
-        !events_of(&e, "workspace.created").is_empty()
+    // Events: setup_started, setup_done, created once. Their handlers run side by side, so they come in any order.
+    e.until("the events of the setup", || {
+        ["setup_started", "setup_done", "created"]
+            .iter()
+            .all(|n| !events_of(&e, &format!("workspace.{n}")).is_empty())
     });
     assert_eq!(events_of(&e, "workspace.setup_started").len(), 1);
     assert_eq!(events_of(&e, "workspace.setup_done").len(), 1);
@@ -439,7 +441,7 @@ fn resuming_and_forking_count_as_starting_while_running_sessions_go_on() {
 
 #[test]
 fn dk_serve_stopped_during_setup_ends_it_on_restart() {
-    let mut e = Env::serving();
+    let mut e = Env::serving_with_short_timeouts();
     e.capture_events();
     let p = e.project("proj", &["api"]);
     setup_script(&e, &p);
@@ -480,7 +482,8 @@ fn dk_serve_stopped_during_setup_ends_it_on_restart() {
     if let Some(mut c) = e.serve.take() {
         let _ = c.wait();
     }
-    assert!(!alive(&pid), "dk serve stop ended the setup");
+    // The process can stay for a moment after it ended, until the init process collects it.
+    e.until("dk serve stop to end the setup", || !alive(&pid));
     assert_eq!(
         state(&w),
         "setting_up",
@@ -500,7 +503,7 @@ fn dk_serve_stopped_during_setup_ends_it_on_restart() {
 
 #[test]
 fn dk_ws_rm_during_setup_ends_it_and_creation_says_so() {
-    let e = Env::serving();
+    let e = Env::serving_with_short_timeouts();
     e.capture_events();
     let p = e.project("proj", &["api"]);
     setup_script(&e, &p);
@@ -568,12 +571,15 @@ fn an_old_creation_leaves_a_new_workspace_of_its_slug_alone() {
     );
     e.until("the new y active", || state(&y) == "active");
     assert_ne!(record(&y)["id"].as_str().unwrap(), old_id);
+    let created = || {
+        events_of(&e, "workspace.created")
+            .into_iter()
+            .filter(|v| v["space"]["name"] == "y")
+            .count()
+    };
+    e.until("the new y's workspace.created", || created() > 0);
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let created: Vec<_> = events_of(&e, "workspace.created")
-        .into_iter()
-        .filter(|v| v["space"]["name"] == "y")
-        .collect();
-    assert_eq!(created.len(), 1, "only the new y is created");
+    assert_eq!(created(), 1, "only the new y is created");
 }
 
 #[test]

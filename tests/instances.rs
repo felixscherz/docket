@@ -296,7 +296,8 @@ fn ping_says_the_build() {
 /// A daemon that says it stops but goes on answering: `stop` and `restart` fail, and `restart` starts no other.
 #[test]
 fn a_daemon_that_does_not_stop_is_not_reported_as_stopped() {
-    let e = Env::new();
+    let mut e = Env::new();
+    e.scale = common::SHORT_SCALE;
     let listener = std::os::unix::net::UnixListener::bind(sock(&e)).unwrap();
     std::thread::spawn(move || {
         for mut s in listener.incoming().flatten() {

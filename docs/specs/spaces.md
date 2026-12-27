@@ -166,7 +166,8 @@ projects = ["~/workspaces/acme"]
   segment of the URL without `.git`, and sets its fetch refspec so `origin/*` refs exist.
 - **The project of a workspace command** is the one named with `--project`, else the nearest folder upward from the
   current directory that has `docket.toml`. With neither, the command fails: `no project; run it in a project or pass --project`.
-  A bot's `project` setting is never used as a default.
+  A bot's `project` setting is never used as a default. `dk ws show` alone then looks in every project
+  ([projects.md](projects.md)).
 - `dk ws ls` with no project and outside any project lists the workspaces of every project, grouped by project.
 - `dk project ls` lists every project in the inventory, from any folder: its name, path, repositories (the bare
   clones in its repositories folder), number of workspaces, number of sessions not `ended` in them, and its
@@ -679,6 +680,7 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-26, from the test drive: `dk ws show` works outside any project ([projects.md](projects.md)).
 - 2026-12-23, with [awareness.md](awareness.md): bots get a note in their system prompt; `DOCKET_NOTE`; the built-in
   `opencode` launcher; `dk skill`, which needs no `dk serve`.
 

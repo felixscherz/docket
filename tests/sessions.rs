@@ -363,7 +363,7 @@ fn builtin_launchers_and_default_harness() {
 
 #[test]
 fn a_launcher_that_exits_or_hangs_fails_with_its_stderr() {
-    let e = Env::serving();
+    let e = Env::serving_with_short_timeouts();
     let (p, w) = workspace(&e);
     std::fs::write(
         p.join("docket.toml"),

@@ -454,6 +454,9 @@ gives a slug). Step 4 fails creation as in "When it fails" with:
   run more than once.
 - `dk ws show <slug> [--project <name|path>]` prints a workspace: its folder, its record, and the last 20 lines of
   `setup.log` (all of them when fewer; none without the file). It works in every state and in an unreadable project.
+  Without `--project` and outside any project, it shows the workspace with that slug in any available project. It fails
+  when there is none, `no workspace <slug> in any project`, and when several projects have one, naming them:
+  `workspace <slug> is in several projects, name one with --project: <paths>`.
 
 ```json
 {"kind": "workspace", "name": "fix-login", "dir": "/home/me/acme/workspaces/fix-login",
@@ -755,6 +758,8 @@ fake `git` on `PATH` that waits, during which the test kills `dk serve`. The min
 
 ## Changes
 
+- 2026-12-26, from the test drive: `dk ws show` outside any project finds a slug that only one project has. The other
+  workspace commands still need a project.
 - 2026-12-23, with [onboarding.md](onboarding.md), approved by me and implemented. Where the two differ, onboarding.md
   holds: `dk project new` and `dk project add` (`dk init` is `dk project add .`); a folder with clones directly inside
   names them; repository names taken from a source are made valid; a second repository beside `checkout = "."` gives

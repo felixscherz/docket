@@ -55,7 +55,7 @@ impl Tree {
             c.env_remove(k);
         }
         c.env("HOME", &self.home)
-            .env("DOCKET_TIMEOUT_SCALE", "0.05")
+            .env("DOCKET_TIMEOUT_SCALE", common::SCALE)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
             .env("GIT_COMMITTER_NAME", "t")

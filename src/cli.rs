@@ -291,7 +291,8 @@ enum WsCmd {
         #[arg(long)]
         no_wait: bool,
     },
-    /// Show a workspace: its folder, its record and the end of setup.log.
+    /// Show a workspace: its folder, its record and the end of setup.log. Outside a project, it is found by its slug
+    /// in every project.
     Show {
         slug: String,
         #[arg(long)]
@@ -359,7 +360,7 @@ enum BotCmd {
     /// Resume or start the bot's main session.
     Start {
         name: String,
-        /// A message to send it, as `dk send` does.
+        /// A message to send it, as `dk send` does; `-` reads it from standard input.
         #[arg(long, allow_hyphen_values = true)]
         prompt: Option<String>,
         /// Where the reply to the prompt goes, instead of to you.
@@ -381,7 +382,7 @@ enum SessionCmd {
         harness: Option<String>,
         #[arg(long)]
         fork: Option<String>,
-        /// A message to send it, as `dk send` does.
+        /// A message to send it, as `dk send` does; `-` reads it from standard input.
         #[arg(long, allow_hyphen_values = true)]
         prompt: Option<String>,
         /// Where the reply to the prompt goes, instead of to you.
@@ -584,6 +585,14 @@ fn run(cli: Cli) -> Result<i32> {
     }
 }
 
+/// The text of `--prompt`: `-` reads it from standard input, as `dk send` does.
+fn prompt_text(prompt: Option<String>) -> Result<Option<String>> {
+    match prompt.as_deref() {
+        Some("-") => Ok(Some(std::io::read_to_string(std::io::stdin())?)),
+        _ => Ok(prompt),
+    }
+}
+
 /// `dk send`. Words after the text's first are text, so that a text may start with `-`; only a last `--reply-to
 /// <address>` is still the flag.
 fn send(to: String, mut words: Vec<String>, mut reply_to: Option<String>) -> Result<i32> {
@@ -602,9 +611,17 @@ fn send(to: String, mut words: Vec<String>, mut reply_to: Option<String>) -> Res
     } else {
         words.join(" ")
     };
+    let bot = to.starts_with("bot:").then(|| to.clone());
     let v = request(Request::Send { to, text, reply_to })?;
     match v["id"].as_str() {
-        Some(id) => println!("{id}"),
+        // The ID alone is on stdout, for scripts.
+        Some(id) => {
+            println!("{id}");
+            match bot {
+                Some(bot) => eprintln!("sent to {bot} (session {id})"),
+                None => eprintln!("sent to session {id}"),
+            }
+        }
         None => eprintln!(
             "queued for {}, which cannot run now: {}",
             v["queued"].as_str().unwrap_or(""),
@@ -1177,7 +1194,7 @@ fn bot(cmd: BotCmd) -> Result<i32> {
             reply_to,
         } => simple(Request::BotStart {
             name,
-            prompt,
+            prompt: prompt_text(prompt)?,
             reply_to,
         }),
         BotCmd::Clear { name } => simple(Request::BotClear { name }),
@@ -1198,7 +1215,7 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             project,
             harness,
             fork,
-            prompt,
+            prompt: prompt_text(prompt)?,
             reply_to,
         }),
         SessionCmd::Ls {

@@ -204,7 +204,7 @@ fn handlers_filter_by_started_by_and_come_from_project_and_bot() {
 
 #[test]
 fn notify_and_handler_failures_and_timeouts() {
-    let e = Env::serving();
+    let e = Env::serving_with_short_timeouts();
     e.capture_events();
     e.append_config(
         "\n[[on]]\nevent = \"notify\"\nrun = \"exit 3\"\n[[on]]\nevent = \"notify\"\nrun = \"sleep 5\"\n",

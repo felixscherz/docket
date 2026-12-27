@@ -292,7 +292,7 @@ fn hanging_serve(e: &mut Env) {
 
 #[test]
 fn dk_ws_rm_waits_past_ten_seconds_for_a_creation() {
-    let mut e = Env::serving();
+    let mut e = Env::serving_with_short_timeouts();
     let p = e.project("proj", &["api"]);
     hanging_serve(&mut e);
     std::fs::write(e.root().join("hang-fetch"), "").unwrap();

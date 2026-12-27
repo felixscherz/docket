@@ -46,7 +46,8 @@ Put large content in a file and name its absolute path in the message.
 
 1. `dk ws new <slug> --project <project>` makes a workspace, unless one exists.
 2. `dk session new <slug> --project <project> --prompt "<task>"` starts an agent there and prints its session ID. Give it
-   everything it needs: it knows nothing of your conversation.
+   everything it needs: it knows nothing of your conversation. `--prompt -` reads a long task from standard input, as
+   above.
 3. **End your turn.** The agent's reply starts a new turn of yours. A message cannot arrive while your turn runs, so do
    not sit in `dk session wait` or poll.
 
