@@ -632,11 +632,12 @@ function Sidebar({ snap, active, open, close, needsCount, up }) {
       <h3>Bots <button class="mini" disabled=${!up} title="New bot" data-testid="new-bot-button"
           onClick=${() => setForm(form === 'new-bot' ? null : 'new-bot')}>+</button></h3>
       ${form === 'new-bot' && html`<${NewBot} projects=${snap.projects} parent=${snap.new_in?.bots} up=${up} done=${() => setForm(null)} />`}
-      ${snap.bots.length === 0 && form !== 'new-bot' && html`<div class="row meta">No bots yet.
+      ${snap.bots.length === 0 && !snap.found_bots?.length && form !== 'new-bot' && html`<div class="row meta">No bots yet.
         <button class="mini" disabled=${!up} onClick=${() => setForm('new-bot')} data-testid="first-bot">Make a bot</button></div>`}
       ${snap.bots.map((b) => html`<${BotRows} b=${b} active=${active} open=${open} up=${up} key=${b.path}
           formOpen=${form === `bot:${b.name}`} toggleForm=${() => setForm(form === `bot:${b.name}` ? null : `bot:${b.name}`)}
           closeForm=${() => setForm(null)} close=${close} />`)}
+      ${snap.found_bots?.length > 0 && html`<${FoundBots} found=${snap.found_bots} dir=${snap.new_in?.bots} first=${snap.bots.length === 0} up=${up} />`}
       <h3>Projects <button class="mini" disabled=${!up} title="New project" data-testid="new-project-button"
           onClick=${() => setForm(form === 'new-project' ? null : 'new-project')}>+</button></h3>
       ${form === 'new-project' && html`<${NewProject} parent=${snap.new_in?.projects} up=${up}
@@ -700,6 +701,34 @@ function SessionRow({ s, cls, active, open, close, up, label }) {
       ${canFinish(s) && html`<span class="acts"><button class="mini" disabled=${!up || busy} title="Done: end this session"
           onClick=${done} data-testid="session-done">✓</button></span>`}
     </div>`;
+}
+
+// Bots in bots_dir that docket does not list (docs/specs/onboarding.md, "The GUI"): unfolded when there are no others.
+function FoundBots({ found, dir, first, up }) {
+  const [shown, setShown] = useState(first);
+  return html`
+    <details class="found" open=${shown} onToggle=${(e) => setShown(e.currentTarget.open)} data-testid="found-bots">
+      <summary title=${dir}>${found.length} ${found.length === 1 ? 'bot' : 'bots'} not added yet</summary>
+      ${found.map((b) => html`<${FoundBot} b=${b} up=${up} key=${b.path} />`)}
+    </details>`;
+}
+
+function FoundBot({ b, up }) {
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  // Once added, the next snapshot lists it as a bot and this row goes.
+  const add = async () => {
+    setBusy(true); setErr('');
+    const r = await op({ op: 'bot_add', path: b.path });
+    setBusy(false);
+    if (!r.ok) setErr(r.error);
+  };
+  return html`
+    <div class="row l1" title=${b.path} data-testid=${`found-${b.name}`}>
+      <span class="name">${b.name}</span>
+      <button class="mini" disabled=${!up || busy} onClick=${add}>Add</button>
+    </div>
+    ${err && html`<div class="row l2 state">${err}</div>`}`;
 }
 
 function BotRows({ b, active, open, close, up, formOpen, toggleForm, closeForm }) {

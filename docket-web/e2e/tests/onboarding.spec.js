@@ -46,6 +46,35 @@ test('from an empty page, a name and a role make a bot that can be started', asy
     .toContain('## Role\n\nYou look after the backlog.\n\nAsk me first.\n');
 });
 
+test('bots in the default folder that are not listed are offered, and added one by one', async ({ page }) => {
+  for (const name of ['ada', 'po']) {
+    fs.mkdirSync(home('.docket/bots', name), { recursive: true });
+    fs.writeFileSync(home('.docket/bots', name, 'bot.toml'), `name = "${name}"\n`);
+  }
+  await page.goto(d.url);
+  const found = page.getByTestId('found-bots');
+  await expect(found.locator('summary')).toHaveText('2 bots not added yet');
+  await expect(page.getByTestId('first-bot')).toHaveCount(0);
+  // One that cannot be added says why and stays.
+  const toml = home('.docket/bots/po/bot.toml');
+  fs.renameSync(toml, `${toml}.away`);
+  await page.getByTestId('found-po').getByRole('button', { name: 'Add' }).click();
+  await expect(found.locator('.state')).toContainText('bot.toml');
+  fs.renameSync(`${toml}.away`, toml);
+  await page.getByTestId('found-ada').getByRole('button', { name: 'Add' }).click();
+  await expect(page.getByTestId('bot-ada').getByRole('button', { name: 'Start' })).toHaveCount(1);
+  // The list stays open while I add the rest, and goes with the last one.
+  await expect(found.locator('summary')).toHaveText('1 bot not added yet');
+  await page.getByTestId('found-po').getByRole('button', { name: 'Add' }).click();
+  await expect(page.getByTestId('bot-po')).toHaveCount(1);
+  await expect(found).toHaveCount(0);
+  // With bots in the inventory, the list starts folded.
+  d.dk(['bot', 'rm', 'po']);
+  await page.reload();
+  await expect(found.locator('summary')).toHaveText('1 bot not added yet');
+  await expect(page.getByTestId('found-po')).toBeHidden();
+});
+
 test('New bot takes another folder, a project and the harnesses a bot can use, and keeps what was typed', async ({ page }) => {
   d.dk(['init']);
   fs.appendFileSync(path.join(d.project, 'docket.toml'), '[launchers]\nonly-here = ["x"]\n');
