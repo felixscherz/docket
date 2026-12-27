@@ -10,7 +10,8 @@ in the code (`src/forge.rs`, the `pr_ls` request, `Prs` in `docket-web/web/app.j
 ## What it does
 
 - `dk serve` runs a poller. Every `[forge] interval` seconds (user configuration, default 60, `0` turns it off) it
-  goes through every active workspace of every available project.
+  goes through every active workspace of every available project. Adding a project polls its workspaces at once
+  (unless polling is off), since their `prs.json` can be from days before.
 - For each repository of a workspace it runs the forge's CLI in the worktree, for the branch checked out there
   (the workspace slug when HEAD is detached):
   - `gh pr list --head <branch> --state all --limit 20 --json number,title,state,url,isDraft,updatedAt,reviewDecision,statusCheckRollup`
