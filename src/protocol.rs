@@ -233,6 +233,9 @@ pub enum Request {
         /// Where the prompt's reply goes; needs `prompt`.
         #[serde(default)]
         reply_to: Option<String>,
+        /// Tell the sender what becomes of the turn this starts (docs/specs/follow.md).
+        #[serde(default)]
+        follow: bool,
     },
     BotClear {
         name: String,
@@ -263,6 +266,9 @@ pub enum Request {
         prompt: Option<String>,
         #[serde(default)]
         reply_to: Option<String>,
+        /// Tell the sender what becomes of the turn this starts (docs/specs/follow.md).
+        #[serde(default)]
+        follow: bool,
     },
     SessionLs {
         #[serde(default)]
@@ -287,6 +293,9 @@ pub enum Request {
         text: String,
         #[serde(default)]
         reply_to: Option<String>,
+        /// Tell the sender what becomes of the turn this starts (docs/specs/follow.md).
+        #[serde(default)]
+        follow: bool,
     },
     SessionWait {
         id: String,

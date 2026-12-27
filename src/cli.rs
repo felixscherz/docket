@@ -86,6 +86,9 @@ enum Cmd {
         /// Where the reply goes, instead of to you.
         #[arg(long)]
         reply_to: Option<String>,
+        /// Tell you when the turn this starts ends, fails or waits on an answer.
+        #[arg(long)]
+        follow: bool,
     },
     /// Send a notification (a `notify` event) from the caller.
     Notify { text: Vec<String> },
@@ -366,6 +369,9 @@ enum BotCmd {
         /// Where the reply to the prompt goes, instead of to you.
         #[arg(long, requires = "prompt")]
         reply_to: Option<String>,
+        /// Tell you when the turn this starts ends, fails or waits on an answer.
+        #[arg(long, requires = "prompt")]
+        follow: bool,
     },
     /// Stop the main session and start a new one.
     Clear { name: String },
@@ -388,6 +394,9 @@ enum SessionCmd {
         /// Where the reply to the prompt goes, instead of to you.
         #[arg(long, requires = "prompt")]
         reply_to: Option<String>,
+        /// Tell you when the turn this starts ends, fails or waits on an answer.
+        #[arg(long, requires = "prompt")]
+        follow: bool,
     },
     /// List sessions, of one space (bot:<name>, project:<name|path> or a workspace slug) or of every one.
     Ls {
@@ -571,7 +580,8 @@ fn run(cli: Cli) -> Result<i32> {
             address,
             text,
             reply_to,
-        } => send(address, text, reply_to),
+            follow,
+        } => send(address, text, reply_to, follow),
         Cmd::Notify { text } => simple(Request::Notify {
             text: text.join(" "),
         }),
@@ -594,16 +604,29 @@ fn prompt_text(prompt: Option<String>) -> Result<Option<String>> {
 }
 
 /// `dk send`. Words after the text's first are text, so that a text may start with `-`; only a last `--reply-to
-/// <address>` is still the flag.
-fn send(to: String, mut words: Vec<String>, mut reply_to: Option<String>) -> Result<i32> {
-    if reply_to.is_none() {
+/// <address>` and `--follow`, in either order, are still flags.
+fn send(
+    to: String,
+    mut words: Vec<String>,
+    mut reply_to: Option<String>,
+    mut follow: bool,
+) -> Result<i32> {
+    loop {
         let n = words.len();
-        if n >= 2 && words[n - 2] == "--reply-to" {
+        if !follow && n >= 2 && words[n - 1] == "--follow" {
+            follow = true;
+            words.pop();
+        } else if reply_to.is_none() && n >= 2 && words[n - 2] == "--reply-to" {
             reply_to = words.pop();
             words.pop();
-        } else if let Some(a) = words.last().and_then(|w| w.strip_prefix("--reply-to=")) {
+        } else if let (None, Some(a)) = (
+            &reply_to,
+            words.last().and_then(|w| w.strip_prefix("--reply-to=")),
+        ) {
             reply_to = Some(a.to_string());
             words.pop();
+        } else {
+            break;
         }
     }
     let text = if words == ["-"] {
@@ -612,7 +635,12 @@ fn send(to: String, mut words: Vec<String>, mut reply_to: Option<String>) -> Res
         words.join(" ")
     };
     let bot = to.starts_with("bot:").then(|| to.clone());
-    let v = request(Request::Send { to, text, reply_to })?;
+    let v = request(Request::Send {
+        to,
+        text,
+        reply_to,
+        follow,
+    })?;
     match v["id"].as_str() {
         // The ID alone is on stdout, for scripts.
         Some(id) => {
@@ -1192,10 +1220,12 @@ fn bot(cmd: BotCmd) -> Result<i32> {
             name,
             prompt,
             reply_to,
+            follow,
         } => simple(Request::BotStart {
             name,
             prompt: prompt_text(prompt)?,
             reply_to,
+            follow,
         }),
         BotCmd::Clear { name } => simple(Request::BotClear { name }),
     }
@@ -1210,6 +1240,7 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             fork,
             prompt,
             reply_to,
+            follow,
         } => simple(Request::SessionNew {
             space,
             project,
@@ -1217,6 +1248,7 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             fork,
             prompt: prompt_text(prompt)?,
             reply_to,
+            follow,
         }),
         SessionCmd::Ls {
             space,
@@ -1330,6 +1362,15 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
             "waiting",
             format!("{n} message{}", if n == 1 { "" } else { "s" }),
         );
+    }
+    let followers: Vec<&str> = s["followed_by"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !followers.is_empty() {
+        row("followed by", followers.join(", "));
     }
     if let Some(f) = s["forked_from"].as_str() {
         row("forked from", f.to_string());

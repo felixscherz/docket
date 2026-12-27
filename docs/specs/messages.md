@@ -30,7 +30,8 @@ Goals:
 
 Non-goals:
 
-- **Telling a sender that its agent is blocked, failed or silent.** Such an agent does not reply, and I resolve it.
+- **Telling a sender that its agent is blocked, failed or silent**, unless it asked with `--follow`
+  ([follow.md](follow.md)). Such an agent does not reply, and I resolve it.
   docket adds no routing, no handlers in `bot.toml` and no timeouts for it.
 - Inboxes, message types, read receipts, matching replies to requests, and broadcast. Large content goes in a file,
   and the message names it.
@@ -117,8 +118,8 @@ Non-goals:
 ### Sending (NORMATIVE)
 
 ```
-dk send <address> <text>... [--reply-to <address>]
-dk send <address> -         [--reply-to <address>]     # the text is read from stdin
+dk send <address> <text>... [--reply-to <address>] [--follow]
+dk send <address> -         [--reply-to <address>] [--follow]     # the text is read from stdin
 ```
 
 - It replaces `dk session send`, which is removed. The request is `send` with `to`, `text` and optionally `reply_to`,
@@ -135,6 +136,8 @@ dk send <address> -         [--reply-to <address>]     # the text is read from s
 - **To a bot.** A message to an available bot is accepted before its main session is resumed or started. When that
   fails, or the main session is `handed_over`, the command exits 0, prints no ID, and says on stderr
   `queued for bot:<name>, which cannot run now: <reason>`.
+- `--follow` asks for a notice about what becomes of the turn the message starts ([follow.md](follow.md)). `--prompt`
+  takes it too.
 - A message to the calling session itself is refused: `that is this session`. Empty text is refused: `nothing to send`.
 - `--reply-to` must name an address that exists; a session must not be in `error`, `ended` or `handed_over`. Otherwise
   the command fails and nothing is sent. Naming a bot does not start it.
@@ -190,7 +193,7 @@ A message from a session starts with one line, then a line break, then the text 
 - **Undelivered.** When a session becomes `ended`, `error` or `handed_over`, the messages waiting for its ID are not
   delivered. Each gets an entry in the session's log, `{"time", "dir": "out", "note": "undelivered", "text"}` with the
   text as the agent would have got it, and an event `message.undelivered` with `from`, `to` and `text` in its `data`.
-  The sender is not told, and docket writes no default handler for the event.
+  The sender is not told, unless it follows the message ([follow.md](follow.md)), and docket writes no default handler for the event.
 - **Handover.** An `active` session with a turn running or a message about to run cannot be handed to its TUI, as
   spaces.md has it. An `interrupted` one, or one whose queue is paused, can.
 - **One change at a time.** Resuming, stopping and handing over a session exclude each other, and so do starting and
@@ -284,6 +287,7 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 
 ## Changes
 
+- 2026-12-27, with [follow.md](follow.md): `--follow`, with which a sender hears that a turn ended, failed or waits.
 - 2026-12-26, from the test drive: `dk send` says on stderr where the message went, since a bare ID left an agent
   guessing; `--prompt -` reads the prompt from stdin, as `dk send <address> -` does.
 - 2026-12-24: the header of a message from a session says that its sender is another agent, not the user, and that

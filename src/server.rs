@@ -80,6 +80,7 @@ pub async fn serve() -> Result<()> {
         paths::log(&format!("cannot write the note for bots: {e}"));
     }
     tokio::spawn(host.clone().deliver_waiting(host.sweep()));
+    tokio::spawn(host.clone().send_notices());
     // Spike (docs/spikes/prs.md): poll the forge for every workspace's PRs.
     tokio::spawn(crate::forge::poller());
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
@@ -408,9 +409,10 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             name,
             prompt,
             reply_to,
+            follow,
         } => {
             let bot = space::find_bot_space(&user()?, &name)?;
-            let prompt = prompt_draft(host, ctx, prompt, reply_to).await?;
+            let prompt = prompt_draft(host, ctx, prompt, reply_to, follow).await?;
             if let Some(d) = &prompt {
                 not_itself(&d.sender, &bot, None)?;
             }
@@ -427,10 +429,11 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             fork,
             prompt,
             reply_to,
+            follow,
         } => {
             let cfg = user()?;
             let sp = space::parse_space(&cfg, &space, project.as_deref(), &ctx.cwd)?;
-            let prompt = prompt_draft(host, ctx, prompt, reply_to).await?;
+            let prompt = prompt_draft(host, ctx, prompt, reply_to, follow).await?;
             let id = match fork {
                 Some(f) => {
                     if harness.is_some() {
@@ -466,8 +469,13 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             }
             data(text)
         }
-        Request::Send { to, text, reply_to } => {
-            let draft = draft(host, ctx, text, reply_to).await?;
+        Request::Send {
+            to,
+            text,
+            reply_to,
+            follow,
+        } => {
+            let draft = draft(host, ctx, text, reply_to, follow).await?;
             match address(host, &to).await? {
                 Address::Session(sp, r) => {
                     not_itself(&draft.sender, &sp, Some(&r.id))?;
@@ -823,6 +831,7 @@ async fn draft(
     ctx: &Ctx,
     text: String,
     reply_to: Option<String>,
+    follow: bool,
 ) -> Result<Draft> {
     if text.trim().is_empty() {
         bail!("nothing to send");
@@ -838,6 +847,21 @@ async fn draft(
             _ => bail!("DOCKET_SESSION names no session: {id}"),
         },
     };
+    if follow {
+        match &sender {
+            Sender::Session { record, main, .. } => {
+                // A bot's next main session gets the notices; nobody gets those of a thread.
+                if !main && crate::messages::refuses(&record.state) {
+                    bail!(
+                        "session {} is {} and cannot take notices",
+                        host::handle_of(&record.id),
+                        record.state
+                    );
+                }
+            }
+            _ => bail!("--follow needs a session to tell; run it in one"),
+        }
+    }
     let reply_to = match reply_to {
         None => None,
         Some(a) => Some(match address(host, &a).await? {
@@ -854,6 +878,7 @@ async fn draft(
         sender,
         text,
         reply_to,
+        follow,
     })
 }
 
@@ -863,9 +888,11 @@ async fn prompt_draft(
     ctx: &Ctx,
     prompt: Option<String>,
     reply_to: Option<String>,
+    follow: bool,
 ) -> Result<Option<Draft>> {
     match (prompt, reply_to) {
-        (Some(p), r) => Ok(Some(draft(host, ctx, p, r).await?)),
+        (Some(p), r) => Ok(Some(draft(host, ctx, p, r, follow).await?)),
+        (None, _) if follow => bail!("--follow needs --prompt"),
         (None, Some(_)) => bail!("--reply-to needs --prompt"),
         (None, None) => Ok(None),
     }
@@ -1249,7 +1276,9 @@ async fn session_show(host: &Arc<Host>, id: &str, ctx: &Ctx) -> Result<Value> {
     let mut session = summary(&r);
     session["current"] = json!(ctx.session.as_deref() == Some(r.id.as_str()));
     session["forked_from"] = json!(r.forked_from);
-    session["queued"] = json!(host.sess(&sp, &r.id)?.waiting());
+    let sess = host.sess(&sp, &r.id)?;
+    session["queued"] = json!(sess.waiting());
+    session["followed_by"] = json!(sess.followed_by().await);
     let mut records = sp.records();
     let found: std::collections::HashSet<String> = ids.iter().cloned().collect();
     for (held, h) in host.held_missing(&found).await {

@@ -28,7 +28,8 @@ One JSON object per line: `{"time", "dir", "message"}`, where `dir` is `out` (do
 requests and docket's answers. A handover adds `{"time", "dir": "out", "note": "handed to its TUI"}`.
 
 The prompt of a message ([specs/messages.md](specs/messages.md)) also has, beside `message`: `message_id`; `from` (`me`,
-`docket`, `bot:<name>` or a session ID); and `reply_to`, when there is one. Two more notes:
+`docket`, `bot:<name>` or a session ID); `reply_to`, when there is one; and `follow`, the address that follows it
+([specs/follow.md](specs/follow.md)), when one does. Two more notes:
 
 - `{"time", "dir": "out", "note": "turn lost"}`: the agent or `dk serve` ended during a turn.
 - `{"time", "dir": "out", "note": "undelivered", "text", "message_id"}`: a message that waited when the session ended.
@@ -37,7 +38,7 @@ The prompt of a message ([specs/messages.md](specs/messages.md)) also has, besid
 
 The messages waiting for a session, and for a bot whichever main session it has. One JSON object per line:
 `{"id", "seq", "to", "from", "reply_to", "text"}`, where `seq` is the message's place in the order of arrival and `text`
-what the agent will get, header included. A message leaves the file once its prompt is in the session's log.
+what the agent will get, header included. `follow` is there when someone follows it. A message leaves the file once its prompt is in the session's log.
 
 ## Export: `.docket/sessions/<id>/export.json`
 
