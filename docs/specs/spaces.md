@@ -369,7 +369,7 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 
 - A session belongs to the space it was started in, and its working directory is the space's folder.
 - `started_by` is the caller of the command that started it. A bot starting a session in itself records `bot:<self>`.
-- **Main session.** `dk bot start <name> [--prompt <text> [--reply-to <address>]]` resumes the bot's main session
+- **Main session.** `dk bot start <name> [--prompt <text> [--reply-to <address>] [--follow]]` resumes the bot's main session
   (only sends the prompt
   when it is running), or, when it has none,
   starts one and writes its ID to `.docket/main`. A main session in `ended` or `error` counts as none (one in
@@ -392,11 +392,11 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 
 | Command | Does |
 |---|---|
-| `dk session new <space> [--project <name\|path>] [--harness <name>] [--fork <id>] [--prompt <text> [--reply-to <address>]]` | starts a session and prints its ID; `--harness` with `--fork` fails, since a fork keeps the source's harness |
+| `dk session new <space> [--project <name\|path>] [--harness <name>] [--fork <id>] [--prompt <text> [--reply-to <address>] [--follow]]` | starts a session and prints its ID; `--harness` with `--fork` fails, since a fork keeps the source's harness |
 | `dk session ls [<space>] [--project <name\|path>] [--all]` | lists sessions not `ended` (`--all`: every one) with state, activity (`working`, `waiting` or `idle`), harness and started_by; without a space, every session, grouped by space |
 | `dk session show [<id>] [--json]` | describes a session (see Showing a session) |
 | `dk session read <id> [--all]` | prints the agent's text from the last turn and any open permission request or question; `--all` the whole conversation, from the session's log |
-| `dk send <address> <text> [--reply-to <address>]` | sends a message to a session or a bot, queued while a turn runs ([messages.md](messages.md)) |
+| `dk send <address> <text> [--reply-to <address>] [--follow]` | sends a message to a session or a bot, queued while a turn runs ([messages.md](messages.md)); `--follow` tells the sender what becomes of the turn ([follow.md](follow.md)) |
 | `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error`, `ended` or `handed_over`; exit 4 at once for a session in `handed_over` |
 | `dk session answer <id> <option or text>` | answers its open permission request (ACP `session/request_permission`, by option ID or its number, counted from 1 in the order `dk session read` lists them) or question (ACP `elicitation/create`, form mode): plain text for a form with a single string field, else a JSON object matching the form's `requestedSchema`; an answer that does not match fails without being sent |
 | `dk session stop <id>` | cancels a running turn, closes the ACP session (when the agent supports `close`), ends the launcher, marks it `ended` |
@@ -423,7 +423,8 @@ in `DOCKET_SESSION`, each `null` when unset.
   when a workspace or bot has one; a workspace's port offset; and the space's other sessions that are not `ended`.
 - For the current session it ends with commands that have the real names filled in: `dk ws show` for its workspace, or
   `dk ws ls` in a bot or a project; `dk session read` for another session of the space, when there is one;
-  and `dk notify`. It gives the number of messages waiting (`queued` in the JSON).
+  and `dk notify`. It gives the number of messages waiting (`queued` in the JSON) and who follows its running turn and those messages
+  (`followed_by`, a list of addresses).
 - `--json` prints `session` (as `session_ls` gives it, with `current` and `forked_from`), `space` (`kind`, `name`, `dir`, `project`,
   `port_offset`) and `others`, without the commands.
 
@@ -680,6 +681,7 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-27, with [follow.md](follow.md): `--follow`; `followed_by` in `dk session show`.
 - 2026-12-26, from the test drive: `dk ws show` works outside any project ([projects.md](projects.md)).
 - 2026-12-23, with [awareness.md](awareness.md): bots get a note in their system prompt; `DOCKET_NOTE`; the built-in
   `opencode` launcher; `dk skill`, which needs no `dk serve`.

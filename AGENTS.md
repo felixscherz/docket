@@ -17,6 +17,7 @@ it is inspiration, not something to keep or migrate.
   [icons.md](docs/specs/icons.md) for icons of bots and projects,
   [onboarding.md](docs/specs/onboarding.md) for making bots and projects in one step,
   [messages.md](docs/specs/messages.md) for messages between sessions,
+  [follow.md](docs/specs/follow.md) for hearing when an agent's turn ends,
   [awareness.md](docs/specs/awareness.md) for how agents know about docket,
   [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
   [app.md](docs/specs/app.md) for the Mac app,

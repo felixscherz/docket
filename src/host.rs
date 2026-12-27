@@ -4,7 +4,7 @@
 use crate::acp::{Conn, Incoming};
 use crate::config::{self, Launcher};
 use crate::events::{self, session_json};
-use crate::messages::{self, Draft, Message};
+use crate::messages::{self, Draft, Message, Outcome};
 use crate::paths;
 use crate::space::{self, lock, Kind, SessionRecord, Space};
 use anyhow::{anyhow, bail, Context, Result};
@@ -16,7 +16,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::{broadcast, oneshot, watch, Mutex, Notify};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex, Notify};
 
 /// How a prompt ended, for the client that sent it.
 #[derive(Clone, Debug)]
@@ -72,6 +72,16 @@ struct Running {
     /// Which turn it is, so what a lost turn leaves behind never touches a later one.
     turn: u64,
     done: Option<oneshot::Sender<PromptEnd>>,
+    /// The address that follows it (docs/specs/follow.md).
+    follow: Option<String>,
+    /// Whether the follower has heard that the turn waits.
+    told_waiting: bool,
+}
+
+/// A notice on its way to a follower.
+struct Notice {
+    to: String,
+    text: String,
 }
 
 #[derive(Clone)]
@@ -162,6 +172,24 @@ impl Sess {
             .sum()
     }
 
+    /// Who follows the running turn and the messages waiting, each once.
+    pub async fn followed_by(&self) -> Vec<String> {
+        let i = self.inner.lock().await;
+        let running = i.running.as_ref().and_then(|r| r.follow.clone());
+        let waiting = self
+            .queues()
+            .into_iter()
+            .flat_map(|q| messages::waiting(&q))
+            .filter_map(|m| m.follow);
+        let mut out: Vec<String> = Vec::new();
+        for f in running.into_iter().chain(waiting) {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        out
+    }
+
     fn publish(&self, inner: &Inner) {
         let activity = if inner.open.is_some() {
             "waiting"
@@ -204,6 +232,11 @@ pub struct Host {
     /// One lock per bot folder, held while its main session is resumed, started or cleared.
     mains: StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
     next_turn: AtomicU64,
+    /// Notices to followers. Sending one never waits, so it is safe while a session is locked; `send_notices` delivers.
+    notices: mpsc::UnboundedSender<Notice>,
+    notices_rx: StdMutex<Option<mpsc::UnboundedReceiver<Notice>>>,
+    /// `dk serve` is stopping: the turns it ends are lost, which the next start says.
+    shutting_down: AtomicBool,
 }
 
 /// The model an ACP message reports: a config option of category `model` (in `session/new`, `session/load` and
@@ -278,20 +311,23 @@ fn log_note(path: &Path, note: &str) {
 /// The note in a session's log when a turn was lost with its agent.
 const TURN_LOST: &str = "turn lost";
 
-/// Does a log end with a turn that has not ended?
-fn turn_open(log: &[Value]) -> bool {
+/// The log entry of the prompt whose turn has not ended, when a log ends with one.
+fn turn_open(log: &[Value]) -> Option<&Value> {
     let mut open: Option<&Value> = None;
     for e in log {
         let m = &e["message"];
         if e["note"] == TURN_LOST {
             open = None;
         } else if e["dir"] == "out" && m["method"] == "session/prompt" {
-            open = Some(&m["id"]);
-        } else if e["dir"] == "in" && m.get("method").is_none() && open == m.get("id") {
+            open = Some(e);
+        } else if e["dir"] == "in"
+            && m.get("method").is_none()
+            && open.map(|o| &o["message"]["id"]) == m.get("id")
+        {
             open = None;
         }
     }
-    open.is_some()
+    open
 }
 
 fn kill_group(pgid: u32) {
@@ -330,8 +366,8 @@ pub fn link_dk() -> Result<()> {
 }
 
 /// A session became `ended`, `error` or `handed_over`: the messages waiting for its ID are not delivered. Each goes to
-/// its log and, unless its space is being deleted, becomes an event.
-fn undelivered(space: &Space, record: &SessionRecord, deleting: bool) {
+/// its log and, unless its space is being deleted, becomes an event. Its follower is told.
+fn undelivered(host: &Host, space: &Space, record: &SessionRecord, deleting: bool) {
     let queue = messages::session_queue(space, &record.id);
     for m in messages::waiting(&queue) {
         log_entry(
@@ -344,6 +380,12 @@ fn undelivered(space: &Space, record: &SessionRecord, deleting: bool) {
             ],
         );
         messages::remove(&queue, &HashSet::from([m.id]));
+        host.tell(
+            m.follow,
+            space,
+            &record.id,
+            Outcome::Undelivered(record.state.clone()),
+        );
         if !deleting {
             paths::log(&format!(
                 "session {} is {}: a message from {} was not delivered",
@@ -607,6 +649,7 @@ impl Default for Host {
 
 impl Host {
     pub fn new() -> Self {
+        let (notices, notices_rx) = mpsc::unbounded_channel();
         Host {
             sessions: StdMutex::new(HashMap::new()),
             next_rid: AtomicU64::new(1),
@@ -614,7 +657,67 @@ impl Host {
             models: StdMutex::new(HashMap::new()),
             mains: StdMutex::new(HashMap::new()),
             next_turn: AtomicU64::new(1),
+            notices,
+            notices_rx: StdMutex::new(Some(notices_rx)),
+            shutting_down: AtomicBool::new(false),
         }
+    }
+
+    /// Tell the follower of a message, if it has one, what became of it.
+    fn tell(&self, follower: Option<String>, space: &Space, id: &str, outcome: Outcome) {
+        if let Some(to) = follower {
+            let text = messages::notice(space, id, &outcome);
+            let _ = self.notices.send(Notice { to, text });
+        }
+    }
+
+    /// Deliver notices for as long as `dk serve` runs: those to one follower in order, those to different followers
+    /// side by side, since waking a follower can take long.
+    pub async fn send_notices(self: Arc<Self>) {
+        let Some(mut rx) = self.notices_rx.lock().unwrap().take() else {
+            return;
+        };
+        let mut followers: HashMap<String, mpsc::UnboundedSender<String>> = HashMap::new();
+        while let Some(Notice { to, text }) = rx.recv().await {
+            let tx = followers.entry(to.clone()).or_insert_with(|| {
+                let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+                let host = self.clone();
+                tokio::spawn(async move {
+                    while let Some(text) = rx.recv().await {
+                        if let Err(e) = host.send_notice(&to, &text).await {
+                            paths::log(&format!("a notice to {to} was dropped: {e:#}\n  {text}"));
+                        }
+                    }
+                });
+                tx
+            });
+            let _ = tx.send(text);
+        }
+    }
+
+    async fn send_notice(self: &Arc<Self>, to: &str, text: &str) -> Result<()> {
+        let cfg = config::load_user()?;
+        let draft = Draft::from_docket(text.to_string());
+        let stopping = self.shutting_down.load(Ordering::SeqCst);
+        if let Some(name) = to.strip_prefix("bot:") {
+            let bot = space::find_bot_space(&cfg, name)?;
+            if stopping {
+                return messages::add(&bot, &messages::bot_queue(&bot), &draft.to(to));
+            }
+            if let Err(e) = self.message_bot(&bot, &bot.label(), &draft).await? {
+                paths::log(&format!("a notice waits for {to}: {e:#}"));
+            }
+            return Ok(());
+        }
+        let (space, record) = self.find_session(&cfg, to).await?;
+        if messages::refuses(&record.state) {
+            return Err(Self::state_error(to, &record.state));
+        }
+        if stopping {
+            // The next dk serve wakes it.
+            return messages::add(&space, &messages::session_queue(&space, to), &draft.to(to));
+        }
+        self.message_session(&space, to, &draft).await
     }
 
     /// Remember the model a message from a session's agent reports, if it reports one.
@@ -668,8 +771,13 @@ impl Host {
                     r.state = "interrupted".into();
                     let _ = s.write_record(&r);
                     let log = s.log_path(&r.id);
-                    if turn_open(&read_log(&log)) {
+                    if let Some(prompt) = turn_open(&read_log(&log)) {
                         log_note(&log, TURN_LOST);
+                        // A fork starts with a copy of its source's log, whose open turn is not its own.
+                        if prompt["message"]["params"]["sessionId"] == r.acp_session_id.as_str() {
+                            let follower = prompt["follow"].as_str().map(str::to_string);
+                            self.tell(follower, &s, &r.id, Outcome::Lost);
+                        }
                         events::emit(
                             "session.interrupted",
                             Some(&s),
@@ -735,7 +843,7 @@ impl Host {
         let record = sess.record().await;
         if messages::refuses(&record.state) {
             // An earlier dk serve died before it could say so.
-            undelivered(space, &record, false);
+            undelivered(self, space, &record, false);
             return Ok(());
         }
         self.ensure_running(&sess).await?;
@@ -1016,6 +1124,10 @@ impl Host {
                             method: method.clone(),
                             params: params.clone(),
                         });
+                        if let Some(r) = i.running.as_mut().filter(|r| !r.told_waiting) {
+                            r.told_waiting = true;
+                            self.tell(r.follow.clone(), &sess.space, &sess.id, Outcome::Waits);
+                        }
                         sess.publish(&i);
                         i.record.clone()
                     };
@@ -1055,6 +1167,7 @@ impl Host {
             let _ = sess.space.write_record(&i.record);
             if let Some(mut r) = i.running.take() {
                 log_note(&sess.space.log_path(&sess.id), TURN_LOST);
+                self.tell(r.follow.take(), &sess.space, &sess.id, Outcome::Lost);
                 if let Some(d) = r.done.take() {
                     let _ = d.send(PromptEnd::Stop("cancelled".into()));
                 }
@@ -1121,7 +1234,7 @@ impl Host {
         i.record.state = "error".into();
         i.record.ended = Some(paths::now_rfc3339());
         let _ = sess.space.write_record(&i.record);
-        undelivered(&sess.space, &i.record, false);
+        undelivered(self, &sess.space, &i.record, false);
         sess.publish(&i);
         let record = i.record.clone();
         drop(i);
@@ -1440,11 +1553,17 @@ impl Host {
                     json!({"sessionId": i.record.acp_session_id, "prompt": blocks}),
                     &meta,
                 );
-                if let Some((queue, m)) = message {
+                let follow = message.and_then(|(queue, m)| {
                     messages::remove(&queue, &HashSet::from([m.id]));
-                }
+                    m.follow
+                });
                 let turn = self.next_turn.fetch_add(1, Ordering::SeqCst);
-                i.running = Some(Running { turn, done });
+                i.running = Some(Running {
+                    turn,
+                    done,
+                    follow,
+                    told_waiting: false,
+                });
                 sess.publish(&i);
                 (
                     conn,
@@ -1476,11 +1595,28 @@ impl Host {
                     let mut i = sess.inner.lock().await;
                     // on_exit may have ended this turn already, and another one may run by now.
                     let mine = i.running.as_ref().is_some_and(|r| r.turn == turn);
-                    let r = if mine { i.running.take() } else { None };
+                    let mut r = if mine { i.running.take() } else { None };
+                    // A turn this dk serve ends as it stops stays open in the log: the next one finds it lost, and
+                    // says so.
+                    let stopped = matches!(&res, Err(e) if agent_gone(e))
+                        && host.shutting_down.load(Ordering::SeqCst);
+                    if let Some(r) = r.as_mut().filter(|_| !stopped) {
+                        let outcome = match &res {
+                            _ if i.stopping && !host.shutting_down.load(Ordering::SeqCst) => {
+                                Outcome::Stopped
+                            }
+                            Ok(v) => Outcome::Ended(
+                                v["stopReason"].as_str().unwrap_or("end_turn").to_string(),
+                            ),
+                            Err(e) if agent_gone(e) => Outcome::Lost,
+                            Err(e) => Outcome::Failed(format!("{e:#}")),
+                        };
+                        host.tell(r.follow.take(), &sess.space, &sess.id, outcome);
+                    }
                     if mine {
                         if let Err(e) = &res {
                             i.paused = true;
-                            if agent_gone(e) {
+                            if agent_gone(e) && !stopped {
                                 log_note(&sess.space.log_path(&sess.id), TURN_LOST);
                             }
                         }
@@ -1639,6 +1775,7 @@ impl Host {
         self.end_process(&sess).await;
         let mut i = sess.inner.lock().await;
         if let Some(mut r) = i.running.take() {
+            self.tell(r.follow.take(), &sess.space, id, Outcome::Stopped);
             if let Some(d) = r.done.take() {
                 let _ = d.send(PromptEnd::Stop("cancelled".into()));
             }
@@ -1653,7 +1790,7 @@ impl Host {
         i.record.state = "ended".into();
         i.record.ended = Some(paths::now_rfc3339());
         sess.space.write_record(&i.record)?;
-        undelivered(&sess.space, &i.record, deleting);
+        undelivered(self, &sess.space, &i.record, deleting);
         i.stopping = false;
         sess.publish(&i);
         let record = i.record.clone();
@@ -1856,7 +1993,7 @@ impl Host {
             i.record.state = "handed_over".into();
             sess.space.write_record(&i.record)?;
             log_note(&space.log_path(id), "handed to its TUI");
-            undelivered(space, &i.record, false);
+            undelivered(self, space, &i.record, false);
             i.open = None;
             i.stopping = false;
             sess.publish(&i);
@@ -2052,6 +2189,7 @@ impl Host {
 
     /// Kill every launcher process, for shutting down. Records stay as they are.
     pub async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         let all: Vec<Arc<Sess>> = self.sessions.lock().unwrap().values().cloned().collect();
         for s in all {
             let mut i = s.inner.lock().await;

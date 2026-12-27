@@ -294,3 +294,14 @@ From [specs/instances.md](specs/instances.md), accepted today.
   ([specs/messages.md](specs/messages.md), Reasoning, has the measurements).
 - **docket does not step in when an agent does not reply.** It sends no reminder and forwards no answer: docket stays out
   of a conversation, and what an agent should do is said in the message and in the skill.
+
+## 2026-12-27, following a message
+
+From [specs/follow.md](specs/follow.md), accepted today, after the test drive.
+
+- **A sender can ask to hear what becomes of the turn its message starts**, with `--follow`: that it ended, failed, was
+  lost or stopped, or waits on an answer. This revises "docket does nothing for an agent that is blocked" of 2026-12-23:
+  I still resolve it, and "Needs you" still shows it, but a bot that asked knows too.
+- **docket still forwards no answer and sends no reminder**, as decided on 2026-12-24. The notice names the command that
+  reads the session.
+- **A follow is for one turn**, not for a session, so turns I drive myself in the same session wake no bot.

@@ -1,10 +1,11 @@
 //! A fake ACP agent for tests (`dk __fake-agent`). It keeps each session's history in a file under
 //! `$DOCKET_STATE_DIR/fake-agent/`, so loading, resuming and forking work across processes.
 //!
-//! What a prompt says decides what it does:
+//! What a prompt says, after the header of a message from another agent, decides what it does:
 //! - `sleep N`: work for N seconds, or until cancelled
 //! - `permission`: ask for permission, then report the chosen option; `permission edit`: the same for an edit,
 //!   with its diff
+//! - `twice`: ask for permission two times in one turn
 //! - `edit`: a tool call with a diff, a location and text output
 //! - `work <file>`: a run of tool calls between two messages, with a thought, a plan and a failed call in it; it
 //!   waits for the file to exist halfway, and then for a permission
@@ -133,6 +134,11 @@ impl Agent {
             .map(|(_, t)| t)
             .collect();
         push(session, "user", text);
+        // A message from another agent says after its header what to do.
+        let text = match text.split_once('\n') {
+            Some((h, t)) if h.starts_with("[docket: message from another agent") => t.trim(),
+            _ => text,
+        };
         if let Some(m) = text.strip_prefix("model ") {
             update(
                 session,
@@ -254,6 +260,25 @@ impl Agent {
             done("w4");
             call("w5", "Write the notes", "completed");
             self.say(session, "all done");
+            respond(id, json!({"stopReason": "end_turn"}));
+            return;
+        }
+        if text == "twice" {
+            for title in ["First", "Second"] {
+                self.next_id += 1;
+                let rid = self.next_id;
+                send(
+                    &json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": {
+                        "sessionId": session,
+                        "toolCall": {"toolCallId": title, "title": title},
+                        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+                    }}),
+                );
+                if self.await_answer(rid).is_none() {
+                    respond(id, json!({"stopReason": "cancelled"}));
+                    return;
+                }
+            }
             respond(id, json!({"stopReason": "end_turn"}));
             return;
         }

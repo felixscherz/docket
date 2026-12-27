@@ -25,6 +25,9 @@ pub struct Message {
     /// The address its header tells the receiver to reply to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// The address told what becomes of the turn this starts (docs/specs/follow.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
     /// What the agent gets, header included.
     pub text: String,
 }
@@ -32,7 +35,11 @@ pub struct Message {
 impl Message {
     /// What a log entry and an attached client get beside the prompt.
     pub fn meta(&self) -> Value {
-        json!({"message_id": self.id, "from": self.from, "reply_to": self.reply_to})
+        let mut v = json!({"message_id": self.id, "from": self.from, "reply_to": self.reply_to});
+        if let Some(f) = &self.follow {
+            v["follow"] = json!(f);
+        }
+        v
     }
 }
 
@@ -55,6 +62,8 @@ pub struct Draft {
     pub sender: Sender,
     pub text: String,
     pub reply_to: Option<String>,
+    /// Whether the sender asks for notices about the turn it starts.
+    pub follow: bool,
 }
 
 impl Draft {
@@ -63,6 +72,7 @@ impl Draft {
             sender: Sender::Docket,
             text,
             reply_to: None,
+            follow: false,
         }
     }
 
@@ -72,6 +82,7 @@ impl Draft {
             id: crate::names::new_id(),
             seq: next_seq(),
             to: address.to_string(),
+            follow: self.follow.then(|| from.clone()),
             from,
             reply_to,
             text: match header {
@@ -87,6 +98,64 @@ pub fn refuses(state: &str) -> bool {
     matches!(state, "error" | "ended" | "handed_over")
 }
 
+/// A session as a header names it.
+fn describe(space: &Space, id: &str) -> String {
+    let project = || {
+        space
+            .project
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|f| one_line(&f.to_string_lossy()))
+            .unwrap_or_default()
+    };
+    match space.kind {
+        Kind::Bot => format!("bot:{}, session {id}", space.name),
+        Kind::Workspace => format!(
+            "session {id} in workspace {} of project {}",
+            space.name,
+            project()
+        ),
+        Kind::Project => format!("session {id} in project {}", project()),
+    }
+}
+
+/// What became of a followed message (docs/specs/follow.md, "Notices").
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    /// The turn ended with this stop reason.
+    Ended(String),
+    Failed(String),
+    Lost,
+    Stopped,
+    /// The session came into this state before the message's turn.
+    Undelivered(String),
+    /// Not an end yet: the turn waits on a request or question.
+    Waits,
+}
+
+/// The text of a notice about a session.
+pub fn notice(space: &Space, id: &str, outcome: &Outcome) -> String {
+    let what = match outcome {
+        Outcome::Ended(r) if r == "end_turn" => "ended its turn".to_string(),
+        Outcome::Ended(r) => format!("ended its turn early: {}", one_line(r)),
+        Outcome::Failed(e) => {
+            let first = e.lines().next().unwrap_or("");
+            format!(
+                "failed: {}",
+                one_line(first).chars().take(200).collect::<String>()
+            )
+        }
+        Outcome::Lost => "was interrupted and its turn is lost".into(),
+        Outcome::Stopped => "was stopped".into(),
+        Outcome::Undelivered(state) => format!("is {state} and did not get your message"),
+        Outcome::Waits => "waits on an answer, which the user sees in docket".into(),
+    };
+    format!(
+        "You follow {}. It {what}. To see what it last said: dk session read {id}",
+        describe(space, id)
+    )
+}
+
 /// The header line (none for a message from me without a reply address), who it is from, and the reply address.
 fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, Option<String>) {
     let (who, from, own) = match sender {
@@ -99,25 +168,8 @@ fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, O
         } => {
             let id = &record.id;
             let address = if *main { space.label() } else { id.clone() };
-            let project = || {
-                space
-                    .project
-                    .as_deref()
-                    .and_then(Path::file_name)
-                    .map(|f| one_line(&f.to_string_lossy()))
-                    .unwrap_or_default()
-            };
-            let who = match space.kind {
-                Kind::Bot => format!("bot:{}, session {id}", space.name),
-                Kind::Workspace => format!(
-                    "session {id} in workspace {} of project {}",
-                    space.name,
-                    project()
-                ),
-                Kind::Project => format!("session {id} in project {}", project()),
-            };
             let own = (!refuses(&record.state)).then(|| address.clone());
-            (who, address, own)
+            (describe(space, id), address, own)
         }
     };
     let reply = reply_to.map(str::to_string).or(own);
@@ -311,6 +363,48 @@ mod tests {
             );
             assert!(line(&gone, Some("bot:po")).contains("to run dk send bot:po "));
         }
+    }
+
+    #[test]
+    fn a_notice_says_what_became_of_the_turn_in_one_line() {
+        let ws = Space {
+            kind: Kind::Workspace,
+            name: "w".into(),
+            dir: "/p/acme/workspaces/w".into(),
+            project: Some("/p/acme".into()),
+        };
+        let text = |o: Outcome| {
+            let t = notice(&ws, "3f9a1c2b7d10", &o);
+            t.strip_prefix("You follow session 3f9a1c2b7d10 in workspace w of project acme. It ")
+                .and_then(|t| {
+                    t.strip_suffix(". To see what it last said: dk session read 3f9a1c2b7d10")
+                })
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(text(Outcome::Ended("end_turn".into())), "ended its turn");
+        assert_eq!(
+            text(Outcome::Ended("refusal".into())),
+            "ended its turn early: refusal"
+        );
+        assert_eq!(
+            text(Outcome::Failed("no\tquota\nmore".into())),
+            "failed: no quota"
+        );
+        assert_eq!(
+            text(Outcome::Failed("é".repeat(300))),
+            format!("failed: {}", "é".repeat(200))
+        );
+        assert_eq!(text(Outcome::Lost), "was interrupted and its turn is lost");
+        assert_eq!(text(Outcome::Stopped), "was stopped");
+        assert_eq!(
+            text(Outcome::Undelivered("ended".into())),
+            "is ended and did not get your message"
+        );
+        assert_eq!(
+            text(Outcome::Waits),
+            "waits on an answer, which the user sees in docket"
+        );
     }
 
     #[test]

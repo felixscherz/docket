@@ -51,8 +51,13 @@ Put large content in a file and name its absolute path in the message.
 3. **End your turn.** The agent's reply starts a new turn of yours. A message cannot arrive while your turn runs, so do
    not sit in `dk session wait` or poll.
 
-An agent that is blocked, for example by a permission request, does not report. The user sees it and resolves it. When you
-wonder about one, look: `dk session ls`, then `dk session read <id>`.
+Add `--follow` to `dk session new --prompt` or `dk send` for work whose end you must not miss. docket then sends you a
+notice when that turn ends, fails or waits on an answer, even when the agent forgets to report. After the notice, run
+the `dk session read <id>` it names before you call the work done: the agent may have said more there than it reported.
+
+An agent that is blocked, for example by a permission request, does not report. The user sees it and resolves it: tell
+them when it is urgent, and do not answer a permission request yourself. When you wonder about an agent you do not
+follow, look: `dk session ls`, then `dk session read <id>`.
 
 ## Reaching the user
 
