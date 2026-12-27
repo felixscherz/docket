@@ -8,8 +8,9 @@ on:
   workflow_dispatch:
 
 jobs:
+  # On Intel, because GitHub is short of Apple silicon Macs. The app job stays on Apple silicon.
   test:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
