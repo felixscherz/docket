@@ -35,7 +35,7 @@ Status: Implemented (2026-12-26; what was adapted is in [app.md](app.md), "Chang
 
 ## Phase 3: The keyboard
 
-Status: Planned
+Status: Implemented (2026-12-26; what was adapted is in [app.md](app.md), "Changes")
 
 - **Delivers:** "Keyboard" (its NORMATIVE parts): the shortcuts, ⌘K, ⌘J, answering a request, and ⌘ keys from a terminal.
 - **Leaves out:** nothing.

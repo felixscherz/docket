@@ -2,7 +2,6 @@
 
 What the app's tests cannot reach, since macOS offers no other way ([docs/specs/app.md](../docs/specs/app.md),
 "How it is verified"). Go through it after a change to the app, on the app installed with `scripts/install-app.sh`.
-Phase 3 adds shortcuts to it.
 
 Agents in a session of docket: never install into `~/Applications` or `$CARGO_HOME/bin`. Install into a scratch folder
 (`--app-dir`, `--bin-dir`), and start the app there with `open -n <app> --env DOCKET_STATE_DIR=<folder>/state
@@ -16,7 +15,7 @@ A click in the Dock cannot be made from a script.
 2. Start a session with a real harness: it finds the same harnesses as one started from a terminal.
 3. Open a terminal in the page and type in it.
 4. Close the window with its red button: the app stays in the Dock. Click it there: the window comes back.
-5. ⌘W (Window › Close Window) does the same.
+5. ⌘⇧W (File › Close Window) does the same.
 6. Quit with ⌘Q while the session works: `dk serve` and the session go on. Open docket again: it connects, and the
    session is still there.
 7. `dk serve stop` while the app is open: the banner says "dk serve stopped." with "Start"; nothing restarts it.
@@ -63,3 +62,20 @@ answered for `dev.docket.app` yet.
 10. Name an older `dk` by its path in a `__notify` handler of `config.toml` and open docket: the banner says so.
 11. Install again with `scripts/install-app.sh` from a changed build and open it: notifications still come, without a
     new question.
+
+## Phase 3: the keyboard
+
+What the commands do is tested in the page (`docket-web/e2e/tests/keyboard.spec.js`), and that each shortcut finds its
+menu item in `every_shortcut_reaches_its_menu_item`, on a US keyboard. Here it is whether the keys get from the web view
+to the menu. Have two sessions wait first, one with a permission request and one with a question.
+
+1. Click into a terminal tab and press each: ⌘1 to ⌘9, ⌘0, ⌘⇧[ and ⌘⇧], ⌘K, ⌘J, ⌘T, ⌘⇧T, ⌘W. Each does what the menu
+   says, once, and nothing is typed in the shell. Go back to the terminal with ⌘1 to ⌘9: it takes what I type.
+2. In the terminal, ⌘C copies a selection, ⌘V pastes, and Ctrl+C, Ctrl+D and Option keys reach the shell.
+3. The same shortcuts from a chat's text box with text in it: the text stays.
+4. On my own keyboard layout, ⌘⇧[ and ⌘⇧] are where the menu "Go" shows them, and work.
+5. From the terminal, without the mouse: ⌘J to the permission request, an arrow key, Enter; ⌘J to the question, Tab
+   through its fields to "Answer", Enter; ⌘T, Tab to "Start session", Enter; ⌘W.
+6. ⌘W with no tab left closes the window; ⌘K then brings it back with "Go to". ⌘⇧W closes it with tabs open, and they
+   are there when it is back.
+7. Click the notification of a waiting session: the arrow keys and Enter answer it at once.

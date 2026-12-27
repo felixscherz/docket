@@ -1,6 +1,6 @@
 # The app: docket on the Mac
 
-Status: Accepted
+Status: Implemented
 Date: 2026-12-23
 
 A Mac app that shows docket's GUI in a window of its own, brings me to what needs me from a notification, and
@@ -299,3 +299,26 @@ These change when the part is built:
     replaced, so `osascript` showed them. A new configuration now has `dk __notify`, which is the daemon's own `dk`
     (messages.md, "Finding `dk`"). For an earlier one, the app says in the page's banner which other `dk` its handlers
     run; it does not change the configuration.
+- 2026-12-26, phase 3 ([app-phases.md](app-phases.md)). What the spec left open, and adaptations, none of which changes
+  the design:
+  - **The menu.** "File" has New Session, New Terminal, Close Tab and Close Window; "Go" has the rest. An item calls
+    `window.docketApp.commands.<name>()`, one function per command. A command brings a closed window back, except ⌘W and
+    ⌘⇧W, which do nothing then. `closeTab()` answers whether there was a tab, and the app closes the window when there
+    was none, or when the window shows the app's own page.
+  - **"Go to"** finds by words in the path (`proj › w › 3f9a`), names that start with the text first. A bot stands for
+    its main session; choosing one that has none starts it.
+  - **⌘T and ⌘⇧T without a space**, as in "Needs you" and the office, ask for one first, in the same list. ⌘T opens the
+    form "New session" over the page.
+  - **⌘J** goes to the entry after the last one, and round. In a chat that waits it focuses the request, and from the
+    request it goes on. A `notify` event is an entry of "Needs you", so ⌘J focuses it there, where Tab reaches
+    "Dismiss". When nothing waits, "Needs you" opens and says so.
+  - **The focus.** A request's card has it first, with no option chosen; the arrows go through the options and round.
+    For a form too it is the card, not the first field, since Enter in a field answers. After an answer it stays on the
+    closed card, from where Tab reaches the text box. Any other command that shows a chat focuses its text box, and one
+    that shows a terminal the terminal; a click with the mouse moves no focus.
+  - **⌘⇧[ and ⌘⇧]** go round at the ends.
+  - **While the page asks something** ("Delete workspace?"), the commands do nothing. ⌘W closes "Go to" and "New session"
+    first.
+  - **Tab in WebKit** skips checkboxes and lists as well as buttons, so these get `tabindex="0"` too.
+  - **Tests.** `docket-app __shortcuts` presses every shortcut on the app's menu, without a window, and prints the items
+    it reached. That the web view passes a key on to the menu, from a terminal too, is in `docket-app/CHECKLIST.md`.

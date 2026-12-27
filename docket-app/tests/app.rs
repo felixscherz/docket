@@ -355,3 +355,27 @@ fn a_stop_names_the_sessions_that_are_working_or_waiting() {
         "{v}"
     );
 }
+
+/// Every shortcut is an item of the menu that macOS finds for its keys, `⌘⇧[` too, whose key types `{`.
+#[test]
+fn every_shortcut_reaches_its_menu_item() {
+    let d = Docket::new();
+    let o = d.command(&app_bin(), &["__shortcuts"], &[]);
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let lines: Vec<Value> = out
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let of = |what: &str| -> Vec<String> {
+        let ids = lines.iter().filter_map(|l| l[what].as_str());
+        ids.map(String::from).collect()
+    };
+    let all: Vec<String> = docket_app::FILE
+        .iter()
+        .chain(docket_app::GO)
+        .map(|s| s.id.to_string())
+        .collect();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(of("pressed"), all, "{out}{err}");
+    assert_eq!(of("chosen"), all, "{out}{err}");
+}

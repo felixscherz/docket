@@ -204,6 +204,8 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
   `rid` and the option's ID or the answer as JSON (`session_answer` takes an optional `rid` and refuses with
   `that request was already answered` when a later request is open by then). When the request is resolved by anyone else, the card closes with "answered by <by>" and
   my answer is not sent; when my answer arrives after another one, the core's error is shown on the card.
+- **The keyboard.** The Mac app's shortcuts call the page's commands, and a request can be answered with the arrow keys,
+  Enter and Tab ([app.md](app.md), "Keyboard"). In the browser only "Go to" has a key, ⌘K.
 - NORMATIVE. **Needs you.** A view that lists every session whose `activity` is `waiting`, whoever started it, with its
   space, the request and the bot that started it, if one did, and every `notify` event received while the page is
   open, newest first.
@@ -327,7 +329,8 @@ The spikes' operations
   the model and harness in the chat, the harness list and its launcher, the project tab, creating a workspace, and
   a new and a forked bot session (`docket-web/e2e/tests/test-drive.spec.js`); "Done" on an idle, a waiting and a
   working session, and none on a bot's main session (`docket-web/e2e/tests/done.spec.js`); the workspace tab,
-  "Add repositories", "Delete workspace", "Add repository" and "New bot" (`docket-web/e2e/tests/operations.spec.js`). Node is needed only for these.
+  "Add repositories", "Delete workspace", "Add repository" and "New bot" (`docket-web/e2e/tests/operations.spec.js`); the commands
+  and answering with the keyboard (`docket-web/e2e/tests/keyboard.spec.js`). Node is needed only for these.
 - The chat's tool call details, permission diffs, stop reasons and slash commands: Playwright tests
   (`docket-web/e2e/tests/chat-acp.spec.js`) with the fake agent, which reports two commands on `session/new` and
   has the prompts `edit`, `permission edit`, `work <file>` (a run of tool calls) and `stop <reason>`.

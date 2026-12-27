@@ -331,6 +331,118 @@ pub fn navigation(url: &str, page: &str, key: &str) -> Nav {
     }
 }
 
+/// What a shortcut does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    /// A command of docket's page, as called there: `window.docketApp.commands.<this>`.
+    Page(&'static str),
+    /// The page's `closeTab()`; without a tab, or without docket's page, the window closes.
+    CloseTab,
+    CloseWindow,
+}
+
+/// A shortcut: an item of the menu (docs/specs/app.md, "Keyboard").
+#[derive(Debug, Clone, Copy)]
+pub struct Shortcut {
+    /// The item's identifier.
+    pub id: &'static str,
+    pub label: &'static str,
+    /// As Tauri reads it: `Cmd+`, perhaps `Shift+`, and the key.
+    pub keys: &'static str,
+    pub does: Does,
+    /// A line of the menu comes before it.
+    pub apart: bool,
+}
+
+const fn item(
+    id: &'static str,
+    label: &'static str,
+    keys: &'static str,
+    does: Does,
+    apart: bool,
+) -> Shortcut {
+    Shortcut {
+        id,
+        label,
+        keys,
+        does,
+        apart,
+    }
+}
+
+/// The menu "File".
+pub const FILE: &[Shortcut] = &[
+    item(
+        "new_session",
+        "New Session…",
+        "Cmd+T",
+        Does::Page("newSession()"),
+        false,
+    ),
+    item(
+        "new_terminal",
+        "New Terminal",
+        "Cmd+Shift+T",
+        Does::Page("newTerminal()"),
+        false,
+    ),
+    item("close_tab", "Close Tab", "Cmd+W", Does::CloseTab, true),
+    item(
+        "close_window",
+        "Close Window",
+        "Cmd+Shift+W",
+        Does::CloseWindow,
+        false,
+    ),
+];
+
+/// The menu "Go".
+pub const GO: &[Shortcut] = &[
+    item("go_to", "Go to…", "Cmd+K", Does::Page("goTo()"), false),
+    item(
+        "next",
+        "Next That Needs You",
+        "Cmd+J",
+        Does::Page("next()"),
+        false,
+    ),
+    item("needs", "Needs You", "Cmd+0", Does::Page("needs()"), false),
+    item(
+        "left",
+        "Tab to the Left",
+        "Cmd+Shift+[",
+        Does::Page("left()"),
+        true,
+    ),
+    item(
+        "right",
+        "Tab to the Right",
+        "Cmd+Shift+]",
+        Does::Page("right()"),
+        false,
+    ),
+    item("tab_1", "Tab 1", "Cmd+1", Does::Page("tab(1)"), true),
+    item("tab_2", "Tab 2", "Cmd+2", Does::Page("tab(2)"), false),
+    item("tab_3", "Tab 3", "Cmd+3", Does::Page("tab(3)"), false),
+    item("tab_4", "Tab 4", "Cmd+4", Does::Page("tab(4)"), false),
+    item("tab_5", "Tab 5", "Cmd+5", Does::Page("tab(5)"), false),
+    item("tab_6", "Tab 6", "Cmd+6", Does::Page("tab(6)"), false),
+    item("tab_7", "Tab 7", "Cmd+7", Does::Page("tab(7)"), false),
+    item("tab_8", "Tab 8", "Cmd+8", Does::Page("tab(8)"), false),
+    item(
+        "last_tab",
+        "Last Tab",
+        "Cmd+9",
+        Does::Page("lastTab()"),
+        false,
+    ),
+];
+
+/// The shortcut of a menu item.
+pub fn shortcut(id: &str) -> Option<&'static Shortcut> {
+    FILE.iter().chain(GO).find(|s| s.id == id)
+}
+
 /// Compare in constant time.
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
@@ -443,6 +555,24 @@ mod tests {
         assert_eq!(p("/a/dk notify x"), None);
         assert_eq!(p("say hello"), None);
         assert_eq!(p(""), None);
+    }
+
+    #[test]
+    fn every_shortcut_uses_cmd_and_calls_a_command_the_page_has() {
+        let page = include_str!("../../docket-web/web/app.js");
+        let mut seen = std::collections::HashSet::new();
+        for s in FILE.iter().chain(GO) {
+            assert!(s.keys.starts_with("Cmd+"), "{s:?}");
+            assert!(seen.insert(s.keys) && seen.insert(s.id), "{s:?} is double");
+            assert_eq!(shortcut(s.id).map(|x| x.keys), Some(s.keys));
+            let call = match s.does {
+                Does::Page(c) => c,
+                Does::CloseTab => "closeTab()",
+                Does::CloseWindow => continue,
+            };
+            let name = call.split_once('(').unwrap().0;
+            assert!(page.contains(&format!("{name}: command(")), "{name}");
+        }
     }
 
     #[test]
