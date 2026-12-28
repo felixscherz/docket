@@ -128,8 +128,8 @@ bots = ["/home/me/.docket/bots/po"]    # the inventory, as before
 - **A name I type is made a valid one**: lower-cased, each run of characters the slug pattern of spaces.md does not
   allow becomes `-`, and `-` at either end is dropped. `Product Owner` makes `product-owner`, and the command prints
   the name it used. Only that name is stored. When nothing valid is left, it is refused.
-- They only say where new ones go. docket does not search these folders: a new bot or project is added to `bots` or
-  `projects` unless an entry matches it already. Changing them moves nothing and loses nothing.
+- They only say where new ones go. docket loads nothing from these folders by itself: a new bot or project is added to `bots` or
+  `projects` unless an entry matches it already. The GUI offers to add the bots it finds in `bots_dir` (see "The GUI"). Changing them moves nothing and loses nothing.
 - A user configuration that docket writes itself holds both as comments, with their defaults.
 
 ### Creating a bot (NORMATIVE)
@@ -234,6 +234,9 @@ that clone out instead and says so.
 - `project_add`: `path`, and `no_repo`. It replaces `init`; `dk init` sends it.
 - The `watch` snapshot gets `new_in: {"bots": <folder>, "projects": <folder>}`, absolute, or `null` for a setting
   that is not usable, so the page can show where a new one goes.
+- The `watch` snapshot gets `found_bots: [{"name": <name>, "path": <folder>}]`, sorted by name: the folders directly in
+  `bots_dir` with a usable `bot.toml` that no `bots` entry matches. A bot whose name the inventory has already is left
+  out, since adding it would put both in conflict.
 
 ### The GUI
 
@@ -246,7 +249,10 @@ that clone out instead and says so.
 - NORMATIVE. A failure shows in the form, which keeps what I typed. When the project was made and a clone failed, the
   form gives way to the project tab with the error, where each repository that is not cloned has "Clone"
   (`repo_clone`).
-- With no bots or no projects, the sidebar offers these forms instead of naming a command.
+- NORMATIVE. **Bots that are not added.** The bots in `found_bots` are listed under Bots, each with "Add", which sends
+  `bot_add`. The list is unfolded when no bot is in the inventory and folded to one line otherwise. Nothing is added
+  without a click, so a bot I took out with `dk bot rm` does not come back by itself.
+- With no bots, found ones included, or no projects, the sidebar offers these forms instead of naming a command.
 - After creating, the page opens the new project's tab, or shows the new bot with its "Start".
 
 ```
@@ -308,6 +314,9 @@ forms are tested with Playwright.
 
 ## Changes
 
+- 2026-12-27, approved by me and implemented: the sidebar offers the bots in `bots_dir` that are not in the inventory,
+  with `found_bots` in the snapshot. With a configuration that did not list them, the page said "No bots yet" while
+  three bots were in `~/.docket/bots`.
 - 2026-12-23, with [instances.md](instances.md): in a development build the defaults of `bots_dir` and `projects_dir` are
   in its instance.
 - 2026-12-23, implemented. Adaptations and gaps settled while building:

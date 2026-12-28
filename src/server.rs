@@ -1620,13 +1620,19 @@ async fn snapshot(host: &Arc<Host>) -> Value {
     let cfg = match user() {
         Ok(c) => c,
         Err(e) => {
-            return json!({"bots": [], "projects": [], "new_in": {"bots": null, "projects": null},
+            return json!({"bots": [], "found_bots": [], "projects": [], "new_in": {"bots": null, "projects": null},
                 "error": format!("{e:#}")})
         }
     };
     let ids = host::session_ids(&cfg);
     let mut bots = Vec::new();
-    for b in inventory::bots(&cfg) {
+    let listed = inventory::bots(&cfg);
+    // Bots in `bots_dir` that are not in the inventory, for the page to offer (docs/specs/onboarding.md).
+    let found_bots: Vec<Value> = inventory::found_bots(&cfg, &listed)
+        .into_iter()
+        .map(|(name, path)| json!({"name": name, "path": path}))
+        .collect();
+    for b in listed {
         // A bot that is not available has the default icon of its folder's name (docs/specs/icons.md).
         let icon = match &b.status {
             BotStatus::Ok(c) => icon::resolve(&b.path, icon::Owner::Bot, &c.name, c.icon.as_ref()),
@@ -1685,7 +1691,7 @@ async fn snapshot(host: &Arc<Host>) -> Value {
     // Where new ones go, `null` for a setting that cannot be used (docs/specs/onboarding.md).
     let new_in = json!({"bots": cfg.new_in(config::NewIn::Bots).ok(),
         "projects": cfg.new_in(config::NewIn::Projects).ok()});
-    json!({"bots": bots, "projects": projects, "new_in": new_in})
+    json!({"bots": bots, "found_bots": found_bots, "projects": projects, "new_in": new_in})
 }
 
 /// What an attached client gets for a push; nothing for a prompt it sent itself.

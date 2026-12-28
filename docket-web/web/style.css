@@ -68,6 +68,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
   font-size: 12px; font-weight: 700;
 }
 .mini { font-size: 12px; padding: 0 7px; }
+.found summary { padding: 4px 8px; color: var(--dim); font-size: 12px; cursor: pointer; }
+.found .name { color: var(--dim); }
 .row .asking { font-size: 12px; }
 .side form { margin: 4px 8px 8px 22px; display: grid; gap: 6px; }
 .side textarea, .side input {

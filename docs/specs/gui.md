@@ -102,7 +102,8 @@ A new streaming operation on the socket, and a CLI command over it.
   }
   ```
 
-  The snapshot also has `new_in`, where new bots and projects go ([onboarding.md](onboarding.md)).
+  The snapshot also has `new_in`, where new bots and projects go, and `found_bots`, the bots there that are not in the
+  inventory ([onboarding.md](onboarding.md)).
   `ICON` is the resolved icon ([icons.md](icons.md)). `SESSION` is the object the `session_ls` operation gives for a session (`id`, `handle`, `harness`, `started_by`,
   `state`, `activity`, `space`, `main`, `model`, `launcher`), plus `request`: the open request as
   `{"rid", "method", "params"}`, or `null`. `model` is the model the session's agent last reported, as
@@ -260,7 +261,8 @@ Every operation of the core, and where it is in the GUI.
 | `icon_set` | `dk bot icon`, `dk project icon` with flags | no: from the CLI for now |
 | `bot_new` | `dk bot new` | "New bot" under Bots: a name and a role; another folder, a project and a harness under "More" ([onboarding.md](onboarding.md)) |
 | `project_new` | `dk project new` | "New project" under Projects, from git URLs, over `/api/stream` |
-| `bot_add`, `bot_rm`, `bot_ls` | `dk bot add/rm/ls` | no: rare, and `bot_rm` is better done where its folder is |
+| `bot_add` | `dk bot add` | "Add" under Bots, on a bot found in `bots_dir` ([onboarding.md](onboarding.md)); from another folder only from the CLI |
+| `bot_rm`, `bot_ls` | `dk bot rm/ls` | no: rare, and `bot_rm` is better done where its folder is |
 | `project_ls` | `dk project ls` | the sidebar (from `watch`) |
 | `project_show` | `dk project show` | the project tab |
 | `project_add` | `dk project add`, `dk init` | "New project" under Projects, from a folder |
@@ -350,6 +352,8 @@ None for this build.
 
 ## Changes
 
+- 2026-12-27, with [onboarding.md](onboarding.md), approved by me and implemented: the sidebar offers the bots in
+  `bots_dir` that are not in the inventory, with `found_bots` in the snapshot and `bot_add` behind "Add".
 - 2026-12-23, with [instances.md](instances.md): `dk-web` reaches the daemon at `DOCKET_SOCKET`, and is refused only in
   a session of that docket. The cookie is named after the port, so two dockets do not log each other out. A development
   build takes a free port, and the page of a development instance names it in its title and in a bar at the top.

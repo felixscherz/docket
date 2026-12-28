@@ -178,6 +178,34 @@ pub fn bots(cfg: &UserConfig) -> Vec<BotEntry> {
     out
 }
 
+/// Bots in `bots_dir` that no entry matches, by name and folder: ones I can add (docs/specs/onboarding.md). A folder
+/// whose `bot.toml` cannot be used is left out, and so is a bot whose name the inventory, `listed`, has already.
+pub fn found_bots(cfg: &UserConfig, listed: &[BotEntry]) -> Vec<(String, PathBuf)> {
+    let Ok(parent) = cfg.new_in(config::NewIn::Bots) else {
+        return Vec::new();
+    };
+    let Ok(rd) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let taken = |name: &str| {
+        listed.iter().any(|b| match &b.status {
+            BotStatus::Ok(c) => c.name == name,
+            BotStatus::Conflict(_) => config::load_bot(&b.path).is_ok_and(|c| c.name == name),
+            BotStatus::Unavailable(_) => false,
+        })
+    };
+    let mut out: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .map(|e| absolute(Path::new("/"), &e.path()))
+        .filter(|dir| !listed.iter().any(|b| b.path == *dir))
+        .filter(|dir| dir.join("bot.toml").is_file() && instance::outside(dir).is_none())
+        .filter_map(|dir| Some((config::load_bot(&dir).ok()?.name, dir)))
+        .filter(|(name, _)| crate::names::check_name("bot name", name).is_ok() && !taken(name))
+        .collect();
+    out.sort();
+    out
+}
+
 /// The available bot with this name.
 pub fn find_bot(cfg: &UserConfig, name: &str) -> Result<(PathBuf, BotConfig)> {
     let all = bots(cfg);

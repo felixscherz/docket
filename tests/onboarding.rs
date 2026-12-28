@@ -509,21 +509,65 @@ fn a_repository_name_is_made_valid_but_a_given_one_is_checked() {
     assert!(toml_of(&p)["repos"].get("MyApp").is_none());
 }
 
+/// A key of the first snapshot `dk watch` prints.
+fn snapshot(e: &Env, key: &str) -> serde_json::Value {
+    let mut c = e.spawn_dk(&e.root(), &["watch"]);
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(c.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    c.kill().unwrap();
+    c.wait().unwrap();
+    serde_json::from_str::<serde_json::Value>(&line).unwrap()["snapshot"][key].clone()
+}
+
+#[test]
+fn the_snapshot_names_bots_that_are_not_in_the_inventory() {
+    let e = Env::serving_installed();
+    let bots = home(&e).join(".docket/bots");
+    assert_eq!(snapshot(&e, "found_bots"), serde_json::json!([]));
+    e.dk(&["bot", "new", "listed"]).ok();
+    let make = |folder: &str, toml: &str| {
+        std::fs::create_dir_all(bots.join(folder)).unwrap();
+        std::fs::write(bots.join(folder).join("bot.toml"), toml).unwrap();
+    };
+    make("po", "name = \"po\"\n");
+    make("ada", "name = \"ada\"\n");
+    // Not offered: a broken bot.toml, a name that is not valid or already taken, and a folder without bot.toml.
+    make("broken", "name = ");
+    make("odd", "name = \"Not Valid\"\n");
+    make("twin", "name = \"listed\"\n");
+    std::fs::create_dir_all(bots.join("empty")).unwrap();
+    let cfg = read(e.config_path());
+    let found = |name: &str| serde_json::json!({"name": name, "path": bots.join(name)});
+    assert_eq!(
+        snapshot(&e, "found_bots"),
+        serde_json::json!([found("ada"), found("po")])
+    );
+    // Looking adds nothing.
+    assert_eq!(read(e.config_path()), cfg);
+    e.dk(&["bot", "add", bots.join("po").to_str().unwrap()])
+        .ok();
+    assert_eq!(
+        snapshot(&e, "found_bots"),
+        serde_json::json!([found("ada")])
+    );
+    // A bot taken out of the inventory is found again, not loaded.
+    e.dk(&["bot", "rm", "po"]).ok();
+    assert_eq!(
+        snapshot(&e, "found_bots"),
+        serde_json::json!([found("ada"), found("po")])
+    );
+    e.write_config(&format!("bots_dir = \"rel\"\n{cfg}"));
+    assert_eq!(snapshot(&e, "found_bots"), serde_json::json!([]));
+}
+
 #[test]
 fn the_snapshot_says_where_new_ones_go() {
     let e = Env::serving_installed();
-    let first = |e: &Env| {
-        let mut c = e.spawn_dk(&e.root(), &["watch"]);
-        let mut line = String::new();
-        std::io::BufRead::read_line(
-            &mut std::io::BufReader::new(c.stdout.take().unwrap()),
-            &mut line,
-        )
-        .unwrap();
-        c.kill().unwrap();
-        c.wait().unwrap();
-        serde_json::from_str::<serde_json::Value>(&line).unwrap()["snapshot"]["new_in"].clone()
-    };
+    let first = |e: &Env| snapshot(e, "new_in");
     let h = home(&e);
     assert_eq!(
         first(&e),
