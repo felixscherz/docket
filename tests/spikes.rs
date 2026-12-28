@@ -122,6 +122,39 @@ fn pr_ls_polls_gh_for_the_worktree_branch_and_emits_changes() {
     assert_eq!(prs[1]["space"]["name"], "feat");
 }
 
+/// A project keeps the `prs.json` of the last docket that polled it, which can be days old.
+#[test]
+fn adding_a_project_polls_its_workspaces_at_once() {
+    let e = env_with_fakes();
+    let ws = workspace(&e, "gh");
+    let p = e.root().join("proj");
+    std::fs::write(e.root().join("gh-out.json"), gh_pr("OPEN").to_string()).unwrap();
+    e.dk_in(&ws, &["pr", "ls", "feat", "--refresh"]).ok();
+    std::fs::write(e.root().join("gh-out.json"), gh_pr("MERGED").to_string()).unwrap();
+    let saved = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(ws.join(".docket/prs.json")).unwrap())
+            .unwrap()
+    };
+    let state = || saved()["repos"]["app"]["prs"][0]["state"].clone();
+    // The poller's first round, 2 s after the start, finds polling off and waits 60 s, so it is not what polls below.
+    std::thread::sleep(Duration::from_secs(3));
+
+    // With polling off, adding the project asks no forge.
+    e.write_config("bots = []\nprojects = []\n[forge]\ninterval = 0\n");
+    e.dk(&["project", "add", p.to_str().unwrap()]).ok();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(state(), "open");
+
+    e.write_config("bots = []\nprojects = []\n[forge]\ninterval = 3600\n");
+    e.dk(&["project", "add", p.to_str().unwrap()]).ok();
+    // Well before the poller's next round.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while state() != "merged" {
+        assert!(Instant::now() < deadline, "the project was not polled");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn pr_ls_reports_a_failing_cli_per_repository() {
     let e = env_with_fakes();

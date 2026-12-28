@@ -233,7 +233,9 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         Request::Ping => data("pong"),
         Request::ProjectAdd { path, no_repo } => {
             let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(&path));
-            data(crate::project::add(&dir, no_repo).await?)
+            let added = crate::project::add(&dir, no_repo).await?;
+            crate::forge::poll_added(&dir);
+            data(added)
         }
         Request::RepoAdd {
             sources,

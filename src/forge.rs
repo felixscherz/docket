@@ -26,20 +26,42 @@ pub async fn poller() {
     // Let dk serve finish starting before the first round.
     tokio::time::sleep(Duration::from_secs(2)).await;
     loop {
-        let interval = config::load_user()
-            .ok()
-            .and_then(|c| c.forge.interval)
-            .unwrap_or(DEFAULT_INTERVAL);
+        let interval = interval();
         if interval > 0 {
-            for sp in active_workspaces() {
-                if let Err(e) = poll(&sp).await {
-                    paths::log(&format!("polling PRs of {}: {e:#}", sp.label()));
-                }
-            }
+            poll_all(active_workspaces()).await;
         }
         let wait = if interval == 0 { 60 } else { interval };
         tokio::time::sleep(Duration::from_secs(wait)).await;
     }
+}
+
+/// Seconds between rounds, 0 when polling is off.
+fn interval() -> u64 {
+    config::load_user()
+        .ok()
+        .and_then(|c| c.forge.interval)
+        .unwrap_or(DEFAULT_INTERVAL)
+}
+
+async fn poll_all(spaces: Vec<Space>) {
+    for sp in spaces {
+        if let Err(e) = poll(&sp).await {
+            paths::log(&format!("polling PRs of {}: {e:#}", sp.label()));
+        }
+    }
+}
+
+/// Poll a project that was just added, without waiting for the next round: its workspaces may hold a `prs.json` from
+/// when a docket last polled them, days ago, which shows until then.
+pub fn poll_added(project: &Path) {
+    if interval() == 0 {
+        return;
+    }
+    let spaces = space::project_workspaces(project)
+        .into_iter()
+        .filter(|s| polled(&s.state()))
+        .collect();
+    tokio::spawn(poll_all(spaces));
 }
 
 fn active_workspaces() -> Vec<Space> {
