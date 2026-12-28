@@ -20,6 +20,7 @@ each one is a sandbox, and how its agent is launched inside it (opencode in a co
   bots get sandboxing for free, which argues for bots and workspaces sharing one mechanism (3).
 - **Credentials and network**: what goes into the sandbox, and what stays outside (glovebox kept credentials outside).
 - Prior art: glovebox, Dagger container-use.
+- An agent in a workspace could take a screenshot of the whole screen ([feedback.md](feedback.md), 2026-12-24).
 
 ## 2. Several machines
 
