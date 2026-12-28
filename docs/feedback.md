@@ -36,6 +36,7 @@ workspaces, and the agent of the app-phase-1 workspace reporting back. Items tha
 
 `dk send` prints only the session id of the recipient. The app-phase-1 agent expected something like
 "sent to bot:docket-tech-lead (session …)", and had to guess that a bare id meant the message had gone through.
+Fixed in #27: it also says where the message went, on stderr.
 
 Messages cross. The agent's "still waiting for your answer" arrived after the tech lead bot's answer
 had already reached it, when it was already building. Nothing in a message says what its sender had seen when it
@@ -47,7 +48,8 @@ A bot is not told when a session it started ends its turn. The app-phase-1 agent
 own chat and not to the bot that started it, and that summary held the one thing the agent had not reported: it had
 taken a screenshot of my whole screen. The tech lead bot saw it only by reading the session with `dk session read`.
 A direction worth looking at, not decided: a general way for a bot to opt in to a callback when another session ends
-a turn, rather than docket wiring in a message to the bot that started it.
+a turn, rather than docket wiring in a message to the bot that started it. Fixed in #28 by `--follow`, with which
+the sender opts in to a notice when the turn ends.
 
 Nothing wakes a bot when CI finishes. The macOS run on app-phase-1 passed after the agent had gone idle, and nobody
 was told. This waits on triggers from outside events.
@@ -58,11 +60,12 @@ harness, not of docket, but it bears on sandboxing through the workspace.
 ### CLI
 
 `dk ws show <slug>` run outside a project folder fails with "no project", even when the slug is unique across all
-projects. The tech lead bot expected it to find the workspace.
+projects. The tech lead bot expected it to find the workspace. Fixed in #27 for `dk ws show`; the other `dk ws`
+commands, such as `dk ws rm`, still need a project.
 
 `dk session new --prompt -` sends a literal "-" as the prompt, while `dk send ... -` reads the text from stdin. The
 help for `--prompt` says it works "as dk send does", so the tech lead bot expected it to read
-stdin too.
+stdin too. Fixed in #27, for `dk bot start` too.
 
 ### The app
 
@@ -77,4 +80,6 @@ and `dk` in a terminal use different state folders, and so different dockets. It
 
 Reported by the app-phase-1 agent. A full `cargo test --workspace`, run while another build ran in parallel, gave 11
 failures of "launcher did not create a session within 120 seconds", in the `project_sessions` and `setup` tests.
-Run again alone, they passed. The timeouts are too tight for a machine under load.
+Run again alone, they passed. The timeouts are too tight for a machine under load. Partly fixed in #27: a session
+has 60 seconds instead of 6 to start in the tests, but the 120-second failures, which come from docket's own
+limit, were not reproduced.
