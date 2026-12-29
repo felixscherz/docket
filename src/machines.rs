@@ -867,7 +867,7 @@ pub async fn route(
         }
     };
     // A stream that ends by itself, as `attach` does with its session, is no failure while the link is up.
-    if !answered && !(open_ended && linked(name)) {
+    if !answered && !(open_ended && answers(name).await) {
         let l = failure(
             &op,
             &format!("lost the connection to {name}; the request may have run"),
@@ -877,11 +877,19 @@ pub async fn route(
     Ok(())
 }
 
-fn linked(name: &str) -> bool {
-    known()
-        .dialled
-        .get(name)
-        .is_some_and(|m| m.opener.is_some())
+/// Whether a machine still answers. A stream can end before this daemon has noted that its link did, so this asks.
+async fn answers(name: &str) -> bool {
+    let ask = async {
+        let mut s = open(name).await.ok()?.compat();
+        let ping = Request::Ping.to_line(&Ctx::default());
+        s.write_all(format!("{ping}\n").as_bytes()).await.ok()?;
+        s.flush().await.ok()?;
+        let mut line = String::new();
+        BufReader::new(s).read_line(&mut line).await.ok()?;
+        (!line.is_empty()).then_some(())
+    };
+    let ask = tokio::time::timeout(paths::timeout(10), ask);
+    ask.await.is_ok_and(|a| a.is_some())
 }
 
 /// An address without this machine's name; one on another machine is refused for `what`.

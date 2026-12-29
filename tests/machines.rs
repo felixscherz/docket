@@ -633,3 +633,29 @@ fn the_far_end_needs_a_daemon() {
     let e = Env::new();
     fails_with(&e.dk(&["__link"]), "dk serve is not running");
 }
+
+/// A stream that ends because the other side is done is not a lost connection.
+#[test]
+fn a_stream_that_ends_by_itself_is_no_lost_connection() {
+    let (laptop, server) = two();
+    server.project("app", &[]);
+    let t = raw(
+        &laptop,
+        json!({"op": "term_new", "space": "project:app", "on": "server"}),
+    );
+    let id = t[0]["data"]["id"].as_str().unwrap().to_string();
+    let mut s = UnixStream::connect(laptop.root().join("state/dk.sock")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    for line in [
+        json!({"op": "term_attach", "id": id, "on": "server"}),
+        json!({"type": "input", "data": "exit 3\n"}),
+    ] {
+        s.write_all(format!("{line}\n").as_bytes()).unwrap();
+    }
+    let last: Value = BufReader::new(s)
+        .lines()
+        .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
+        .last()
+        .unwrap();
+    assert_eq!((&last["type"], &last["code"]), (&json!("exit"), &json!(3)));
+}
