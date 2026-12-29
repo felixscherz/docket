@@ -22,7 +22,7 @@ socket to reach further than one machine, and names that say which machine is me
 
 Goals:
 
-- I see the work on all my machines in one window, organized by project, with one "Needs you".
+- I see the work on all my machines in one window, each machine with its bots and projects, and one "Needs you".
 - Whatever I can do in the page or with `dk` here, I can do on a linked machine: chats, terminals, new workspaces.
 - A bot on one machine sees the bots, workspaces and sessions of another and exchanges messages with them.
 - A machine that is away costs nothing: the rest works, and messages to it wait.
@@ -66,6 +66,9 @@ Non-goals:
   terminals and later operations work across machines without code of their own.
 - **A name belongs to its machine**, not to a list of nicknames on each. `bot:po@laptop` then means the same everywhere,
   and an address can be passed on in a message.
+- **Everything belongs to a machine, and nothing is merged by name.** `docket` on the laptop and `docket` on `server` are
+  two projects, with their own clones, settings and workspaces, and either may have a workspace `fix-login`. So the
+  machine is part of the name, in the page as in `dk`. Work is organized by machine first, then by project.
 - **Messages wait, other requests do not.** A message is meant to arrive when it can. A `dk ws rm` that runs hours later,
   when a machine comes back, would be a surprise.
 
@@ -81,8 +84,8 @@ Non-goals:
 - **AHP between machines.** It covers sessions and terminals of one host per connection, not projects, workspaces, bots
   or messages. It stays the plan for other clients; this is between dockets.
 - **`dk` running `ssh server dk …` itself.** A bot can do that today. No view, no messages back, a new login each time.
-- **Showing each machine as its own block in the sidebar.** Simpler, but a project I work on in two places would be in
-  two places, and the vision wants work by project. The filter gives this view when I want it.
+- **One list of projects over all machines**, with projects of the same name as one entry. It follows the
+  vision's overview by project more closely, but the same name does not make two projects the same, and what is where gets hard to see.
 
 ## Design
 
@@ -146,11 +149,15 @@ dk machine name [<name>]              # show or set this machine's name
 - `--on <machine>` before any command that uses the daemon sends it to that machine:
   `dk --on server ws new fix-login --project docket`. It is not taken by `dk serve`, `dk machine`
   or `dk session open`, which needs a terminal there.
-- An address or session ID may end in `@<machine>`: `bot:po@server`, `0135967329f9@server`. A command that takes one
-  goes to that machine without `--on`. `@` with this machine's own name is the same as none.
+- The machine is part of the name of everything on it. The name of a project, workspace or bot, a session ID and an
+  address may all end in `@<machine>`: `docket@server`, `fix-login@server`, `bot:po@server`, `0135967329f9@server`. A command
+  that takes one goes to that machine without `--on`, and fails when its arguments name different machines.
+  `@` with this machine's own name is the same as none.
 - `--on all` works for `dk bot ls`, `dk project ls`, `dk ws ls` and `dk session ls`, and adds the machine to each row.
   Machines that are away are named on stderr.
-- What `dk` prints about another machine has `@<machine>` on every ID and address, so that it can be used as printed.
+- A name without a machine means this machine, or the one in `--on`. `dk` never looks for it on the others, and says so
+  when it finds nothing: `no workspace fix-login on laptop`.
+- What `dk` prints about another machine has `@<machine>` on every name, ID and address, so that it can be used as printed.
 - Nothing is taken from the current folder on another machine. A project has to be named, and a relative path is refused:
   `<path> is relative; name the path on <machine>`.
 - When the machine is away: `<name> is away: <reason>`, exit 1. A machine nobody configured: `no machine <name>`.
@@ -208,32 +215,38 @@ have it, with these differences:
 ### The page
 
 ```
-┌ laptop ● ─ server ● ─ box ○ ┐    a click shows only that machine; ○ is away
-│ Needs you               3   │    from all machines
-│ BOTS                        │
-│  po                         │    no badge: this machine
-│  nightly            server  │
-│ PROJECTS                    │
-│  docket                     │    on both, so one entry
-│    machines-spec            │
-│    fix-flaky-ci     server  │
-│  website            server  │
+┌─────────────────────────────┐
+│ Needs you               2   │    from all machines
+│ Office                      │
+│ ▾ LAPTOP                    │    this machine first
+│   Bots                   +  │
+│     po                      │
+│   Projects               +  │
+│     docket                  │
+│       machines-spec         │
+│ ▾ SERVER ●                  │
+│   Bots                   +  │
+│     nightly                 │
+│   Projects               +  │
+│     docket                  │    another project than the laptop's
+│       fix-flaky-ci          │
+│ ▸ BOX ○ away, 14:02         │
 └─────────────────────────────┘
 ```
 
-- NORMATIVE. One list of bots and one of projects, over all machines. What is not on this machine has a badge with its
-  machine's name. Projects with the same name are one entry, and each of its workspaces and sessions has its own badge.
-  With no `[machines]`, the page looks as it does today.
-- NORMATIVE. The machines are listed at the top, with their state and, for one that is away, the reason. Selecting one
-  shows only what is on it.
-- NORMATIVE. "Needs you" and ⌘J cover all machines. An entry of another machine names it.
+- NORMATIVE. The sidebar has a section per machine, this one first and the others in the order of the configuration. Each has
+  the machine's own bots and projects, as the sidebar shows them today. Nothing in one section is merged with another. With
+  no `[machines]`, there are no sections and the page looks as it does today.
+- NORMATIVE. A section's heading shows the machine's name and state and, for one that is away, the reason. It folds, and the
+  page remembers which are folded. A folded one still shows whether something in it works or waits.
+- NORMATIVE. "Needs you" and ⌘J cover all machines. Outside the sidebar, in "Needs you", tabs, headers and ⌘K, what is on
+  another machine has a badge with its name.
 - NORMATIVE. A machine that is away keeps its rows, dimmed, with the time of the snapshot. They open no chat or terminal
   and offer no operations, and its entries in "Needs you" are not counted.
-- NORMATIVE. Chats and terminals name the machine in their header and connect again by themselves when it is back.
-- "New workspace" and "New session" ask for the machine when the project is on several. "New bot" and "New project" ask
-  when there is more than one machine. The default is this one.
-- The project's tab has a section per machine, since each has its own `docket.toml` and clones.
-- The office shows one machine at a time, following the selection.
+- NORMATIVE. Chats and terminals connect again by themselves when their machine is back.
+- "New bot", "New project", "New workspace" and "New session" are in a machine's section and act on that machine, so no
+  form asks for one.
+- The office shows one machine at a time, with a switch between them.
 - Guidance: tab keys, session lookups and operations all need the machine beside the ID or path. Leaving the keys of
   this machine as they are keeps saved tabs working.
 
@@ -272,7 +285,8 @@ The least obvious cases:
 
 - a link cut while a turn runs, during a `dk ws new`, and between accepting a message and its answer
 - a message sent while a machine is away, with either daemon restarted before it is back: it arrives once
-- every operation from a dialled machine with `full` and with `see`: a new operation has to be put on one side or the other to compile
+- every operation from a dialled machine with `full` and with `see`: a new operation has to be put on
+  one side or the other to compile
 - a request that claims to come from another machine
 - two machines that dial each other; a machine that dials itself; two with the same name; two link versions
 - noise on stdout before the first line
@@ -287,11 +301,9 @@ By hand once, over real `ssh`: closing the laptop for an hour with an agent runn
 - Two servers need each other often, and linking them directly is a burden. Then passing requests on is worth a look.
 - A bot on one machine does damage on another, or I set `see` on most of them.
 - Updating docket on every machine at once is a chore, or link versions differ most of the time.
-- Projects with the same name on two machines turn out not to be the same project.
+- I look for one project's work in several sections again and again.
 
 ## Open questions
 
-1. **Is `ssh` how you reach your other machines?** The draft assumes one always-on machine that my laptop reaches with
-   a key from its ssh agent. A key that asks for a touch or a fingerprint would ask at every reconnect.
-2. **Are projects with the same name the same project?** I recommend the name for now, since it only affects what is shown
-   together. Comparing the repositories' URLs would be more exact.
+1. **Does the `ssh` key work without being asked?** I reach my machines with `ssh`. The draft assumes that the key comes
+   from an ssh agent and needs no touch or fingerprint; one that does would ask at every reconnect.
