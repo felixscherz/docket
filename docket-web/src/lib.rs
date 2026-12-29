@@ -389,7 +389,7 @@ async fn ask(app: &App, req: &Value) -> Result<String, (StatusCode, String)> {
     Ok(resp.trim_end().to_string())
 }
 
-/// `GET /api/icon?space=<space>&v=<token>`: a bot's or project's icon image (docs/specs/icons.md). The headers keep
+/// `GET /api/icon?space=<space>&v=<token>[&on=<machine>]`: a bot's or project's icon image (docs/specs/icons.md). The headers keep
 /// an SVG from running script in this origin.
 async fn icon(State(app): State<Arc<App>>, Query(q): Query<HashMap<String, String>>) -> Response {
     let mut resp = match icon_image(&app, &q).await {
@@ -416,8 +416,12 @@ async fn icon_image(
 ) -> Result<Response, (StatusCode, String)> {
     use base64::Engine;
     let space = q.get("space").map(String::as_str).unwrap_or_default();
-    let req = with_ctx(&json!({"op": "icon_read", "space": space}).to_string())
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    let mut req = json!({"op": "icon_read", "space": space});
+    if let Some(on) = q.get("on") {
+        req["on"] = json!(on);
+    }
+    let req =
+        with_ctx(&req.to_string()).map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     let resp = ask(app, &req).await?;
     let bad = |e: String| (StatusCode::BAD_GATEWAY, e);
     let resp: Value = serde_json::from_str(&resp).map_err(|e| bad(e.to_string()))?;

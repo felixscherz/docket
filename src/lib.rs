@@ -19,6 +19,7 @@ pub mod host;
 pub mod icon;
 pub mod instance;
 pub mod inventory;
+pub mod machines;
 pub mod messages;
 pub mod names;
 pub mod paths;

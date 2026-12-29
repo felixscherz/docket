@@ -1,6 +1,6 @@
 # Machines: several dockets, one view
 
-Status: Draft
+Status: Accepted; phase 1 is implemented (see Phases and Changes)
 Date: 2026-12-29
 
 My docket links to the dockets on other machines. The app shows them together, `dk` reaches all of them, and bots see
@@ -136,10 +136,12 @@ dk machine name [<name>]              # show or set this machine's name
   is skipped, up to 64 KB.
 - After that the link carries many streams at once, opened from either side. Each stream is one connection as on the
   socket: a request line, then what the operation sends.
-- A link is refused, with the reason in `dk machine ls`: to the machine itself; to a machine that is linked already; between
-  a development instance and an installed docket; and between two link versions:
+- A link is refused, with the reason in `dk machine ls`: to the machine itself; to one with this machine's
+  name; between a development instance and an installed docket; and between two link versions:
   `server has link version 3, this docket 4; update docket on server`. The link version changes with every change to
   requests, replies or snapshots that an older docket would misread.
+- A machine that dials again replaces its earlier link: after a laptop slept, the other side can still hold a dead one.
+  Two machines may dial each other; each then uses the link it dialled.
 - A lost link is dialled again after 1 second, then after twice as long each time, up to 60. `dk machine ls` and the
   page show `connected`, `connecting`, or `away` with the reason.
 - When a link is lost, a request on it fails with `lost the connection to <name>; the request may have run`.
@@ -268,7 +270,7 @@ message. The note for bots stays as it is.
 
 ### Phases
 
-1. **See and use every machine.** Links, `dk machine`, `--on`, `watch` over machines and the page. The way back is closed:
+1. **See and use every machine.** Implemented 2026-12-29. Links, `dk machine`, `--on`, `watch` over machines and the page. The way back is closed:
    a machine that was dialled can open nothing. A prompt sent by a bot says that it cannot receive replies.
    Done when I work a day on `server` from the app, terminals included.
 2. **Bots across machines.** Messages, `--follow`, `allow` and the skill. Done when the second and third success
@@ -302,6 +304,27 @@ By hand once, over real `ssh`: closing the laptop for an hour with an agent runn
 - A bot on one machine does damage on another, or I set `see` on most of them.
 - Updating docket on every machine at once is a chore, or link versions differ most of the time.
 - I look for one project's work in several sections again and again.
+
+## Changes
+
+- 2026-12-29, accepted. Settled with me on the way: a bot on a linked machine may do everything on this one (`full`), and
+  everything is under its machine in the page, with nothing merged by name.
+- 2026-12-29, phase 1 implemented. Adaptations and readings:
+  - A machine that is linked already is not refused; the newer link takes the older one's place. The draft's refusal would
+    have kept a laptop out after it slept, until `server` noticed that the old link was dead.
+  - A machine with this machine's own name is not linked, since `@<name>` could mean either.
+  - Until phase 2, `dk machine add` has no `--allow`, `allow` in the configuration has no effect, and `--reply-to` and
+    `--follow` across machines fail. `--on` with a machine that only dialled this one says that it takes no requests yet.
+  - `dk machine ls` also lists the machines that dialled this one. `--json` on it is for scripts.
+  - `dk machine add` says after a moment whether `dk serve` could link too: it dials without a terminal, so a key that asks
+    for a passphrase works in `add` and fails there.
+  - `--on` is also refused for `dk init`, `dk debug` and, as a command that needs this machine, `dk session show` without
+    an ID.
+  - `dk watch --machines` prints the stream with `machines: true`.
+  - JSON that `dk` prints, and the text of a session, are the other machine's own, without `@<machine>` added.
+  - `--on all` takes nothing from the current folder on this machine either, so that every machine lists the same things.
+  - Events of linked machines run no handlers yet, and give no notifications; that is phase 3. A `dk notify` there shows in
+    "Needs you". The office shows this machine only until then.
 
 ## Open questions
 

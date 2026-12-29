@@ -253,6 +253,7 @@ None that hold up building. It builds on "Finding `dk`" of messages.md, which mu
 
 ## Changes
 
+- 2026-12-29, with [machines.md](machines.md): a development instance links only to development instances.
 - 2026-12-23, before building: workspaces start from `origin/main` instead of `origin/ade`, and `docket.toml` names no
   `base`. `ade` was merged into `main`, which is the repository's default branch.
 - 2026-12-23, before building, from reading the spec against the code: which `dk` a restart starts and with which

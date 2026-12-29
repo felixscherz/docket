@@ -14,6 +14,9 @@ use serde_json::{json, Value};
     about = "docket: direct agent work through bots, workspaces and sessions"
 )]
 struct Cli {
+    /// Do it on another machine (see `dk machine ls`); `all` lists what is on every one, for the `ls` commands.
+    #[arg(long, value_name = "MACHINE")]
+    on: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -54,6 +57,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: BotCmd,
     },
+    /// The machines this docket is linked to.
+    Machine {
+        #[command(subcommand)]
+        cmd: MachineCmd,
+    },
     /// Print the `dk` skill, which explains how agents use `dk`.
     Skill,
     /// The harnesses a new session can use, and the launcher each one runs.
@@ -93,7 +101,11 @@ enum Cmd {
     /// Send a notification (a `notify` event) from the caller.
     Notify { text: Vec<String> },
     /// Stream snapshots of every bot, workspace and session, and every event, as JSON lines.
-    Watch,
+    Watch {
+        /// Those of the linked machines too, each line with its machine.
+        #[arg(long)]
+        machines: bool,
+    },
     /// An ACP agent on stdio that attaches to sessions hosted by dk serve.
     Acp {
         /// A session ID or handle, bot:<name>, project:<name|path>, or a workspace slug; without one, the space
@@ -107,10 +119,35 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DebugCmd,
     },
+    /// The far end of a link: joins stdin and stdout to dk serve.
+    #[command(name = "__link", hide = true)]
+    Link,
     #[command(name = "__fake-agent", hide = true)]
     FakeAgent,
     #[command(name = "__notify", hide = true)]
     NotifyMac,
+}
+
+#[derive(Subcommand)]
+enum MachineCmd {
+    /// List the machines: name, state, since when, and build or what is wrong.
+    Ls {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Link to the docket on a machine I reach with ssh; its name comes from there.
+    Add {
+        /// What ssh takes as a destination.
+        destination: String,
+        /// The dk there, when it is not found by itself.
+        #[arg(long)]
+        dk: Option<String>,
+    },
+    /// Unlink a machine. What runs there goes on.
+    Rm { name: String },
+    /// Show or set the name of this machine.
+    Name { name: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -461,7 +498,7 @@ pub fn main() -> i32 {
         let name = instance::development_name(instance::current()).unwrap_or_default();
         eprintln!("dk: development docket {name}");
     }
-    match run(cli) {
+    match on_machine(cli) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("dk: {e:#}");
@@ -470,9 +507,161 @@ pub fn main() -> i32 {
     }
 }
 
+/// Run a command where `--on` says (docs/specs/machines.md).
+fn on_machine(cli: Cli) -> Result<i32> {
+    let Some(on) = cli.on.clone() else {
+        return run(cli);
+    };
+    let elsewhere = match &cli.cmd {
+        Cmd::Serve { .. }
+        | Cmd::Machine { .. }
+        | Cmd::Debug { .. }
+        | Cmd::Init { .. }
+        | Cmd::Link
+        | Cmd::FakeAgent
+        | Cmd::NotifyMac => bail!("--on does not go with this command; run it on {on}"),
+        Cmd::Session {
+            cmd: SessionCmd::Open { .. },
+        } => bail!(
+            "a session is opened in a terminal on its own machine; run dk session open on {on}"
+        ),
+        c => c,
+    };
+    if on != "all" {
+        crate::client::set_machine(&on);
+        return run(cli);
+    }
+    let machines = request(Request::MachineLs)?;
+    let mut code = 1;
+    for m in machines.as_array().into_iter().flatten() {
+        let name = m["name"].as_str().unwrap_or("");
+        if m["dialled_this"] == true {
+            continue;
+        }
+        if m["state"] != "connected" {
+            eprintln!(
+                "dk: {name} is away: {}",
+                m["reason"].as_str().unwrap_or("still connecting")
+            );
+            continue;
+        }
+        crate::client::set_machine(name);
+        let ls = match elsewhere {
+            Cmd::Bot { cmd: BotCmd::Ls } => bot(BotCmd::Ls),
+            Cmd::Project {
+                cmd: ProjectCmd::Ls,
+            } => project(ProjectCmd::Ls),
+            Cmd::Ws {
+                cmd: WsCmd::Ls { project },
+            } => ws(WsCmd::Ls {
+                project: project.clone(),
+            }),
+            Cmd::Session {
+                cmd:
+                    SessionCmd::Ls {
+                        space,
+                        project,
+                        all,
+                    },
+            } => session(SessionCmd::Ls {
+                space: space.clone(),
+                project: project.clone(),
+                all: *all,
+            }),
+            _ => bail!("--on all goes with dk bot ls, dk project ls, dk ws ls and dk session ls"),
+        };
+        match ls {
+            Ok(_) => code = 0,
+            Err(e) => eprintln!("dk: {e:#}"),
+        }
+    }
+    Ok(code)
+}
+
+fn machine(cmd: MachineCmd) -> Result<i32> {
+    match cmd {
+        MachineCmd::Ls { json } => {
+            let v = request(Request::MachineLs)?;
+            if json {
+                print_data(&v);
+                return Ok(0);
+            }
+            for m in v.as_array().into_iter().flatten() {
+                println!("{}", machine_line(m));
+            }
+            Ok(0)
+        }
+        MachineCmd::Add { destination, dk } => {
+            // Before ssh asks for anything.
+            request(Request::Ping)?;
+            let (theirs, found) = crate::machines::probe(&destination, dk.as_deref())?;
+            let name = theirs.name;
+            let said = request(Request::MachineAdd {
+                name: name.clone(),
+                ssh: destination,
+                dk: (found != "dk").then_some(found),
+            })?;
+            print_data(&said);
+            // dk serve dials without asking anything, which may fail where my terminal did not.
+            let mut now = Value::Null;
+            for _ in 0..100 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let all = request(Request::MachineLs)?;
+                now = all
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|m| m["name"] == name.as_str() && m["dialled_this"] != true)
+                    .cloned()
+                    .unwrap_or_default();
+                if now["state"] == "connected" || now["state"] == "away" {
+                    break;
+                }
+            }
+            println!("{}", machine_line(&now));
+            Ok(if now["state"] == "away" { 1 } else { 0 })
+        }
+        MachineCmd::Rm { name } => simple(Request::MachineRm { name }),
+        MachineCmd::Name { name } => simple(Request::MachineName { name }),
+    }
+}
+
+fn machine_line(m: &Value) -> String {
+    let text = |k: &str| m[k].as_str().unwrap_or("");
+    let state = if m["this"] == true {
+        "this machine"
+    } else {
+        text("state")
+    };
+    let what = match text("reason") {
+        "" if m["dialled_this"] == true => format!("{}, linked from there", text("build")),
+        "" => text("build").to_string(),
+        r => r.to_string(),
+    };
+    format!(
+        "{:<16} {state:<12} {:<20} {what}",
+        text("name"),
+        text("since")
+    )
+    .trim_end()
+    .to_string()
+}
+
+/// A name, ID or address with its machine, when one was named.
+fn q(v: &Value) -> String {
+    crate::client::named(v.as_str().unwrap_or(""))
+}
+
+/// ` on <machine>` after what is no name.
+fn on_which() -> String {
+    crate::client::machine()
+        .map(|m| format!(" on {m}"))
+        .unwrap_or_default()
+}
+
 fn print_data(v: &Value) {
     match v {
-        Value::String(s) => println!("{s}"),
+        Value::String(s) => println!("{}", crate::client::named_in(s, &[])),
         Value::Null => {}
         other => println!(
             "{}",
@@ -482,15 +671,22 @@ fn print_data(v: &Value) {
 }
 
 /// `dk watch`: print the stream until `dk serve` stops.
-fn watch() -> Result<i32> {
+fn watch(machines: bool) -> Result<i32> {
     use std::io::{BufRead, Write};
     let mut stream = crate::client::connect()?;
-    let mut line = serde_json::to_vec(&Request::Watch.to_line(&crate::client::ctx()))?;
+    let mut line = serde_json::to_vec(&crate::client::line(Request::Watch { machines })?)?;
     line.push(b'\n');
     stream.write_all(&line)?;
     let mut out = std::io::stdout().lock();
     for l in std::io::BufReader::new(stream).lines() {
         let Ok(l) = l else { break };
+        // Another machine that cannot be reached.
+        if l.contains("\"fatal\"") {
+            let v: Value = serde_json::from_str(&l)?;
+            if v["type"] == "fatal" {
+                bail!("{}", v["message"].as_str().unwrap_or(""));
+            }
+        }
         if writeln!(out, "{l}").and_then(|_| out.flush()).is_err() {
             break;
         }
@@ -503,9 +699,18 @@ fn simple(req: Request) -> Result<i32> {
     Ok(0)
 }
 
+fn print_message(v: &Value) {
+    let name = v["name"].as_str().unwrap_or("");
+    println!(
+        "{}",
+        crate::client::named_in(v["message"].as_str().unwrap_or(""), &[name])
+    );
+}
+
 /// Print the message about a bot or project that was made.
 fn made(req: Request) -> Result<i32> {
-    print_data(&request(req)?["message"]);
+    let v = request(req)?;
+    print_message(&v);
     Ok(0)
 }
 
@@ -585,7 +790,9 @@ fn run(cli: Cli) -> Result<i32> {
         Cmd::Notify { text } => simple(Request::Notify {
             text: text.join(" "),
         }),
-        Cmd::Watch => watch(),
+        Cmd::Watch { machines } => watch(machines),
+        Cmd::Machine { cmd } => machine(cmd),
+        Cmd::Link => crate::machines::far_end(),
         Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
         Cmd::Debug {
             cmd: DebugCmd::Paths,
@@ -644,15 +851,16 @@ fn send(
     match v["id"].as_str() {
         // The ID alone is on stdout, for scripts.
         Some(id) => {
+            let id = crate::client::named(id);
             println!("{id}");
             match bot {
-                Some(bot) => eprintln!("sent to {bot} (session {id})"),
+                Some(bot) => eprintln!("sent to {} (session {id})", crate::client::named(&bot)),
                 None => eprintln!("sent to session {id}"),
             }
         }
         None => eprintln!(
             "queued for {}, which cannot run now: {}",
-            v["queued"].as_str().unwrap_or(""),
+            q(&v["queued"]),
             v["reason"].as_str().unwrap_or("")
         ),
     }
@@ -819,7 +1027,7 @@ fn ws(cmd: WsCmd) -> Result<i32> {
                 Value::String(s) => println!("{s}"),
                 _ => println!(
                     "created workspace {} in {}",
-                    v["slug"].as_str().unwrap_or(""),
+                    q(&v["slug"]),
                     v["dir"].as_str().unwrap_or("")
                 ),
             }
@@ -869,7 +1077,7 @@ fn ws(cmd: WsCmd) -> Result<i32> {
         WsCmd::Ls { project } => {
             let v = request(Request::WsLs { project })?;
             for p in v.as_array().cloned().unwrap_or_default() {
-                println!("{}", p["project"].as_str().unwrap_or(""));
+                println!("{}{}", p["project"].as_str().unwrap_or(""), on_which());
                 if let Some(why) = p["unreadable"].as_str() {
                     println!("  (the project is unreadable: {why})");
                 }
@@ -889,9 +1097,9 @@ fn ws(cmd: WsCmd) -> Result<i32> {
                         .unwrap_or_default();
                     println!(
                         "  {:<24} {:<22} {:<10} sessions {:<3} {}",
-                        w["slug"].as_str().unwrap_or(""),
+                        q(&w["slug"]),
                         state,
-                        w["created_by"].as_str().unwrap_or(""),
+                        q(&w["created_by"]),
                         w["sessions"].as_u64().unwrap_or(0),
                         repos.join(",")
                     );
@@ -938,7 +1146,7 @@ fn pr(cmd: PrCmd) -> Result<i32> {
     let str_of = |v: &Value| v.as_str().unwrap_or("").to_string();
     for w in v.as_array().cloned().unwrap_or_default() {
         let checked = w["checked"].as_str().unwrap_or("never");
-        println!("{} (checked {checked})", str_of(&w["workspace"]));
+        println!("{} (checked {checked})", q(&w["workspace"]));
         if let Some(e) = w["error"].as_str() {
             println!("  error: {e}");
         }
@@ -986,11 +1194,7 @@ fn term(cmd: TermCmd) -> Result<i32> {
                 cols: None,
                 rows: None,
             })?;
-            println!(
-                "started terminal {} in {}",
-                v["id"].as_str().unwrap_or(""),
-                v["space"].as_str().unwrap_or("")
-            );
+            println!("started terminal {} in {}", q(&v["id"]), q(&v["space"]));
             Ok(0)
         }
         TermCmd::Ls => {
@@ -998,10 +1202,10 @@ fn term(cmd: TermCmd) -> Result<i32> {
             for t in v.as_array().cloned().unwrap_or_default() {
                 println!(
                     "{:<10} {:<30} {:<22} {}",
-                    t["id"].as_str().unwrap_or(""),
-                    t["space"].as_str().unwrap_or(""),
+                    q(&t["id"]),
+                    q(&t["space"]),
                     t["created"].as_str().unwrap_or(""),
-                    t["by"].as_str().unwrap_or("")
+                    q(&t["by"])
                 );
             }
             Ok(0)
@@ -1081,7 +1285,7 @@ fn project(cmd: ProjectCmd) -> Result<i32> {
                 r#in: in_,
                 harness,
             })?;
-            print_data(&v["message"]);
+            print_message(&v);
             if let Some(p) = v["problem"].as_str() {
                 eprintln!("dk: {p}");
                 return Ok(1);
@@ -1098,6 +1302,9 @@ fn project(cmd: ProjectCmd) -> Result<i32> {
         } => {
             let p = match project {
                 Some(p) => p,
+                None if crate::client::machine().is_some() => {
+                    bail!("name the project{}", on_which())
+                }
                 None => crate::inventory::find_project_from(&std::env::current_dir()?)?
                     .ok_or_else(|| anyhow!("no project; run it in a project or name one"))?
                     .display()
@@ -1109,7 +1316,7 @@ fn project(cmd: ProjectCmd) -> Result<i32> {
         ProjectCmd::Ls => {
             let v = request(Request::ProjectLs)?;
             for p in v.as_array().cloned().unwrap_or_default() {
-                let name = p["name"].as_str().unwrap_or("?");
+                let name = crate::client::named(p["name"].as_str().unwrap_or("?"));
                 let path = p["path"].as_str().unwrap_or("");
                 match p["status"].as_str() {
                     Some("ok") => {
@@ -1187,7 +1394,7 @@ fn bot(cmd: BotCmd) -> Result<i32> {
                 match b["status"].as_str() {
                     Some(st) => println!(
                         "{:<16} {}  {st}: {}",
-                        b["name"].as_str().unwrap_or("?"),
+                        crate::client::named(b["name"].as_str().unwrap_or("?")),
                         b["path"].as_str().unwrap_or(""),
                         match &b["reason"] {
                             Value::String(s) => s.clone(),
@@ -1196,10 +1403,10 @@ fn bot(cmd: BotCmd) -> Result<i32> {
                     ),
                     None => println!(
                         "{:<16} {}  project {}  main {} {} {}",
-                        b["name"].as_str().unwrap_or(""),
+                        q(&b["name"]),
                         b["path"].as_str().unwrap_or(""),
-                        b["project"].as_str().unwrap_or("-"),
-                        b["main"].as_str().unwrap_or("-"),
+                        crate::client::named(b["project"].as_str().unwrap_or("-")),
+                        crate::client::named(b["main"].as_str().unwrap_or("-")),
                         b["state"].as_str().unwrap_or(""),
                         b["activity"].as_str().unwrap_or("")
                     ),
@@ -1261,7 +1468,7 @@ fn session(cmd: SessionCmd) -> Result<i32> {
                 all,
             })?;
             for g in v.as_array().cloned().unwrap_or_default() {
-                println!("{}", g["space"].as_str().unwrap_or(""));
+                println!("{}", q(&g["space"]));
                 for s in g["sessions"].as_array().cloned().unwrap_or_default() {
                     println!("{}", session_line(&s));
                 }
@@ -1285,7 +1492,15 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             answer: answer.join(" "),
         }),
         SessionCmd::Stop { id } => simple(Request::SessionStop { id }),
-        SessionCmd::Open { id } => open(&id),
+        SessionCmd::Open { id } => {
+            if let Some((id, m)) = id
+                .rsplit_once('@')
+                .filter(|(_, m)| *m != crate::machines::my_name())
+            {
+                bail!("a session is opened in a terminal on its own machine; run dk session open {id} on {m}");
+            }
+            open(&id)
+        }
         SessionCmd::Export { id, out } => {
             let v = request(Request::SessionExport { id })?;
             let text = serde_json::to_string_pretty(&v)?;
@@ -1302,11 +1517,11 @@ fn session(cmd: SessionCmd) -> Result<i32> {
 fn session_line(s: &Value) -> String {
     format!(
         "  {:<8} {:<12} {:<8} {:<10} {}{}",
-        s["handle"].as_str().unwrap_or(""),
+        q(&s["handle"]),
         s["state"].as_str().unwrap_or(""),
         s["activity"].as_str().unwrap_or(""),
         s["harness"].as_str().unwrap_or(""),
-        s["started_by"].as_str().unwrap_or(""),
+        q(&s["started_by"]),
         if s["main"].as_bool() == Some(true) {
             "  (main)"
         } else {
@@ -1321,10 +1536,11 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
         .or_else(|| {
             std::env::var("DOCKET_SESSION")
                 .ok()
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && crate::client::machine().is_none())
         })
-        .ok_or_else(|| {
-            anyhow!(
+        .ok_or_else(|| match crate::client::machine() {
+            Some(m) => anyhow!("name the session on {m}"),
+            None => anyhow!(
                 "not in a docket session (DOCKET_SESSION is not set); name one: dk session show <id>"
             )
         })?;
@@ -1341,8 +1557,8 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
         "session",
         format!(
             "{} (handle {}){}{}",
-            text(&s["id"]),
-            text(&s["handle"]),
+            q(&s["id"]),
+            q(&s["handle"]),
             if current { ", this session" } else { "" },
             if s["main"] == true {
                 ", the bot's main session"
@@ -1356,26 +1572,26 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
         format!("{}, {}", text(&s["state"]), text(&s["activity"])),
     );
     row("harness", text(&s["harness"]));
-    row("started by", text(&s["started_by"]));
+    row("started by", q(&s["started_by"]));
     if let Some(n) = s["queued"].as_u64().filter(|n| *n > 0) {
         row(
             "waiting",
             format!("{n} message{}", if n == 1 { "" } else { "s" }),
         );
     }
-    let followers: Vec<&str> = s["followed_by"]
+    let followers: Vec<String> = s["followed_by"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
+        .map(q)
         .collect();
     if !followers.is_empty() {
         row("followed by", followers.join(", "));
     }
     if let Some(f) = s["forked_from"].as_str() {
-        row("forked from", f.to_string());
+        row("forked from", crate::client::named(f));
     }
-    let (kind, name) = (text(&sp["kind"]), text(&sp["name"]));
+    let (kind, name) = (text(&sp["kind"]), q(&sp["name"]));
     row(
         "space",
         match kind.as_str() {
@@ -1389,7 +1605,7 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
             .file_name()
             .map(|f| f.to_string_lossy().to_string())
             .unwrap_or_default();
-        row("project", format!("{base}  {p}"));
+        row("project", format!("{}  {p}", crate::client::named(&base)));
     }
     if let Some(o) = sp["port_offset"].as_u64() {
         row("ports", format!("offset {o}"));
