@@ -58,9 +58,10 @@ Non-goals:
   runs a command somewhere.
 - **One link serves both directions.** The laptop can dial `server`, but `server` can mostly not dial a laptop behind a
   router. So either end may open requests on a link that is up. That is how a bot on `server` sees the laptop.
-- **The two directions are not equal.** Whoever can run `dk` on `server` can do everything there already, so a link adds
-  no power over the machine it dials. The way back is new: it lets `server` reach my laptop, where my credentials
-  are. So the laptop decides how much of that it allows, and checks it itself.
+- **Linked machines trust each other fully, unless I say otherwise.** A bot is as useful on `server` as on the laptop
+  only if it can do the same things from both. The price is in the way back. Whoever can run `dk` on `server` can do
+  everything there already, so a link adds no power over the machine it dials; but it does let `server` run commands on
+  my laptop, where my credentials are. So the laptop has a setting for less, per machine, and checks it itself.
 - **Requests pass through unchanged.** A linked machine gets the request a local client would have sent. Chats,
   terminals and later operations work across machines without code of their own.
 - **A name belongs to its machine**, not to a list of nicknames on each. `bot:po@laptop` then means the same everywhere,
@@ -101,7 +102,7 @@ name = "laptop"                       # default: the host name, made a valid nam
 [machines.server]
 ssh = "felix@server"                  # anything ssh takes as a destination
 dk = "/home/felix/.cargo/bin/dk"      # default: dk
-allow = "see"                         # what server may do here: "see" (default) or "full"
+allow = "full"                        # what server may do here: "full" (default) or "see"
 
 [machines.box]
 link = ["docker", "exec", "-i", "box", "dk", "__link"]    # instead of ssh and dk
@@ -109,7 +110,7 @@ link = ["docker", "exec", "-i", "box", "dk", "__link"]    # instead of ssh and d
 
 ```
 dk machine ls                         # name, state, since when, build
-dk machine add <destination> [--dk <path>] [--allow see|full]
+dk machine add <destination> [--dk <path>] [--allow full|see]
 dk machine rm <name>
 dk machine name [<name>]              # show or set this machine's name
 ```
@@ -164,12 +165,14 @@ In the protocol, a request may have `on` beside `ctx`. The daemon opens a stream
   name in such an address as none.
 - The machine that was dialled allows everything except stopping its daemon.
 - The machine that dialled allows what `allow` says, checked before the request runs:
+  - `full`, the default: everything except stopping its daemon.
   - `see`: what only reads (the `ls`, `show` and `read` operations, `session_wait`, `watch`, icons, PRs), and `send`.
     Anything else fails: `<this machine> does not let <machine> do this (allow = "see")`.
-  - `full`: everything except stopping the daemon.
+- `dk machine add` says what it allows: `server can do everything on laptop while linked; --allow see limits it`.
 
-`see` keeps `server` from running commands on my laptop itself. It does not make `server` harmless: it can read what
-sessions said, and a message it sends can talk a bot on the laptop into something, as any message can.
+With `full`, a mistake or a break-in on `server` reaches the laptop while the two are linked. `see` keeps `server` from
+running commands on the laptop itself, but does not make it harmless: it can read what sessions said, and a message it
+sends can talk a bot on the laptop into something, as any message can.
 
 ### Messages (NORMATIVE)
 
@@ -269,7 +272,7 @@ The least obvious cases:
 
 - a link cut while a turn runs, during a `dk ws new`, and between accepting a message and its answer
 - a message sent while a machine is away, with either daemon restarted before it is back: it arrives once
-- every operation from a dialled machine with `see`: a new operation has to be put on one side or the other to compile
+- every operation from a dialled machine with `full` and with `see`: a new operation has to be put on one side or the other to compile
 - a request that claims to come from another machine
 - two machines that dial each other; a machine that dials itself; two with the same name; two link versions
 - noise on stdout before the first line
@@ -282,14 +285,13 @@ By hand once, over real `ssh`: closing the laptop for an hour with an agent runn
 
 - I want to reach docket from my phone, or from a machine I have no `ssh` to.
 - Two servers need each other often, and linking them directly is a burden. Then passing requests on is worth a look.
+- A bot on one machine does damage on another, or I set `see` on most of them.
 - Updating docket on every machine at once is a chore, or link versions differ most of the time.
 - Projects with the same name on two machines turn out not to be the same project.
 
 ## Open questions
 
-1. **What may a dialled machine do on the one that dialled it?** This draft has `see` as the default and `full` as a
-   setting. A stricter level, only answering those who wrote to it first, would hide the laptop from bots on `server`.
-2. **Is `ssh` how you reach your other machines?** The draft assumes one always-on machine that my laptop reaches with
+1. **Is `ssh` how you reach your other machines?** The draft assumes one always-on machine that my laptop reaches with
    a key from its ssh agent. A key that asks for a touch or a fingerprint would ask at every reconnect.
-3. **Are projects with the same name the same project?** I recommend the name for now, since it only affects what is shown
+2. **Are projects with the same name the same project?** I recommend the name for now, since it only affects what is shown
    together. Comparing the repositories' URLs would be more exact.
