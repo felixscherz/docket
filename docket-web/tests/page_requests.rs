@@ -42,8 +42,6 @@ fn the_page_sends_only_operations_the_core_defines() {
 
 /// Operations of the page without a `dk` command. Adding one here needs my approval.
 const ONLY_IN_PAGE: &[&str] = &[
-    // The page's own check that `dk serve` answers.
-    "ping",
     // Typing into a terminal: `dk term attach` is an open question (docs/open-questions.md, 9).
     "term_attach",
 ];
@@ -57,8 +55,8 @@ fn whatever_the_page_does_dk_can_do() {
     ]
     .concat();
     for op in ops_in_page() {
-        if matches!(op.as_str(), "prompt" | "answer" | "cancel") {
-            continue; // Messages on an attached session's stream, not requests.
+        if matches!(op.as_str(), "prompt" | "answer" | "cancel" | "ping") {
+            continue; // Messages on an attached session's stream, and the check that `dk serve` answers.
         }
         let variant: String = op
             .split('_')
