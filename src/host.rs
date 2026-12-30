@@ -4,7 +4,7 @@
 use crate::acp::{Conn, Incoming};
 use crate::config::{self, Launcher};
 use crate::events::{self, session_json};
-use crate::messages::{self, Draft, Message, Outcome};
+use crate::messages::{self, Draft, Message, Outcome, Sender};
 use crate::paths;
 use crate::people::Asker;
 use crate::space::{self, lock, Kind, SessionRecord, Space};
@@ -65,6 +65,8 @@ struct Prompt {
     /// Its place among the prompts and messages of the session.
     seq: u64,
     blocks: Value,
+    /// Whether docket put a line before it that says who wrote it.
+    header: bool,
     origin: Option<u64>,
     who: Asker,
     done: Option<oneshot::Sender<PromptEnd>>,
@@ -310,6 +312,25 @@ fn space_gone(log: &Path) -> bool {
 }
 
 /// Append an entry to a session log: `time`, `dir`, and the fields given.
+/// Put a line before a prompt that says which person wrote it, unless it is a command of the harness.
+fn say_who(blocks: &mut Value, by: &str) -> bool {
+    let Some(list) = blocks.as_array_mut() else {
+        return false;
+    };
+    let text = list
+        .first()
+        .and_then(|b| b["text"].as_str())
+        .map(str::to_string);
+    let Some(line) = messages::person_line(by, text.as_deref().unwrap_or(""), None) else {
+        return false;
+    };
+    match text {
+        Some(t) => list[0]["text"] = json!(format!("{line}\n{t}")),
+        None => list.insert(0, json!({"type": "text", "text": format!("{line}\n")})),
+    }
+    true
+}
+
 fn log_entry(path: &Path, dir: &str, fields: &[(&str, &Value)]) {
     if space_gone(path) {
         return;
@@ -744,7 +765,7 @@ impl Host {
         if let Some(name) = to.strip_prefix("bot:") {
             let bot = space::find_bot_space(&cfg, name)?;
             if stopping {
-                return messages::add(&bot, &messages::bot_queue(&bot), &draft.to(to));
+                return messages::add(&bot, &messages::bot_queue(&bot), &draft.to(to, false));
             }
             if let Err(e) = self
                 .message_bot(&bot, &Asker::new(bot.label(), draft.whom.clone()), &draft)
@@ -760,7 +781,11 @@ impl Host {
         }
         if stopping {
             // The next dk serve wakes it.
-            return messages::add(&space, &messages::session_queue(&space, to), &draft.to(to));
+            return messages::add(
+                &space,
+                &messages::session_queue(&space, to),
+                &draft.to(to, false),
+            );
         }
         self.message_session(&space, to, &draft).await
     }
@@ -983,7 +1008,8 @@ impl Host {
         match sess {
             Some(s) => match s.open_request().await {
                 Some((rid, method, params)) => {
-                    json!({"rid": rid, "method": method, "params": params})
+                    // Who has to answer is whom the turn is for, not the session.
+                    json!({"rid": rid, "method": method, "params": params, "for": s.whom().await})
                 }
                 None => Value::Null,
             },
@@ -1513,7 +1539,7 @@ impl Host {
     pub async fn send(
         self: &Arc<Self>,
         sess: &Arc<Sess>,
-        blocks: Value,
+        mut blocks: Value,
         origin: Option<u64>,
         who: Asker,
         done: Option<oneshot::Sender<PromptEnd>>,
@@ -1524,9 +1550,13 @@ impl Host {
             if i.record.state != "active" {
                 return Err(Self::state_error(&sess.id, &i.record.state.clone()));
             }
+            let header =
+                messages::tells_people_apart(&sess.space, i.record.whom.as_deref(), &who.by)
+                    && say_who(&mut blocks, &who.by);
             i.queue.push_back(Prompt {
                 seq: messages::next_seq(),
                 blocks,
+                header,
                 origin,
                 who,
                 done,
@@ -1567,7 +1597,17 @@ impl Host {
             if state != "active" {
                 return Err(hint(Self::state_error(id, &state), &state));
             }
-            messages::add(space, &messages::session_queue(space, id), &draft.to(id))?;
+            let named = match &draft.sender {
+                Sender::Person(p) => {
+                    messages::tells_people_apart(space, i.record.whom.as_deref(), p)
+                }
+                _ => false,
+            };
+            messages::add(
+                space,
+                &messages::session_queue(space, id),
+                &draft.to(id, named),
+            )?;
             i.paused = false;
             sess.publish(&i);
         }
@@ -1584,7 +1624,11 @@ impl Host {
         draft: &Draft,
     ) -> Result<Result<String>> {
         let _main = self.main_lock(bot).await;
-        messages::add(bot, &messages::bot_queue(bot), &draft.to(&bot.label()))?;
+        messages::add(
+            bot,
+            &messages::bot_queue(bot),
+            &draft.to(&bot.label(), true),
+        )?;
         Ok(self.ensure_main_locked(bot, who).await)
     }
 
@@ -1642,7 +1686,7 @@ impl Host {
                 };
                 let (blocks, origin, done, meta, message) = if prompt_first {
                     let p = i.queue.pop_front().expect("a prompt is first");
-                    let meta = json!({"from": p.who.by, "for": p.who.whom});
+                    let meta = json!({"from": p.who.by, "for": p.who.whom, "header": p.header});
                     (p.blocks, p.origin, p.done, meta, None)
                 } else {
                     let Some((queue, m)) = message else {
@@ -1807,7 +1851,8 @@ impl Host {
         i.open = None;
         sess.publish(&i);
         drop(i);
-        conn.respond(open.agent_id, result).await?;
+        conn.respond(open.agent_id, result, &json!({"by": by}))
+            .await?;
         let _ = sess.bcast.send(Push::Resolved {
             rid: open.rid,
             by: by.into(),
@@ -1841,7 +1886,7 @@ impl Host {
             } else {
                 json!({"outcome": {"outcome": "cancelled"}})
             };
-            let _ = conn.respond(o.agent_id, r).await;
+            let _ = conn.respond(o.agent_id, r, &Value::Null).await;
             let _ = sess.bcast.send(Push::Resolved {
                 rid: o.rid,
                 by: "cancel".into(),
@@ -2298,7 +2343,7 @@ impl Host {
         let id = self.ensure_main_locked(bot, who).await?;
         if let Some(d) = prompt {
             let sess = self.sess(bot, &id)?;
-            messages::add(bot, &messages::bot_queue(bot), &d.to(&bot.label()))?;
+            messages::add(bot, &messages::bot_queue(bot), &d.to(&bot.label(), true))?;
             sess.publish(&*sess.inner.lock().await);
             self.kick(&sess).await;
         }

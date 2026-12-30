@@ -111,7 +111,12 @@ enum Cmd {
         text: Vec<String>,
     },
     /// Send a notification (a `notify` event) from the caller.
-    Notify { text: Vec<String> },
+    Notify {
+        /// The person to tell, or `all` for everyone, instead of the one you work for.
+        #[arg(long, value_name = "PERSON")]
+        to: Option<String>,
+        text: Vec<String>,
+    },
     /// Stream snapshots of every bot, workspace and session, and every event, as JSON lines.
     Watch {
         /// Those of the linked machines too, each line with its machine.
@@ -392,6 +397,9 @@ enum WsCmd {
         project: Option<String>,
         #[arg(long)]
         force: bool,
+        /// Delete it although it is for another person.
+        #[arg(long)]
+        theirs: bool,
     },
 }
 
@@ -532,7 +540,12 @@ enum SessionCmd {
     /// Answer the open permission request (option ID or number) or question (text or JSON).
     Answer { id: String, answer: Vec<String> },
     /// Stop a session.
-    Stop { id: String },
+    Stop {
+        id: String,
+        /// Stop it although it is for another person.
+        #[arg(long)]
+        theirs: bool,
+    },
     /// Hand the session to its harness's TUI for good, and open the TUI here.
     Open { id: String },
     /// Write the session export.
@@ -914,7 +927,8 @@ fn run(cli: Cli) -> Result<i32> {
             when,
             text,
         } => wake(when, text),
-        Cmd::Notify { text } => simple(Request::Notify {
+        Cmd::Notify { to, text } => simple(Request::Notify {
+            to,
             text: text.join(" "),
         }),
         Cmd::Watch { machines } => watch(machines),
@@ -1288,6 +1302,7 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             target,
             project,
             force,
+            theirs,
         } => {
             let (slug, path) = if is_path_arg(&target) {
                 (None, Some(target))
@@ -1299,6 +1314,7 @@ fn ws(cmd: WsCmd) -> Result<i32> {
                 path,
                 project,
                 force,
+                theirs,
             })
         }
     }
@@ -1670,7 +1686,7 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             rid: None,
             answer: answer.join(" "),
         }),
-        SessionCmd::Stop { id } => simple(Request::SessionStop { id }),
+        SessionCmd::Stop { id, theirs } => simple(Request::SessionStop { id, theirs }),
         SessionCmd::Open { id } => {
             if let Some((id, m)) = id
                 .rsplit_once('@')

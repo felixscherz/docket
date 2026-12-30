@@ -359,13 +359,14 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             path,
             project,
             force,
+            theirs,
         } => {
             let cfg = user()?;
             match (slug, path) {
                 (Some(slug), None) => {
                     let p = inventory::resolve_project(&cfg, project.as_deref(), &ctx.cwd)?;
                     match space::find_workspace(&p, &slug) {
-                        Ok(space) => rm_space(host.clone(), ctx, space, force).await,
+                        Ok(space) => rm_space(host.clone(), ctx, space, force, theirs).await,
                         Err(e) => {
                             // A folder a creation stopped in step 2 left, in any of the workspace folders.
                             let leftovers: Vec<PathBuf> = space::workspace_folders(&p)
@@ -393,7 +394,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                     }
                     if let Ok(w) = space::read_workspace(&dir) {
                         let space = space::workspace_at(&dir, &w.project);
-                        return rm_space(host.clone(), ctx, space, force).await;
+                        return rm_space(host.clone(), ctx, space, force, theirs).await;
                     }
                     // A leftover folder: of the named project, the one around, or the one whose workspace folder
                     // holds it.
@@ -619,8 +620,11 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                 .await?;
             data("answered")
         }
-        Request::SessionStop { id } => {
+        Request::SessionStop { id, theirs } => {
             let (sp, r) = host.find_session(&user()?, &id).await?;
+            if !theirs {
+                not_theirs(ctx, &host::handle_of(&r.id), r.whom.as_deref(), "stops")?;
+            }
             host.stop(&sp, &r.id).await?;
             data(format!("stopped {}", host::handle_of(&r.id)))
         }
@@ -632,15 +636,21 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             let (sp, r) = host.find_session(&user()?, &id).await?;
             data(host.export(&sp, &r.id).await?)
         }
-        Request::Notify { text } => {
+        Request::Notify { text, to } => {
             let cfg = user()?;
+            let whom = match to.as_deref() {
+                None => ctx.whom.clone(),
+                Some("all") => None,
+                Some(p) if crate::people::known(p) => Some(p.to_string()),
+                Some(p) => bail!("no person {p} on {}", crate::machines::my_name()),
+            };
             let sp = ctx.dir.as_ref().and_then(|d| space::space_at(&cfg, d).ok());
             let rec = match (&sp, &ctx.session) {
                 (Some(sp), Some(id)) => sp.record(id).ok(),
                 _ => None,
             };
             events::emit_for(
-                ctx.whom.clone(),
+                whom,
                 "notify",
                 sp.as_ref(),
                 rec.as_ref(),
@@ -747,7 +757,31 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
 
 /// `dk ws rm` of a workspace: in its own task, so it completes when the caller goes away; a session deleting its own
 /// workspace gets its answer at once.
-async fn rm_space(host: Arc<Host>, ctx: &Ctx, space: Space, force: bool) -> Result<Reply> {
+/// A guard against a mistake, not against a person (docs/specs/identities.md, "Whose workspace"): what is for somebody
+/// else is ended only with `--theirs`.
+fn not_theirs(ctx: &Ctx, what: &str, whom: Option<&str>, does: &str) -> Result<()> {
+    match whom {
+        Some(p)
+            if ctx.whom.as_deref() != Some(p)
+                && crate::people::shared()
+                && crate::people::known(p) =>
+        {
+            bail!("{what} is {p}'s; --theirs {does} it anyway")
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn rm_space(
+    host: Arc<Host>,
+    ctx: &Ctx,
+    space: Space,
+    force: bool,
+    theirs: bool,
+) -> Result<Reply> {
+    if !theirs {
+        not_theirs(ctx, &space.name, space.whom().as_deref(), "deletes")?;
+    }
     let expected = space.workspace_toml().ok().map(|w| w.id);
     let own = ctx
         .session
@@ -1586,17 +1620,16 @@ fn replay(path: &Path) -> Vec<Value> {
         let m = &e["message"];
         match (e["dir"].as_str(), m["method"].as_str()) {
             (Some("out"), Some("session/prompt")) => {
-                for b in m["params"]["prompt"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                {
+                let blocks = m["params"]["prompt"].as_array().cloned();
+                for (n, b) in blocks.unwrap_or_default().into_iter().enumerate() {
                     let mut l = line(json!({"sessionUpdate": "user_message_chunk", "content": b}));
                     for k in ["message_id", "from", "for", "reply_to"] {
                         if let Some(v) = e.get(k) {
                             l[k] = v.clone();
                         }
                     }
+                    // The line that says who wrote it is in the first one.
+                    l["header"] = json!(n == 0 && e["header"] == true);
                     out.push(l);
                 }
             }

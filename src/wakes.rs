@@ -96,7 +96,7 @@ impl Wake {
         };
         Message {
             id: self.id.clone(),
-            ..draft.to(&self.to)
+            ..draft.to(&self.to, false)
         }
     }
 }

@@ -31,7 +31,8 @@ requests and docket's answers. A handover adds `{"time", "dir": "out", "note": "
 The prompt of a message ([specs/messages.md](specs/messages.md)) also has, beside `message`: `message_id`; `from`
 (`user:<name>`, `docket`, `bot:<name>` or a session ID); `reply_to`, when there is one; and `follow`, the address that follows it
 ([specs/follow.md](specs/follow.md)), when one does. A prompt typed in an attached client
-has `from` too, and both have `for`, the person it is for. Two more notes:
+has `from` too, and both have `for`, the person it is for, and `header`, whether the first line of the text is one that docket put
+there. The answer to a request has `by`, who gave it. Two more notes:
 
 - `{"time", "dir": "out", "note": "turn lost"}`: the agent or `dk serve` ended during a turn.
 - `{"time", "dir": "out", "note": "undelivered", "text", "message_id"}`: a message that waited when the session ended.
@@ -39,7 +40,7 @@ has `from` too, and both have `for`, the person it is for. Two more notes:
 ## Queues: `.docket/sessions/<id>.queue.jsonl` and `<bot>/.docket/queue.jsonl`
 
 The messages waiting for a session, and for a bot whichever main session it has. One JSON object per line:
-`{"id", "seq", "to", "from", "for", "reply_to", "text"}`, where `seq` is the message's place in the order of arrival and `text`
+`{"id", "seq", "to", "from", "for", "reply_to", "header", "text"}`, where `seq` is the message's place in the order of arrival and `text`
 what the agent will get, header included. `follow` is there when someone follows it. A message leaves the file once its prompt is in the session's log.
 
 ## Export: `.docket/sessions/<id>/export.json`

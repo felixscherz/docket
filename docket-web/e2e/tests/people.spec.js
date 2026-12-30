@@ -70,7 +70,55 @@ test('each sees whose work it is on a shared machine, and can look at their own 
   await expect(hers.getByTestId('chat')).toContainText('echo: hello from the laptop');
   await expect(hers.getByTestId('msg-from')).toHaveCount(1);
   await expect(page.getByTestId('user-msg').filter({ hasText: 'the laptop' }).getByTestId('msg-from')).toHaveText('from Anna K.');
+  // The line for the agent is not in the text.
+  await expect(hers.getByTestId('chat')).not.toContainText('[docket:');
+  await page.reload();
+  await expect(page.getByTestId('user-msg').filter({ hasText: 'hello from the tower' })).toHaveText('hello from the tower');
   await hers.close();
+});
+
+test('needs you has what waits for me, and what waits for others below', async ({ page }) => {
+  await linked(anna);
+  await linked(felix);
+  anna.dk(['ws', 'new', 'hers@server', '--project', 'proj'], anna.root);
+  const hers = anna.dk(['session', 'new', 'hers@server', '--project', 'proj', '--prompt', 'permission'], anna.root);
+  await page.goto(felix.url);
+  await page.getByTestId('needs-row').click();
+  const others = page.getByTestId('for-others');
+  await expect(others.locator('summary')).toHaveText('For others (1)');
+  await expect(page.getByText('Nothing needs you.')).toBeVisible();
+  await expect(page.getByTestId('needs-count')).toHaveCount(0);
+  anna.dk(['--on', 'server', 'notify', 'for me']);
+  await expect(others.locator('summary')).toHaveText('For others (2)');
+  anna.dk(['--on', 'server', 'notify', '--to', 'felix', 'look here']);
+  await expect(page.getByTestId('needs-count')).toHaveText('1');
+  await expect(page.getByTestId('notice').filter({ visible: true })).toContainText('look here');
+  // Unfolded, it can be opened and answered.
+  await others.locator('summary').click();
+  await expect(others.getByTestId('notice')).toContainText('for Anna K.');
+  await others.getByTestId('needs-entry').click();
+  await expect(page.getByTestId('chat-header')).toContainText('hers');
+
+  // Felix goes on with her session: now it waits for Felix.
+  const id = hers.replace(/@server$/, '');
+  await page.getByRole('button', { name: 'Allow', exact: true }).first().click();
+  await page.getByTestId('prompt').fill('permission');
+  await page.getByTestId('send').click();
+  await page.getByTestId('needs-row').click();
+  await expect(page.getByTestId('needs-count')).toHaveText('2');
+
+  // Ending what is hers asks first and names her.
+  const row = page.getByTestId('machine-server').getByTestId(`session-server|${id}`);
+  await row.hover();
+  await row.getByTestId('session-done').click();
+  await expect(page.locator('dialog.ask')).toContainText('is Anna K.’s');
+  await page.locator('dialog.ask').getByRole('button', { name: 'Mark it done' }).click();
+  await expect(row).toHaveCount(0);
+  await page.getByTestId('machine-server').getByTestId('ws-hers').click();
+  await page.getByTestId('workspace-view').getByRole('button', { name: 'Delete workspace' }).click();
+  await expect(page.locator('dialog.ask')).toContainText('which is Anna K.’s');
+  await page.locator('dialog.ask').getByRole('button', { name: 'Delete workspace' }).click();
+  await expect(page.getByTestId('machine-server').getByTestId('ws-hers')).toHaveCount(0);
 });
 
 test('a docket with only its owner has no names and no switch', async ({ page }) => {

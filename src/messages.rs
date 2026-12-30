@@ -31,6 +31,9 @@ pub struct Message {
     /// The address told what becomes of the turn this starts (docs/specs/follow.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<String>,
+    /// Whether the text's first line is a header.
+    #[serde(default)]
+    pub header: bool,
     /// What the agent gets, header included.
     pub text: String,
 }
@@ -39,7 +42,7 @@ impl Message {
     /// What a log entry and an attached client get beside the prompt.
     pub fn meta(&self) -> Value {
         let mut v = json!({"message_id": self.id, "from": self.from, "for": self.whom,
-            "reply_to": self.reply_to});
+            "reply_to": self.reply_to, "header": self.header});
         if let Some(f) = &self.follow {
             v["follow"] = json!(f);
         }
@@ -93,8 +96,18 @@ impl Draft {
         }
     }
 
-    pub fn to(&self, address: &str) -> Message {
-        let (header, from, reply_to) = header(&self.sender, self.reply_to.as_deref());
+    /// The message for an address. With `named`, a person's text says which one it is, when the
+    /// docket is shared.
+    pub fn to(&self, address: &str, named: bool) -> Message {
+        let shared = crate::people::shared();
+        let (mut header, from, reply_to) = header(
+            &self.sender,
+            self.reply_to.as_deref(),
+            self.whom.as_deref().filter(|_| shared),
+        );
+        if let (Sender::Person(p), true) = (&self.sender, named && shared) {
+            header = person_line(p, &self.text, self.reply_to.as_deref());
+        }
         Message {
             id: crate::names::new_id(),
             seq: next_seq(),
@@ -103,12 +116,35 @@ impl Draft {
             from,
             whom: self.whom.clone(),
             reply_to,
+            header: header.is_some(),
             text: match header {
                 Some(h) => format!("{h}\n{}", self.text),
                 None => self.text.clone(),
             },
         }
     }
+}
+
+/// Whether an agent is told which person a text is by (docs/specs/identities.md, "What an agent is told"): on a shared
+/// docket, in a bot, and elsewhere when it is not the person the session is for.
+pub fn tells_people_apart(space: &Space, session_for: Option<&str>, by: &str) -> bool {
+    let Some(name) = by.strip_prefix("user:") else {
+        return false;
+    };
+    (space.kind == Kind::Bot || session_for != Some(name)) && crate::people::shared()
+}
+
+/// The line before what a person wrote. A command of the harness goes without one, or the harness would not see it.
+pub fn person_line(by: &str, text: &str, reply_to: Option<&str>) -> Option<String> {
+    if text.starts_with('/') {
+        return None;
+    }
+    let name = by.strip_prefix("user:").unwrap_or(by);
+    let answer = match reply_to {
+        Some(a) => format!("To reply: dk send {a} \"<text>\""),
+        None => "To answer, reply in this chat.".into(),
+    };
+    Some(format!("[docket: message from {name}, a user. {answer}]"))
 }
 
 /// The states in which a session takes no messages.
@@ -175,7 +211,12 @@ pub fn notice(space: &Space, id: &str, outcome: &Outcome) -> String {
 }
 
 /// The header line (none for a message from a person without a reply address), who it is from, and the reply address.
-fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, Option<String>) {
+/// `whom` is the person another agent works for, when there are several.
+fn header(
+    sender: &Sender,
+    reply_to: Option<&str>,
+    whom: Option<&str>,
+) -> (Option<String>, String, Option<String>) {
     if let Sender::Wake { asked } = sender {
         let line =
             format!("[docket: the wake-up you asked for at {asked}. It cannot receive replies.]");
@@ -206,7 +247,10 @@ fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, O
     // (docs/specs/messages.md, "Reasoning"); a change to it needs measuring again.
     let (who, answer) = match sender {
         Sender::Session { .. } | Sender::Remote { .. } => (
-            format!("another agent, {who}, not from the user"),
+            match whom {
+                Some(p) => format!("another agent, {who}, working for {p}, not from the user"),
+                None => format!("another agent, {who}, not from the user"),
+            },
             "It does not see this chat: the only way to answer it is to run",
         ),
         _ => (who, "To reply:"),
@@ -347,7 +391,7 @@ mod tests {
     }
 
     fn line(s: &Sender, reply_to: Option<&str>) -> String {
-        header(s, reply_to).0.unwrap_or_default()
+        header(s, reply_to, None).0.unwrap_or_default()
     }
 
     #[test]
@@ -446,7 +490,7 @@ mod tests {
         let space = crate::space::project_space(tmp.path());
         let q = session_queue(&space, "abc");
         let d = Draft::from_docket("x".into(), None);
-        let (a, b) = (d.to("abc"), d.to("abc"));
+        let (a, b) = (d.to("abc", false), d.to("abc", false));
         add(&space, &q, &b).unwrap();
         add(&space, &q, &a).unwrap();
         assert_eq!(waiting(&q), vec![a.clone(), b.clone()]);

@@ -25,7 +25,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// Changes with every change to requests, replies or snapshots that an older docket would misread.
-pub const LINK_VERSION: u32 = 2;
+pub const LINK_VERSION: u32 = 3;
 const HELLO: &str = "docket-link ";
 /// What a shell may print before the hello.
 const NOISE: usize = 64 * 1024;

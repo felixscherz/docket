@@ -141,12 +141,14 @@ function placed(snap, m, away) {
     return { other: other ? known(x.for)?.shown || x.for : null, mine: !other || !known(x.for) };
   };
   const it = (x) => ({ ...x, ...whose(x), id: onMachine(x.id, m), machine: m, away });
-  const session = (x) => ({ ...it(x), started_by: here(x.started_by, m) });
+  // A request waits for whom the turn is for, which can be somebody else than whom the session is for.
+  const waits = (x) => { const w = whose({ for: x.request?.for }); return { waitsFor: w.mine ? null : w.other }; };
+  const session = (x) => ({ ...it(x), ...waits(x), started_by: here(x.started_by, m) });
   const held = (x) => ({ sessions: x.sessions?.map(session), terminals: x.terminals?.map(it) });
   return {
     ...snap,
     shared,
-    people: people.map((p) => ({ address: here(`user:${p.name}`, m), shown: p.shown, me: p.name === snap.you })),
+    people: people.map((p) => ({ name: p.name, address: here(`user:${p.name}`, m), shown: p.shown, me: p.name === snap.you })),
     bots: snap.bots.map((b) => ({ ...b, ...held(b), machine: m, away, path: onMachine(b.path, m), main: onMachine(b.main, m) })),
     found_bots: snap.found_bots?.map((b) => ({ ...b, path: onMachine(b.path, m) })),
     projects: snap.projects.map((p) => ({
@@ -165,10 +167,12 @@ const Machine = ({ name }) => (name ? html`<span class="machine" data-testid="ma
 // lost, so then it asks first. A bot's main session has "Clear" instead. Resolves to an error text, or ''.
 const canFinish = (s) => !!s && !s.main && s.state !== 'ended';
 async function finish(s) {
+  const theirs = !!s.other;
   const lost = s.activity === 'working' ? 'is working; its turn will be lost'
     : s.activity === 'waiting' ? 'is waiting on an answer; the request will be dropped' : '';
-  if (lost && !await ask(`Session ${s.handle} ${lost}. Mark it done?`, 'Mark it done')) return 'cancelled';
-  const r = await op({ op: 'session_stop', id: s.id });
+  const said = [theirs && `is ${s.other}’s`, lost].filter(Boolean).join(' and ');
+  if (said && !await ask(`Session ${s.handle} ${said}. Mark it done?`, 'Mark it done')) return 'cancelled';
+  const r = await op({ op: 'session_stop', id: s.id, theirs });
   return r.ok ? '' : r.error;
 }
 
@@ -431,7 +435,7 @@ function App() {
             const ev = m.event;
             const id = onMachine(ev.session?.id, m.machine);
             if (ev.event === 'notify') {
-              setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, event: eventKey(ev), time: ev.time, text: ev.data?.text, from: here(ev.data?.from, m.machine), space: ev.space, session: id, machine: m.machine }, ...n]);
+              setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, event: eventKey(ev), time: ev.time, text: ev.data?.text, from: here(ev.data?.from, m.machine), whom: ev.for, space: ev.space, session: id, machine: m.machine }, ...n]);
             }
             if (ev.event === 'session.done' && ev.session) {
               setDone((d) => ({ ...d, [id]: { n: (d[id]?.n || 0) + 1, data: ev.data || {} } }));
@@ -469,7 +473,15 @@ function App() {
   const sessions = useMemo(() => indexSessions(snap), [snap]);
   const terminals = useMemo(() => indexTerminals(snap), [snap]);
   const waiting = Object.values(sessions).filter((s) => s.activity === 'waiting');
-  const needs = waiting.filter((s) => !s.away);
+  const needs = waiting.filter((s) => !s.away && !s.waitsFor);
+  // What waits for others is only listed (docs/specs/identities.md, "What needs you").
+  const nameFor = (n) => {
+    const on = sections.find((x) => (x.machine || null) === (n.machine || null))?.snap;
+    const p = n.whom && on?.people?.find((x) => x.name === n.whom);
+    return p && !p.me ? p.shown : null;
+  };
+  const told = notices.map((n) => ({ ...n, waitsFor: nameFor(n) }));
+  const mineToRead = told.filter((n) => !n.waitsFor);
 
   const open = (key) => {
     setTabs((t) => (t.includes(key) ? t : [...t, key]));
@@ -489,7 +501,7 @@ function App() {
     dismissed.current = [...dismissed.current, n.event].slice(-200);
     setNotices((all) => all.filter((x) => x.key !== n.key));
   };
-  const needsCount = needs.length + notices.length;
+  const needsCount = needs.length + mineToRead.length;
   // `looking` is the session whose chat is in the active tab; whether the window has the focus, the app knows.
   appState = (ok) => {
     setAllowed(ok);
@@ -524,7 +536,7 @@ function App() {
     const card = document.activeElement?.closest('.chat .card');
     const over = card && (card.matches('.open') || !card.closest('.chat').querySelector('.card.open'));
     if (here && !over) { come(active, { request: true }); return; }
-    const keys = [...needs.map((s) => s.id), ...notices.map((n) => n.key)];
+    const keys = [...needs.map((s) => s.id), ...mineToRead.map((n) => n.key)];
     if (!keys.length) { come('needs'); return; }
     const last = keys.indexOf(here ? active : lastNeed.current.key);
     // An entry that is gone left its place to the one after it.
@@ -622,12 +634,12 @@ function App() {
         </div>
         <div class="pane" ref=${pane} tabindex="-1">
           ${!active && html`<div class="empty">Pick a bot or a session on the left.</div>`}
-          ${active === 'needs' && html`<${Needs} needs=${waiting} notices=${notices} open=${open}
+          ${active === 'needs' && html`<${Needs} needs=${waiting} notices=${told} open=${open}
               dismiss=${dismiss} off=${APP_KEY && allowed === false} gone=${gone} forget=${() => setGone(false)} />`}
           ${tabs.filter((k) => k !== 'needs').map((k) => html`
             <div key=${k} style=${{ display: k === active ? 'contents' : 'none' }}>
               ${k === 'office'
-                ? html`<${OfficeView} snap=${sections[0].snap} sessions=${ownSessions} needs=${needs.filter((s) => !s.machine)} notice=${notices.find((n) => !n.machine)} up=${up} visible=${k === active} open=${open} />`
+                ? html`<${OfficeView} snap=${sections[0].snap} sessions=${ownSessions} needs=${needs.filter((s) => !s.machine)} notice=${mineToRead.find((n) => !n.machine)} up=${up} visible=${k === active} open=${open} />`
                 : isTerm(k)
                 ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} aim=${k === active ? aim : null} up=${upOn(k)} close=${() => close(k)} />`
                 : isWs(k)
@@ -1478,11 +1490,12 @@ function WorkspaceView({ project, slug, up, visible, active, open, close }) {
   const remove = async () => {
     const sessions = w?.sessions || [];
     const names = sessions.map((s) => (s.activity === 'idle' ? s.handle : `${s.handle} (${s.activity})`)).join(', ');
-    if (!await ask(`Delete workspace ${slug}?\n\n${names ? `Its sessions end: ${names}.` : 'It has no sessions.'}\n`
+    const theirs = !!w?.other;
+    if (!await ask(`Delete workspace ${slug}${theirs ? `, which is ${w.other}’s` : ''}?\n\n${names ? `Its sessions end: ${names}.` : 'It has no sessions.'}\n`
       + 'Unpushed and uncommitted work in it is lost.', 'Delete workspace')) return;
     const tabs = [wsKey(project, slug), ...sessions.map((s) => s.id), ...(w?.terminals || []).map((t) => `term:${t.id}`)];
     setDeleting(true); setRmErr('');
-    const r = await op({ op: 'ws_rm', slug, project });
+    const r = await op({ op: 'ws_rm', slug, project, theirs });
     setDeleting(false);
     if (r.ok) close(...tabs); else { setRmErr(r.error); load(); }
   };
@@ -1572,26 +1585,26 @@ function Needs({ needs, notices, open, dismiss, off, gone, forget }) {
       <a class="start" href=${appLink('notifications')}>Open notification settings</a></div>`}
     ${gone && html`<div class="needs-line" data-testid="session-gone">The session of that notification is gone.
       <button class="mini" onClick=${forget}>Dismiss</button></div>`}`;
-  if (needs.length === 0 && notices.length === 0) {
-    return html`${lines}<div class="empty">Nothing needs you.</div>`;
-  }
-  return html`
-    ${lines}
-    <div class="needs-list">
-      ${needs.map((s) => html`
+  const list = (mine) => html`<div class="needs-list">
+      ${needs.filter((s) => !s.waitsFor === mine).map((s) => html`
         <div class=${`entry ${s.away ? 'away' : ''}`} onClick=${() => !s.away && open(s.id)} key=${s.id} data-testid="needs-entry">
           <${Icon} owner=${s.owner} size=${28} />
-          <div class="body"><div class="where"><${Machine} name=${s.machine} /> ${s.title} · ${s.harness}${s.started_by?.startsWith('bot:') ? ` · started by ${s.started_by}` : ''}${s.other ? ` · for ${s.other}` : ''}</div>
+          <div class="body"><div class="where"><${Machine} name=${s.machine} /> ${s.title} · ${s.harness}${s.started_by?.startsWith('bot:') ? ` · started by ${s.started_by}` : ''}${s.waitsFor ? ` · for ${s.waitsFor}` : ''}</div>
           <div class="what">${requestSummary(s.request)}</div></div>
         </div>`)}
-      ${notices.map((n) => html`
+      ${notices.filter((n) => !n.waitsFor === mine).map((n) => html`
         <div class="entry" key=${n.key} data-key=${n.key} tabindex="-1" data-testid="notice">
           <${Icon} owner=${ownerOf(n.space, n.machine)} size=${28} />
-          <div class="body"><div class="where"><${Machine} name=${n.machine} /> ${n.from ? called(snap, n.from) : 'notify'}${n.space ? ` · ${n.space.name}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
+          <div class="body"><div class="where"><${Machine} name=${n.machine} /> ${n.from ? called(snap, n.from) : 'notify'}${n.space ? ` · ${n.space.name}` : ''}${n.waitsFor ? ` · for ${n.waitsFor}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
           <div class="what">${n.text}</div></div>
           <button class="mini" onClick=${() => dismiss(n)}>Dismiss</button>
         </div>`)}
     </div>`;
+  const others = [...needs, ...notices].filter((x) => x.waitsFor).length;
+  return html`
+    ${lines}
+    ${needs.length + notices.length > others ? list(true) : html`<div class="empty">Nothing needs you.</div>`}
+    ${others > 0 && html`<details class="for-others" data-testid="for-others"><summary>For others (${others})</summary>${list(false)}</details>`}`;
 }
 
 // ---------- the office (docs/specs/office.md) ----------
@@ -1850,12 +1863,10 @@ function changes(t) {
 }
 
 // A prompt as a chat item. A message (docs/specs/messages.md) says so beside its text: `m` is the line the core sent, with
-// `from` and `reply_to`. Its first line is the header then, unless a person wrote it without a reply address; a text of
-// theirs that only looks like a header stays text.
+// `from`, `reply_to` and whether its first line is a `header`; a text that only looks like it has one stays text.
 function userItem(text, m) {
   const it = { kind: 'user', text, message: m.message_id, from: m.from, replyTo: m.reply_to };
-  const plainly = !m.message_id || (m.from?.startsWith('user:') && !m.reply_to) || !text.startsWith('[docket: message from');
-  return plainly ? it : { ...it, text: text.slice(text.indexOf('\n') + 1) };
+  return m.header ? { ...it, text: text.slice(text.indexOf('\n') + 1) } : it;
 }
 
 // Fold one ACP session/update into the chat's items; `m` is the core's line it came in.
@@ -1864,7 +1875,7 @@ function applyUpdate(items, u, m) {
   const text = u.content?.type === 'text' ? u.content.text : u.content ? `[${u.content.type}]` : '';
   switch (u.sessionUpdate) {
     case 'user_message_chunk':
-      if (last?.kind === 'user' && last.fromLog && !m.message_id && !last.message) return [...items.slice(0, -1), { ...last, text: last.text + text }];
+      if (last?.kind === 'user' && last.fromLog && !m.message_id && !last.message && !m.header && last.from === m.from) return [...items.slice(0, -1), { ...last, text: last.text + text }];
       return [...items, { ...userItem(text, m), fromLog: true }];
     case 'agent_message_chunk':
     case 'agent_thought_chunk': {

@@ -121,9 +121,11 @@ impl Conn {
             .await
     }
 
-    pub async fn respond(&self, id: Value, result: Value) -> Result<()> {
-        self.write(&json!({"jsonrpc": "2.0", "id": id, "result": result}))
-            .await
+    /// `meta` is logged beside the answer.
+    pub async fn respond(&self, id: Value, result: Value, meta: &Value) -> Result<()> {
+        let msg = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        self.tap("out", &msg, meta);
+        self.write_line(&msg).await
     }
 
     pub async fn respond_error(&self, id: Value, code: i64, message: &str) -> Result<()> {

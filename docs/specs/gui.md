@@ -355,6 +355,8 @@ None for this build.
 
 ## Changes
 
+- 2026-12-30, with phase 2 of [identities.md](identities.md): "Needs you", its count and ⌘J have what waits for me or for
+  everyone, and what waits for others is folded below; ending or deleting what is for somebody else names them first.
 - 2026-12-30, with [identities.md](identities.md): the snapshot has `you`, `people`, `mistakes` and `for`; on a shared docket
   the page names the others and their work, and a machine's section has the switch "Mine" or "Everyone's"; a banner names
   what has to change in the configuration.

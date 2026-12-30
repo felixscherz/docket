@@ -137,6 +137,10 @@ impl Agent {
         // A message from another agent says after its header what to do.
         let text = match text.split_once('\n') {
             Some((h, t)) if h.starts_with("[docket: message from another agent") => t.trim(),
+            // And one from a person on a shared docket.
+            Some((h, t)) if h.starts_with("[docket: message from ") && h.contains(", a user. ") => {
+                t.trim()
+            }
             _ => text,
         };
         if let Some(m) = text.strip_prefix("model ") {

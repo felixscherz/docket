@@ -404,7 +404,7 @@ fn messages_of_two_people_wait_through_a_restart() {
                 let text = &l["message"]["params"]["prompt"][0]["text"];
                 (text.as_str().unwrap_or("").to_string(), l["for"].clone())
             })
-            .filter(|(t, _)| t.contains("from "))
+            .filter(|(t, _)| t.ends_with("\nfrom anna") || t.ends_with("\nfrom felix"))
             .collect()
     };
     t.server
@@ -535,7 +535,15 @@ fn terminals_setups_and_hooks_are_for_a_person() {
     );
 
     // A hook is for whom its workspace is, whoever deletes it.
-    let rm = ["ws", "rm", "a@server", "--project", "app", "--force"];
+    let rm = [
+        "ws",
+        "rm",
+        "a@server",
+        "--project",
+        "app",
+        "--force",
+        "--theirs",
+    ];
     t.felix.dk(&rm).ok();
     assert_eq!(said("hook"), ("anna".into(), json!("anna")));
 }
@@ -734,4 +742,222 @@ fn sshd_ties_a_key_to_its_person() {
         by_for(&workspace(&app, "a"), "created_by"),
         pair("user:anna", Some("anna"))
     );
+}
+
+/// What an agent got, one text per prompt.
+fn prompts(e: &Env, space: &Path, id: &str) -> Vec<String> {
+    let log = e.log(space, id);
+    let own = log
+        .iter()
+        .filter(|l| l["dir"] == "out" && l["message"]["method"] == "session/prompt");
+    own.map(|l| {
+        let t = &l["message"]["params"]["prompt"][0]["text"];
+        t.as_str().unwrap().to_string()
+    })
+    .collect()
+}
+
+#[test]
+fn an_agent_is_told_which_person_speaks() {
+    let t = team();
+    let bot = t.server.bot("po");
+    let send = |e: &Env, to: &str, text: &str, more: &[&str]| {
+        let to = format!("{to}@server");
+        let mut a = vec!["send", &to, text];
+        a.extend(more);
+        e.dk(&a).ok();
+    };
+    // In a bot, everybody; a command of the harness stays one.
+    send(&t.anna, "bot:po", "one", &[]);
+    send(&t.felix, "bot:po", "two\nlines", &[]);
+    send(&t.anna, "bot:po", "/compact", &[]);
+    let reply = ["send", "bot:po", "three", "--reply-to", "bot:po"];
+    t.server.dk(&reply).ok();
+    let main = text(&bot.join(".docket/main")).trim().to_string();
+    let line = |who: &str| {
+        format!("[docket: message from {who}, a user. To answer, reply in this chat.]\n")
+    };
+    let want = [
+        line("anna") + "one",
+        line("felix") + "two\nlines",
+        "/compact".into(),
+        "[docket: message from felix, a user. To reply: dk send bot:po \"<text>\"]\nthree".into(),
+    ];
+    t.server.until("the prompts", || {
+        prompts(&t.server, &bot, &main).len() == want.len()
+    });
+    assert_eq!(prompts(&t.server, &bot, &main), want);
+    let log = t.server.log(&bot, &main);
+    let headers: Vec<&Value> = log
+        .iter()
+        .filter(|l| !l["message_id"].is_null())
+        .map(|l| &l["header"])
+        .collect();
+    assert_eq!(headers, [true, true, false, true]);
+
+    // Elsewhere, only who the session is not for: typed in a chat or sent.
+    t.anna
+        .dk(&["ws", "new", "a@server", "--project", "app"])
+        .ok();
+    let a = t.app.join("workspaces/a");
+    let new = ["session", "new", "a@server", "--project", "app"];
+    let id = Env::id(t.anna.dk(&new).ok());
+    let own = id.trim_end_matches("@server");
+    let count = std::cell::Cell::new(0);
+    let next = || {
+        count.set(count.get() + 1);
+        t.server.until("the next prompt", || {
+            prompts(&t.server, &a, own).len() == count.get()
+        });
+        prompts(&t.server, &a, own).pop().unwrap()
+    };
+    send(&t.anna, own, "hers", &[]);
+    assert_eq!(next(), "hers");
+    send(&t.felix, own, "his", &[]);
+    assert_eq!(next(), line("felix") + "his");
+    let typed = |e: &Env, blocks: Value| {
+        let mut s = UnixStream::connect(e.root().join("state/dk.sock")).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(30)))
+            .unwrap();
+        let mut lines = BufReader::new(s.try_clone().unwrap()).lines();
+        let mut say = |v: Value| s.write_all(format!("{v}\n").as_bytes()).unwrap();
+        let mut until = |f: &dyn Fn(&Value) -> bool| loop {
+            let v: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+            if f(&v) {
+                return;
+            }
+        };
+        say(json!({"op": "attach", "id": own, "on": "server"}));
+        until(&|v| v["type"] == "attached");
+        say(json!({"op": "prompt", "pid": 1, "blocks": blocks}));
+        until(&|v| v["type"] == "end");
+    };
+    typed(&t.anna, json!([{"type": "text", "text": "typed"}]));
+    assert_eq!(next(), "typed");
+    typed(
+        &t.felix,
+        json!([{"type": "text", "text": "typed"}, {"type": "text", "text": "more"}]),
+    );
+    assert_eq!(next(), line("felix") + "typed");
+    typed(&t.felix, json!([{"type": "text", "text": "/compact"}]));
+    assert_eq!(next(), "/compact");
+
+    // Another agent says whom it works for: here Felix, who wrote to it last.
+    let env = [("DOCKET_SESSION", own)];
+    t.server
+        .dk_env(&a, &env, &["send", "bot:po", "a report"])
+        .ok();
+    t.server.until("the report", || {
+        prompts(&t.server, &bot, &main).len() == want.len() + 1
+    });
+    let last = prompts(&t.server, &bot, &main).pop().unwrap();
+    assert!(
+        last.contains("of project app, working for felix, not from the user."),
+        "{last}"
+    );
+}
+
+#[test]
+fn with_one_person_agents_are_told_nothing_new() {
+    let e = docket("server", "felix");
+    let bot = e.bot("po");
+    e.dk(&["send", "bot:po", "one"]).ok();
+    let main = text(&bot.join(".docket/main")).trim().to_string();
+    let other = Env::id(e.dk(&["session", "new", "bot:po"]).ok());
+    let env = [("DOCKET_SESSION", other.as_str()), ("DOCKET_BOT_ID", "po")];
+    e.dk_env(&bot, &env, &["send", "bot:po", "two"]).ok();
+    e.until("both", || prompts(&e, &bot, &main).len() == 2);
+    let got = prompts(&e, &bot, &main);
+    assert_eq!(got[0], "one");
+    assert!(!got[1].contains("working for"), "{}", got[1]);
+}
+
+#[test]
+fn what_waits_is_for_whom_the_turn_is() {
+    let t = team();
+    t.anna
+        .dk(&["ws", "new", "a@server", "--project", "app"])
+        .ok();
+    let a = t.app.join("workspaces/a");
+    let new = ["session", "new", "a@server", "--project", "app"];
+    let id = Env::id(t.anna.dk(&new).ok());
+    let own = id.trim_end_matches("@server");
+    let waits_for = || {
+        let mut s = UnixStream::connect(t.server.root().join("state/dk.sock")).unwrap();
+        s.write_all(b"{\"op\": \"watch\"}\n").unwrap();
+        let first = BufReader::new(s).lines().next().unwrap().unwrap();
+        let v: Value = serde_json::from_str(&first).unwrap();
+        v["snapshot"]["projects"][0]["workspaces"][0]["sessions"][0]["request"].clone()
+    };
+    t.felix.dk(&["send", &id, "permission"]).ok();
+    t.server.until("the question", || !waits_for().is_null());
+    assert_eq!(waits_for()["for"], "felix");
+    // Anybody can answer; the log says who did.
+    t.anna.dk(&["session", "answer", &id, "1"]).ok();
+    let answer = || {
+        let log = t.server.log(&a, own);
+        log.into_iter()
+            .find(|l| l["dir"] == "out" && !l["message"]["result"]["outcome"].is_null())
+    };
+    t.server.until("the answer", || answer().is_some());
+    assert_eq!(answer().unwrap()["by"], "user:anna");
+}
+
+#[test]
+fn notify_tells_whom_the_caller_works_for_or_somebody_named() {
+    let t = team();
+    let on = ["--on", "server", "notify"];
+    let say = |more: &[&str]| {
+        let mut a = on.to_vec();
+        a.extend(more);
+        t.anna.dk(&a)
+    };
+    say(&["own"]).ok();
+    say(&["--to", "felix", "named"]).ok();
+    say(&["--to", "all", "everyone"]).ok();
+    fails_with(&say(&["--to", "carl", "x"]), "no person carl on server");
+    for (text, whom) in [
+        ("own", json!("anna")),
+        ("named", json!("felix")),
+        ("everyone", Value::Null),
+    ] {
+        let ev = t.server.wait_event(text, |v| v["data"]["text"] == text);
+        assert_eq!(ev["for"], whom, "{text}");
+        assert_eq!(ev["data"]["from"], "user:anna");
+    }
+}
+
+#[test]
+fn what_is_for_somebody_else_ends_only_when_i_say_so() {
+    let t = team();
+    let new = |slug: &str| {
+        let at = format!("{slug}@server");
+        t.anna.dk(&["ws", "new", &at, "--project", "app"]).ok();
+        Env::id(t.anna.dk(&["session", "new", &at, "--project", "app"]).ok())
+    };
+    let (id, own) = (new("a"), new("b"));
+    let short = &id[..4];
+    fails_with(
+        &t.felix.dk(&["session", "stop", &id]),
+        &format!("{short} is anna's; --theirs stops it anyway"),
+    );
+    let rm = ["ws", "rm", "a@server", "--project", "app"];
+    fails_with(&t.felix.dk(&rm), "a is anna's; --theirs deletes it anyway");
+    // By its path too, and --force is about something else.
+    let path = t.app.join("workspaces/a");
+    fails_with(
+        &t.server
+            .dk(&["ws", "rm", path.to_str().unwrap(), "--force"]),
+        "a is anna's",
+    );
+    t.felix.dk(&["session", "stop", &id, "--theirs"]).ok();
+    let mut theirs = rm.to_vec();
+    theirs.push("--theirs");
+    t.felix.dk(&theirs).ok();
+    assert!(!path.exists());
+    // Her own needs nothing, and somebody who was removed guards nothing.
+    t.anna.dk(&["session", "stop", &own]).ok();
+    t.server.dk(&["person", "rm", "anna"]).ok();
+    let rm = ["ws", "rm", "b", "--project", "app"];
+    t.server.dk(&rm).ok();
 }

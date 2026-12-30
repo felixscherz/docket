@@ -252,6 +252,9 @@ pub enum Request {
         project: Option<String>,
         #[serde(default)]
         force: bool,
+        /// Also when it is for another person.
+        #[serde(default)]
+        theirs: bool,
     },
     /// `in` is the parent folder, instead of `bots_dir`.
     BotNew {
@@ -405,6 +408,9 @@ pub enum Request {
     },
     SessionStop {
         id: String,
+        /// Also when it is for another person.
+        #[serde(default)]
+        theirs: bool,
     },
     SessionOpen {
         id: String,
@@ -414,6 +420,9 @@ pub enum Request {
     },
     Notify {
         text: String,
+        /// The person to tell, or `all`; whom the caller works for when left out.
+        #[serde(default)]
+        to: Option<String>,
     },
     /// Spike (docs/spikes/prs.md).
     PrLs {
@@ -550,7 +559,7 @@ impl Request {
             | SessionRead { id, .. }
             | SessionWait { id, .. }
             | SessionAnswer { id, .. }
-            | SessionStop { id }
+            | SessionStop { id, .. }
             | SessionOpen { id }
             | SessionExport { id }
             | WakeRm { id }
