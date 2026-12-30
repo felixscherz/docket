@@ -54,6 +54,10 @@ pub enum Sender {
         record: Box<SessionRecord>,
         main: bool,
     },
+    /// A session itself, which asked for a wake-up at that time (docs/specs/triggers.md, "Wake-ups").
+    Wake {
+        asked: String,
+    },
     /// A session on another machine (docs/specs/machines.md): its address with the machine, and how a header names it.
     Remote {
         address: String,
@@ -163,7 +167,13 @@ pub fn notice(space: &Space, id: &str, outcome: &Outcome) -> String {
 
 /// The header line (none for a message from me without a reply address), who it is from, and the reply address.
 fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, Option<String>) {
+    if let Sender::Wake { asked } = sender {
+        let line =
+            format!("[docket: the wake-up you asked for at {asked}. It cannot receive replies.]");
+        return (Some(line), "docket".into(), None);
+    }
     let (who, from, own) = match sender {
+        Sender::Wake { .. } => unreachable!("has a header of its own"),
         Sender::Me => ("the user".to_string(), "me".to_string(), None),
         Sender::Docket => ("docket".to_string(), "docket".to_string(), None),
         Sender::Session {

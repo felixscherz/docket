@@ -1,6 +1,6 @@
 # Triggers: bots that wake on their own
 
-Status: Accepted
+Status: Accepted; phase 2, wake-ups, is implemented (see Phases and Changes)
 Date: 2026-12-30
 
 A bot wakes on a schedule, on an event of docket, or when something happens outside docket. A session can also ask to be
@@ -398,6 +398,23 @@ By hand once, with Claude Code and opencode: the first two success criteria.
 
 - 2026-12-30: accepted, with the three questions the draft had open settled as it proposed. Wake-ups are part of this
   spec. A missed time is always made up for, once. A failing trigger notifies me, once.
+- 2026-12-30, phase 2 implemented, before the others. Adaptations and readings:
+  - The message of a wake-up has the wake-up's ID and is accepted into the queue before the session is resumed. So a
+    crash in between sends nothing twice, and when the session cannot be resumed the message waits or is undelivered,
+    as any other.
+  - The wake-ups of a session in `error` or `handed_over` are dropped too, since it takes no messages, and those of a
+    bot when it is removed from the inventory. While a bot is unavailable, its wake-ups are tried again every minute.
+  - A command that printed nothing gives `It printed nothing.` instead of the end of its output. One that a signal
+    ended `was ended by signal 9`. A lost one has no output, since it went to the `dk serve` that ended.
+  - What a command left running is ended with it, so that it does not hold up the message. When a lost command still
+    runs after a crash of `dk serve`, the next one ends it.
+  - A command gets the session's launcher variables as `dk serve` knows them, not what the agent's shell has exported.
+  - A duration is one number and one unit. Of a time that comes twice when the clocks change, the first is taken; one
+    that does not exist is right after the gap.
+  - `<text>` of `-` is read from stdin, as with `dk send`. Everything after its first word is text, so the flags come
+    first.
+  - `--on` is refused for `dk wake`, which is for the session it runs in; `ls` and `rm` take it.
+  - The last bullet, on whose turn it was, waits for identities.md.
 
 ## Open questions
 

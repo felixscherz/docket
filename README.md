@@ -59,6 +59,10 @@ Agents use `dk` too: a bot starts an agent with `dk session new`, and the agent 
 message says who sent it and where to reply ([docs/specs/messages.md](docs/specs/messages.md)). The skill in
 [skills/dk](skills/dk/SKILL.md) teaches agents to start such work.
 
+An agent that waits for something ends its turn and has docket wake it:
+`dk wake --after "gh pr checks 12 --watch" "The checks are done"`, or `--in 30m` or `--at 17:30`
+([docs/specs/triggers.md](docs/specs/triggers.md)).
+
 A bot is told in its system prompt that it runs in docket, and reads the skill with `dk skill`. Agents in workspaces and
 project folders are told nothing, so install the skill for them; without it they can answer a message, but do not know
 how to start an agent. From a clone of this repository:

@@ -366,8 +366,9 @@ pub fn link_dk() -> Result<()> {
 }
 
 /// A session became `ended`, `error` or `handed_over`: the messages waiting for its ID are not delivered. Each goes to
-/// its log and, unless its space is being deleted, becomes an event. Its follower is told.
+/// its log and, unless its space is being deleted, becomes an event. Its follower is told. Its wake-ups are dropped.
 fn undelivered(host: &Host, space: &Space, record: &SessionRecord, deleting: bool) {
+    crate::wakes::drop_session(space, &record.id);
     let queue = messages::session_queue(space, &record.id);
     for m in messages::waiting(&queue) {
         log_entry(
@@ -1513,6 +1514,39 @@ impl Host {
         let _main = self.main_lock(bot).await;
         messages::add(bot, &messages::bot_queue(bot), &draft.to(&bot.label()))?;
         Ok(self.ensure_main_locked(bot, caller).await)
+    }
+
+    /// Accept a wake-up's message for a session, whatever keeps the session from running now; `run_accepted` then
+    /// delivers it.
+    pub async fn accept_for_session(&self, space: &Space, id: &str, m: &Message) -> Result<()> {
+        let sess = self.sess(space, id)?;
+        // Held, so that a session that ends now has the message among those it does not get.
+        let i = sess.inner.lock().await;
+        if messages::refuses(&i.record.state) {
+            return Err(Self::state_error(id, &i.record.state));
+        }
+        messages::add(space, &messages::session_queue(space, id), m)?;
+        sess.publish(&i);
+        Ok(())
+    }
+
+    /// The same for `bot:<name>`; `ensure_main` then delivers it.
+    pub async fn accept_for_bot(&self, bot: &Space, m: &Message) -> Result<()> {
+        let _main = self.main_lock(bot).await;
+        messages::add(bot, &messages::bot_queue(bot), m)
+    }
+
+    /// Resume a session if needed and deliver what it has accepted.
+    pub async fn run_accepted(self: &Arc<Self>, space: &Space, id: &str) -> Result<()> {
+        let sess = self.sess(space, id)?;
+        self.ensure_running(&sess).await?;
+        {
+            let mut i = sess.inner.lock().await;
+            i.paused = false;
+            sess.publish(&i);
+        }
+        self.kick(&sess).await;
+        Ok(())
     }
 
     /// Start the next turn when none runs.

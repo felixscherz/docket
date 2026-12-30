@@ -397,6 +397,7 @@ and sessions it starts are the bot's too. That is what `created_by` and `started
 | `dk session show [<id>] [--json]` | describes a session (see Showing a session) |
 | `dk session read <id> [--all]` | prints the agent's text from the last turn and any open permission request or question; `--all` the whole conversation, from the session's log |
 | `dk send <address> <text> [--reply-to <address>] [--follow]` | sends a message to a session or a bot, queued while a turn runs ([messages.md](messages.md)); `--follow` tells the sender what becomes of the turn ([follow.md](follow.md)) |
+| `dk wake --in <duration> \| --at <time> \| --after '<command>' <text>`, `dk wake ls`, `dk wake rm <id>` | wakes the session it runs in once, later or when a command has ended ([triggers.md](triggers.md)) |
 | `dk session wait <id> [--timeout <s>]` | blocks until the turn ends (exit 0) or the session waits on an answer (exit 2); exit 3 on timeout; returns at once when no turn runs, with exit 2 when a request is open and 0 otherwise; exit 4 when the session is or becomes `interrupted`, `error`, `ended` or `handed_over`; exit 4 at once for a session in `handed_over` |
 | `dk session answer <id> <option or text>` | answers its open permission request (ACP `session/request_permission`, by option ID or its number, counted from 1 in the order `dk session read` lists them) or question (ACP `elicitation/create`, form mode): plain text for a form with a single string field, else a JSON object matching the form's `requestedSchema`; an answer that does not match fails without being sent |
 | `dk session stop <id>` | cancels a running turn, closes the ACP session (when the agent supports `close`), ends the launcher, marks it `ended` |
@@ -681,6 +682,7 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-30, with [triggers.md](triggers.md): `dk wake`.
 - 2026-12-29, with [machines.md](machines.md): `[machine]` and `[machines]`, `dk machine`, and `--on` and `@<machine>` for
   what is on another machine.
 - 2026-12-27, with [follow.md](follow.md): `--follow`; `followed_by` in `dk session show`.
