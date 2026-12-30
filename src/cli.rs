@@ -98,6 +98,18 @@ enum Cmd {
         #[arg(long)]
         follow: bool,
     },
+    /// Wake the session this runs in once, with a text: at a time, or when a command has ended. It returns at once, so
+    /// end the turn after it. Prints the wake-up's ID.
+    #[command(args_conflicts_with_subcommands = true)]
+    Wake {
+        #[command(subcommand)]
+        cmd: Option<WakeCmd>,
+        #[command(flatten)]
+        when: WakeWhen,
+        /// What to tell the session; `-` reads it from standard input.
+        #[arg(required = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
     /// Send a notification (a `notify` event) from the caller.
     Notify {
         /// The person to tell, or `all` for everyone, instead of the one you work for.
@@ -392,6 +404,28 @@ enum WsCmd {
 }
 
 #[derive(Subcommand)]
+enum WakeCmd {
+    /// List this session's wake-ups; outside a session, every one.
+    Ls,
+    /// Remove a wake-up, and end its command.
+    Rm { id: String },
+}
+
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+struct WakeWhen {
+    /// After a while: 90s, 30m, 2h or 3d.
+    #[arg(long = "in", value_name = "DURATION")]
+    in_: Option<String>,
+    /// At a time: 17:30, or "2026-12-31 08:00", on this machine's clock.
+    #[arg(long, value_name = "TIME")]
+    at: Option<String>,
+    /// When a command has ended, with its exit status and the end of its output. It runs in this folder.
+    #[arg(long, value_name = "COMMAND")]
+    after: Option<String>,
+}
+
+#[derive(Subcommand)]
 enum BotCmd {
     /// Create a bot folder and add it to the inventory.
     New {
@@ -563,6 +597,7 @@ fn on_machine(cli: Cli) -> Result<i32> {
         | Cmd::Person { .. }
         | Cmd::Debug { .. }
         | Cmd::Init { .. }
+        | Cmd::Wake { cmd: None, .. }
         | Cmd::Link { .. }
         | Cmd::FakeAgent
         | Cmd::NotifyMac => bail!("--on does not go with this command; run it on {on}"),
@@ -886,6 +921,12 @@ fn run(cli: Cli) -> Result<i32> {
             reply_to,
             follow,
         } => send(address, text, reply_to, follow),
+        Cmd::Wake { cmd: Some(cmd), .. } => wake_cmd(cmd),
+        Cmd::Wake {
+            cmd: None,
+            when,
+            text,
+        } => wake(when, text),
         Cmd::Notify { to, text } => simple(Request::Notify {
             to,
             text: text.join(" "),
@@ -966,6 +1007,51 @@ fn send(
         ),
     }
     Ok(0)
+}
+
+/// `dk wake`.
+fn wake(when: WakeWhen, text: Vec<String>) -> Result<i32> {
+    let text = if text == ["-"] {
+        std::io::read_to_string(std::io::stdin())?
+    } else {
+        text.join(" ")
+    };
+    let v = request(Request::Wake {
+        r#in: when.in_,
+        at: when.at,
+        after: when.after,
+        text,
+    })?;
+    // The ID alone is on stdout, for scripts.
+    println!("{}", v["id"].as_str().unwrap_or(""));
+    match v["at"].as_str() {
+        Some(at) => eprintln!("wakes this session at {at}"),
+        None => eprintln!("wakes this session when the command has ended"),
+    }
+    Ok(0)
+}
+
+fn wake_cmd(cmd: WakeCmd) -> Result<i32> {
+    match cmd {
+        WakeCmd::Ls => {
+            let v = request(Request::WakeLs)?;
+            for w in v.as_array().into_iter().flatten() {
+                let when = match (w["at"].as_str(), w["after"].as_str()) {
+                    (Some(at), _) => format!("at {at}"),
+                    (None, after) => format!("after {}", shell_word(after.unwrap_or(""))),
+                };
+                let text = w["text"].as_str().unwrap_or("");
+                println!(
+                    "{:<14} {:<14} {when}  {}",
+                    q(&w["id"]),
+                    q(&w["to"]),
+                    text.lines().next().unwrap_or("")
+                );
+            }
+            Ok(0)
+        }
+        WakeCmd::Rm { id } => simple(Request::WakeRm { id }),
+    }
 }
 
 /// `dk debug paths`: one `<label>  <path>` line per file, resolved here as dk serve resolves them.

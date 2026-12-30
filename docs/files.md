@@ -111,6 +111,9 @@ base_commit = "…"
   or `dk bot new --image`; `<ext>` is `png`, `jpg`, `gif`, `webp` or `svg`. While it is written, `.docket/icon.new`
   and `.docket/icon.old` hold the new image and the one it replaces.
 - `<space>/.docket/lock`, `<project>/.docket/lock`: lock files for `flock`; their content is empty.
+- `<space>/.docket/wakes.json`: the space's wake-ups ([specs/triggers.md](specs/triggers.md)) until their messages are
+  accepted, a list of `{"id", "to", "asked", "for", "text"}` with `at` (a time) or `after` (a command); for a command also
+  `process`, its process group and start time, while it runs, and `ended`, what became of it. Gone when there are none.
 - `<workspace>/.docket/removing`: written by `dk ws rm` before it removes worktrees, so a rerun after a failed
   removal goes on from there instead of stopping sessions, exporting and running hooks again.
 - `$DOCKET_STATE_DIR/bin/dk`: a symlink to the binary `dk serve` runs from, first on the `PATH` of launchers and TUIs.

@@ -52,7 +52,7 @@ a turn, rather than docket wiring in a message to the bot that started it. Fixed
 the sender opts in to a notice when the turn ends.
 
 Nothing wakes a bot when CI finishes. The macOS run on app-phase-1 passed after the agent had gone idle, and nobody
-was told. This waits on triggers from outside events.
+was told. `dk wake --after` lets an agent ask to be woken then; waking a bot nobody told to wait needs triggers.
 
 An agent in a workspace can take a screenshot of the whole screen (`screencapture`). That is a permission of the
 harness, not of docket, but it bears on sandboxing through the workspace.

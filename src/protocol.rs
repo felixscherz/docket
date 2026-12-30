@@ -378,6 +378,22 @@ pub enum Request {
         #[serde(default)]
         follow: bool,
     },
+    /// Wake the calling session once: `in` a duration, `at` a time, or `after` a command has ended
+    /// (docs/specs/triggers.md, "Wake-ups"). Exactly one of the three.
+    Wake {
+        #[serde(default)]
+        r#in: Option<String>,
+        #[serde(default)]
+        at: Option<String>,
+        #[serde(default)]
+        after: Option<String>,
+        text: String,
+    },
+    /// The calling session's wake-ups; outside a session, every one.
+    WakeLs,
+    WakeRm {
+        id: String,
+    },
     SessionWait {
         id: String,
         #[serde(default)]
@@ -494,7 +510,10 @@ impl Request {
             | PersonLs
             | BotLs
             | ProjectLs
+            | WakeLs
             | TermLs => vec![],
+            // A session wakes itself.
+            Wake { .. } => vec![],
             MachineAdd { .. } | MachineRm { .. } | MachineName { .. } | Watch { .. } => vec![],
             PersonAdd { .. } | PersonRm { .. } | PersonOwner { .. } => vec![],
             // New things: `--on` says where. A path or URL is not a name.
@@ -543,6 +562,7 @@ impl Request {
             | SessionStop { id, .. }
             | SessionOpen { id }
             | SessionExport { id }
+            | WakeRm { id }
             | TermKill { id }
             | TermAttach { id } => vec![id],
             // Where the reply goes is for the receiver, and says nothing about where the message goes.

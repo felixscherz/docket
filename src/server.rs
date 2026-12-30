@@ -86,6 +86,7 @@ pub async fn serve() -> Result<()> {
     }
     tokio::spawn(host.clone().deliver_waiting(host.sweep()));
     tokio::spawn(host.clone().send_notices());
+    tokio::spawn(crate::wakes::run(host.clone()));
     tokio::spawn(crate::machines::run());
     // Spike (docs/spikes/prs.md): poll the forge for every workspace's PRs.
     tokio::spawn(crate::forge::poller());
@@ -116,7 +117,7 @@ pub async fn serve() -> Result<()> {
     }
     host.shutdown().await;
     crate::terminal::kill_all();
-    crate::setup::end_all().await;
+    tokio::join!(crate::setup::end_all(), crate::wakes::end_all());
     crate::git::end_all().await;
     let _ = std::fs::remove_file(&sock);
     paths::log("dk serve stopped");
@@ -588,6 +589,17 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                     })
                 }
             }
+        }
+        Request::Wake {
+            r#in,
+            at,
+            after,
+            text,
+        } => data(crate::wakes::add(host, ctx, r#in, at, after, text).await?),
+        Request::WakeLs => data(crate::wakes::ls(host, ctx).await?),
+        Request::WakeRm { id } => {
+            crate::wakes::rm(host, ctx, &id).await?;
+            data(format!("removed wake-up {id}"))
         }
         Request::SessionWait { id, timeout } => {
             let (sp, r) = host.find_session(&user()?, &id).await?;
@@ -1313,6 +1325,7 @@ async fn bot_rm(
         for r in bot.records() {
             h.stop_for(&bot, &r.id, delete).await?;
         }
+        crate::wakes::drop_space(&bot);
         let mut failed = Vec::new();
         for r in bot.records() {
             if let Err(e) = h.write_export(&bot, &r.id).await {
