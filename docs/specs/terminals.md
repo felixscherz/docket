@@ -1,6 +1,6 @@
 # Terminals: a shell in any space
 
-Status: Draft
+Status: Accepted
 Date: 2026-12-30
 
 A terminal in a workspace, bot or project, which I reach from the page and from `dk`. This replaces the spike of
@@ -339,8 +339,9 @@ the mouse. The spike never tried these.
 
 - 2026-12-30: settled with me that terminals end when `dk serve` restarts, with tmux through the `terminal` setting for who
   needs more.
+- 2026-12-30: accepted. The keys that detach stay as drafted, and are not confirmed yet.
 
 ## Open questions
 
-1. **Is `Ctrl+\` and then `d` free for you?** It must be a key that neither your shell, Neovim nor your terminal application
-   needs.
+1. **Is `Ctrl+\` and then `d` free for me?** Not confirmed yet. It must be a key that neither my shell, Neovim nor my
+   terminal application needs. To settle before phase 2, which builds `dk term attach`.
