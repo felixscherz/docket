@@ -30,4 +30,5 @@ pub mod server;
 pub mod setup;
 pub mod space;
 pub mod terminal;
+pub mod wakes;
 pub mod workspaces;

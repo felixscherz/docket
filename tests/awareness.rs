@@ -221,6 +221,8 @@ fn the_launcher_of_a_bots_session_gets_the_note_as_a_file() {
     assert_eq!(left.count(), 1);
     // No TUI, also when a bot's agent opens it, no handler and no hook.
     let given = [("DOCKET_NOTE", "/somewhere/note.md")];
+    // The reply is there before its turn has ended, and a session with a turn running is not handed over.
+    e.dk(&["session", "wait", &id]).ok();
     e.dk_env(&bot, &given, &["session", "open", &id]);
     let tui = std::fs::read_to_string(e.root().join("tui-env")).unwrap();
     assert!(

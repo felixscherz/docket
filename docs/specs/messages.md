@@ -168,6 +168,7 @@ A message from a session starts with one line, then a line break, then the text 
   `DOCKET_SESSION names no session: <id>`.
 - What docket sends to bots when a workspace is deleted is a message to `bot:<name>`, and starts with the
   line `[docket: message from docket. It cannot receive replies.]`.
+- A wake-up a session asked for has a header of its own ([triggers.md](triggers.md), "Wake-ups"), and is from `docket`.
 - Prompts from attached clients (`dk acp`, the GUI's chat) are not messages: they reach the agent as they came.
 
 ### Delivery (NORMATIVE)
@@ -287,6 +288,7 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 
 ## Changes
 
+- 2026-12-30, with [triggers.md](triggers.md): the header of a wake-up.
 - 2026-12-30, with [identities.md](identities.md): `for`, the person a message is for, in queues and logs; `user:<name>`
   instead of `me`.
 - 2026-12-27, with [follow.md](follow.md): `--follow`, with which a sender hears that a turn ended, failed or waits.

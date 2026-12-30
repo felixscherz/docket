@@ -27,7 +27,7 @@ Non-goals:
 
 - **Forwarding the agent's answer.** The notice says where to read it.
 - Following a session for good, or turns that others start in it, such as those I drive myself.
-- Waking a bot for events outside docket, such as CI. That waits on triggers.
+- Waking a bot for events outside docket, such as CI. `dk wake` does that ([triggers.md](triggers.md)).
 - Timeouts for an agent that keeps working and says nothing.
 
 ## Success criteria

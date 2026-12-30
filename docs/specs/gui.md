@@ -253,6 +253,7 @@ Every operation of the core, and where it is in the GUI.
 | `session_stop` | `dk session stop` | "Done" in the chat's footer and on a session's row in the sidebar (see "Done") |
 | `session_read` | `dk session read` | what a session last said, in the office |
 | `session_ls`, `session_wait`, `send` | `dk session ls/wait`, `dk send` | not as such: the sidebar and the chat show and send the same |
+| `wake`, `wake_ls`, `wake_rm` | `dk wake`, `dk wake ls/rm` | no: they are for agents; the chat shows the message that wakes |
 | `session_show` | `dk session show` | no: it is for agents; the sidebar and the chat show the same |
 | `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
 | `session_export` | `dk session export` | no: an export is a file for scripts |
