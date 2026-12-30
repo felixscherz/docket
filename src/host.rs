@@ -512,7 +512,7 @@ pub fn no_launcher(harness: &str) -> anyhow::Error {
     )
 }
 
-/// The harness of a new session: asked, else the bot's or the project's, else the user's, else `claude`.
+/// The harness of a new session: asked, else the bot's or the project's, else the user's, else the default one.
 pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
     if let Some(h) = asked {
         return Ok(h.to_string());
@@ -530,7 +530,7 @@ pub fn resolve_harness(space: &Space, asked: Option<&str>) -> Result<String> {
     }
     Ok(config::load_user()?
         .harness
-        .unwrap_or_else(|| "claude".into()))
+        .unwrap_or_else(|| config::DEFAULT_HARNESS.into()))
 }
 
 /// Take a space's lock to start a session. A workspace's lock file is never made again, and its record is read
