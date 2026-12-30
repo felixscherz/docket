@@ -24,7 +24,8 @@ it is inspiration, not something to keep or migrate.
   [identities.md](docs/specs/identities.md) for several people on one docket,
   [app.md](docs/specs/app.md) for the Mac app, built in the phases of [app-phases.md](docs/specs/app-phases.md),
   [instances.md](docs/specs/instances.md) for working on docket in docket,
-  [triggers.md](docs/specs/triggers.md) for bots that wake on a schedule or an outside event.
+  [triggers.md](docs/specs/triggers.md) for bots that wake on a schedule or an outside event,
+  [prs.md](docs/specs/prs.md) for the pull requests of a workspace.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.

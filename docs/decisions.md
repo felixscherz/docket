@@ -349,3 +349,19 @@ From [specs/triggers.md](specs/triggers.md), accepted today.
 - **What a script of a handler sends is called a script's message**, not mine. This settles the open question of the
   messages spec.
 - **How docket learns about pull requests and CI is left to a spec of its own.**
+
+## 2026-12-30, pull requests
+
+From [specs/prs.md](specs/prs.md), accepted today, in place of the spike of 2026-12-19.
+
+- **PRs are polled through `gh` and `glab`**, with the logins they have on the machine. "For now" of 2026-12-19 becomes the
+  design. docket only reads from the forge; agents open, merge and comment themselves.
+- **A PR found by a workspace's branch stays with the workspace** until that is deleted. `dk pr add` is for what the branch
+  does not tell, and a PR's link finds its workspace.
+- **Each thing that happens to a PR is one event with its outcome in the name**, such as `pr.checks_failed`. What wakes on it
+  is a trigger's or a handler's.
+- **Runs started by hand count as a PR's checks**, so docket can show a PR as failed that the forge shows as green.
+- **`dk pr wait` ends when the checks are done**, for an agent that asks to be woken then.
+- **Merged does not mean done.** docket deletes and marks nothing.
+- **A PR that waits for my review is not in "Needs you".** The bot tells me.
+- **My review comments wake nobody while agents use my login**, since docket cannot tell mine from theirs.
