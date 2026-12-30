@@ -1322,7 +1322,10 @@ fn harness_ls(sp: Option<&Space>) -> Result<Value> {
     let cfg = user()?;
     let default = match sp {
         Some(sp) => host::resolve_harness(sp, None)?,
-        None => cfg.harness.clone().unwrap_or_else(|| "claude".into()),
+        None => cfg
+            .harness
+            .clone()
+            .unwrap_or_else(|| config::DEFAULT_HARNESS.into()),
     };
     let (own, own_kind, own_file) = match sp.map(|sp| (sp, sp.kind)) {
         None => (Default::default(), "user", PathBuf::new()),
@@ -1351,7 +1354,7 @@ fn harness_ls(sp: Option<&Space>) -> Result<Value> {
     };
     let mut names: Vec<String> = own.keys().cloned().collect();
     names.extend(cfg.launchers.keys().cloned());
-    names.extend(["claude".to_string(), "opencode".to_string()]);
+    names.extend(config::BUILTIN_HARNESSES.iter().map(|h| h.to_string()));
     names.push(default.clone());
     names.sort();
     names.dedup();

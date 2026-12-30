@@ -20,7 +20,7 @@ it is inspiration, not something to keep or migrate.
   [follow.md](docs/specs/follow.md) for hearing when an agent's turn ends,
   [awareness.md](docs/specs/awareness.md) for how agents know about docket,
   [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
-  [app.md](docs/specs/app.md) for the Mac app,
+  [app.md](docs/specs/app.md) for the Mac app, built in the phases of [app-phases.md](docs/specs/app-phases.md),
   [instances.md](docs/specs/instances.md) for working on docket in docket.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
@@ -30,9 +30,10 @@ it is inspiration, not something to keep or migrate.
 
 All of docket's design lives in this repository:
 
-- `docs/vision.md`: changes only with my approval, in its own commit.
+- `docs/vision.md`: changes only with my approval, in its own commit. When a decision or an accepted spec departs from
+  it, propose the change to it in the same pull request.
 - `docs/decisions.md`: a decision is added as a new dated entry; one that revises an earlier entry says so,
-  and earlier entries are not edited.
+  and earlier entries are not edited. Accepting a spec adds an entry.
 - `docs/open-questions.md`: questions still open; a question that gets settled moves to `decisions.md` or a spec.
 - `docs/specs/<slug>.md`: designs to build.
 - `docs/research/`: the dated background the ADE started from; not kept up to date.
@@ -52,13 +53,45 @@ All of docket's design lives in this repository:
   reason in its Changes section before building differently.
 - Set the status to `Implemented` in the change that completes it.
 
-## Principles
+## Guardrails
 
-- **Mechanisms in docket, behaviour in skills.** docket provides folders, sessions, launchers, events and a CLI;
-  how a bot works is its role and its skills.
-- **Everything is a command, and files are the source of truth**, so bots can do what I can, including set up bots.
-- **Existing protocols over our own.** Agents are hosted over ACP; clients will reach them over AHP.
-- **The harness is a detail.** Never build for one harness what ACP gives for all.
+The vision and the decisions, as rules for every change. When a change breaks one, stop and ask me first; when I agree,
+record it as a dated entry in `docs/decisions.md`. **CI** marks what a test checks (`tests/guardrails.rs`,
+`docket-web/tests/page_requests.rs`, `scripts/check-docs.sh`); do not get around a check by weakening it.
+
+What to build:
+
+1. **A feature serves a goal in the vision**, and what is missing under "Now" goes before "Next" and "Later" unless I
+   choose otherwise. A new spec has a section "Fit with the vision" (**CI**): the goal it serves, the non-goals it comes
+   near, and the guardrails it bends.
+2. **Mechanisms in docket, behaviour in skills.** When a role, a skill or an `[[on]]` handler can do it with the `dk`
+   there is, docket does not.
+3. **Not what will be absorbed.** Do not build what a harness or a model will likely do soon. What lasts is the view
+   across harnesses and projects, my attention, workspaces and their lifecycle, and configuration I own as files.
+4. **The forge is the only built-in integration.** Outside events come in through `dk`; what goes out is a bot's own MCP
+   servers and commands.
+
+How it is built:
+
+5. **The harness is a detail.** Never build for one harness what ACP gives for all. Only the built-in launchers in
+   `src/config.rs` know one by name (**CI**).
+6. **Existing protocols over our own.** Agents are hosted over ACP, and docket never drives or reads a TUI. A spec that
+   adds a protocol of docket's own says why ACP and AHP do not do.
+7. **Everything is a command first.** The page and the app do nothing that `dk` cannot (**CI**), so bots can do what I can.
+8. **Files are the source of truth.** Nothing I configure is only in the app or in the daemon's state, and writing files
+   is enough to set up a bot.
+9. **Nothing assumes one machine or one person.** Everything belongs to the machine it was made on, nothing is merged by
+   name, no machine depends on a coordinator, and records say who did something.
+10. **docket stays out of conversations.** What it tells an agent is the header of a message, the note for bots and the
+    notice of a follow. Anything more needs a decision.
+11. **docket keeps no secrets and opens no port beyond localhost.** Logins are those of `git`, `ssh`, the forge's CLI and
+    the harnesses.
+12. **A guard against mistakes is not protection.** Whoever can run `dk` on a machine can do everything there. Say which
+    of the two a check is, and do not add permissions that look like a limit and are none.
+13. **No backwards compatibility yet.** docket is not in a phase where it has to keep old configuration, records, commands
+    or protocols working. Make the breaking change, without migrations, aliases or fallbacks, and say in the pull request
+    what breaks.
+14. **A spike is not a foundation.** Before a feature builds on a spike, the spike gets a spec.
 
 ## Build and test
 

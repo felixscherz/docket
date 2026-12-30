@@ -305,3 +305,16 @@ From [specs/follow.md](specs/follow.md), accepted today, after the test drive.
 - **docket still forwards no answer and sends no reminder**, as decided on 2026-12-24. The notice names the command that
   reads the session.
 - **A follow is for one turn**, not for a session, so turns I drive myself in the same session wake no bot.
+
+## 2026-12-30, guardrails
+
+From going through the vision, the decisions and the code again.
+
+- **The principles become guardrails**, numbered in `AGENTS.md`, with tests for those a test can check. They gather rules
+  that were only in entries here, such as absorption as a filter, or in single specs.
+- **Every new spec says how it fits the vision**, and what is missing under "Now" goes first unless I choose otherwise.
+  Until now nothing compared the order of work with the vision: bots that wake on their own are under "Now" since
+  2026-12-18, and have no spec yet.
+- **A spike gets a spec before a feature builds on it.** PRs and terminals are still the spikes of 2026-12-19.
+- **docket's own parts speak docket's own requests.** AHP stays the plan for clients that are not docket's. This narrows
+  "Build on AHP or something like it" of 2026-12-18 to what has been built.
