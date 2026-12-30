@@ -986,28 +986,27 @@ function BotRows({ b, active, open, close, up, formOpen, toggleForm, closeForm }
     </div>`;
 }
 
-// ---------- spikes: PRs (docs/spikes/prs.md) and terminals (docs/spikes/terminal.md) ----------
+// ---------- PRs (docs/specs/prs.md) ----------
 
 function Prs({ prs }) {
   const repos = Object.entries(prs?.repos || {});
-  const items = [];
-  for (const [repo, r] of repos) {
-    if (r.error) {
-      items.push(html`<span class="pr err" title=${r.error} key=${repo}>${repo}: forge error</span>`);
-      continue;
-    }
-    for (const pr of r.prs || []) {
-      const state = pr.draft && pr.state === 'open' ? 'draft' : pr.state;
-      const checks = { pass: '✓', fail: '✗', pending: '…' }[pr.checks] || '';
-      const label = repos.length > 1 ? `${repo}#${pr.number}` : `#${pr.number}`;
-      items.push(html`<a class=${`pr ${state}`} href=${pr.url} target="_blank" rel="noopener"
-          title=${`${pr.title}\n${state}${pr.review ? ` · ${pr.review.replace('_', ' ')}` : ''}${pr.checks ? ` · checks ${pr.checks}` : ''}`}
-          key=${`${repo}-${pr.number}`} data-testid="pr">${label} ${state}${checks && html` <span class=${`checks ${pr.checks}`}>${checks}</span>`}</a>`);
-    }
+  const items = repos.filter(([, r]) => r.error).map(([repo, r]) =>
+    html`<span class="pr err" title=${r.error} key=${repo}>${repo}: forge error</span>`);
+  for (const pr of prs?.prs || []) {
+    const state = pr.draft && pr.state === 'open' ? 'draft' : pr.state;
+    const open = pr.state === 'open';
+    const checks = open && { pass: '✓', fail: '✗', pending: '…' }[pr.checks];
+    const label = repos.length > 1 && pr.repo ? `${pr.repo}#${pr.number}` : `#${pr.number}`;
+    const words = [state, open && pr.review?.replace('_', ' '), checks && `checks ${pr.checks}`].filter(Boolean).join(' · ');
+    const seen = pr.seen ? `seen ${new Date(pr.seen).toLocaleString()}` : 'not seen yet';
+    items.push(html`<a class=${`pr ${state}`} href=${pr.url} target="_blank" rel="noopener" key=${pr.url} data-testid="pr"
+        title=${[pr.title, words, seen, pr.error].filter(Boolean).join('\n')}>${label} ${state}${checks && html` <span class=${`checks ${pr.checks}`}>${checks}</span>`}</a>`);
   }
   if (items.length === 0) return null;
-  return html`<div class="prs" title=${prs.checked ? `checked ${new Date(prs.checked).toLocaleTimeString()}` : ''}>${items}</div>`;
+  return html`<div class="prs">${items}</div>`;
 }
+
+// ---------- a spike: terminals (docs/spikes/terminal.md) ----------
 
 function TermButton({ req, up, open, label = '>_' }) {
   const [busy, setBusy] = useState(false);

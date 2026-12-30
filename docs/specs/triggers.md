@@ -331,8 +331,7 @@ trigger only the credentials it needs. That is where the vision puts the limit.
 The `dk` skill gains:
 
 - **Waiting for CI**: `dk wake --after "dk pr wait" "The checks of the PR are done"`, then end the turn. `dk pr wait`, from
-  the pull request spec, ends at once when the checks are done already. Until it exists, `gh pr checks 12 --watch` does
-  it. Never sit in the turn and wait. For another session's turn, `--follow` is the way.
+  the [pull request spec](prs.md), ends soon when the checks are done already. Never sit in the turn and wait. For another session's turn, `--follow` is the way.
 - **Setting up a trigger**: the settings, `--dry-run` to try it, and that a check should print what is there, not what
   is new.
 - End a session a trigger started, with `dk session stop`, once nothing more will come to it.

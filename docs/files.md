@@ -133,4 +133,5 @@ base_commit = "…"
   and the `target` folder of a development build.
 - `~/.docket/dev/<name>-<hash>/`: the instance of a development build ([instances.md](specs/instances.md)), with `state/`,
   `config/`, `bots/`, `projects/`, and `source`, the path of the worktree it belongs to. Deleted after the worktree.
-- `<workspace>/.docket/prs.json`: the last poll of the workspace's PRs (a spike, see [spikes/prs.md](spikes/prs.md)).
+- `<workspace>/.docket/prs.json`: the workspace's PRs and what was last known of each ([specs/prs.md](specs/prs.md), "The
+  record").

@@ -527,7 +527,8 @@ Guidance:
 
 Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`, `bot.removed`,
 `session.started`, `session.working`, `session.waiting`, `session.done` (a turn ended),
-`session.interrupted`, `session.error`, `session.ended`, `session.handed_over`, `message.undelivered`, `notify`.
+`session.interrupted`, `session.error`, `session.ended`, `session.handed_over`, `message.undelivered`, `notify`, and those
+of pull requests, `pr.*` ([prs.md](prs.md), "Events").
 
 ```json
 {

@@ -1,4 +1,4 @@
-// The spikes in the page: PRs in the sidebar (docs/spikes/prs.md) and terminals (docs/spikes/terminal.md).
+// PRs in the sidebar (docs/specs/prs.md) and the spike of terminals (docs/spikes/terminal.md).
 const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -7,8 +7,8 @@ const { Docket } = require('./harness');
 let d;
 test.beforeEach(async () => {
   d = new Docket();
-  // A fake gh, first on dk serve's PATH, that prints gh-out.json; and /bin/sh as the terminal's shell.
-  fs.writeFileSync(path.join(d.root, 'bin/gh'), `#!/bin/sh\ncat '${d.root}/gh-out.json'\n`, { mode: 0o755 });
+  // A fake gh, first on dk serve's PATH, that prints gh-out.json and knows of no runs started by hand; and /bin/sh as the terminal's shell.
+  fs.writeFileSync(path.join(d.root, 'bin/gh'), `#!/bin/sh\n[ "$1" = run ] && echo '[]' && exit\ncat '${d.root}/gh-out.json'\n`, { mode: 0o755 });
   d.env.PATH = `${path.join(d.root, 'bin')}:${d.env.PATH}`;
   d.env.SHELL = '/bin/sh';
   fs.appendFileSync(path.join(d.root, 'config/config.toml'), '[forge]\ninterval = 0\n');

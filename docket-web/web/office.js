@@ -462,7 +462,7 @@ export function createOffice(canvas, { onPick, iconUrl, textOn }) {
       }
     });
     // PRs as sheets of paper in the middle of the table.
-    const prs = Object.values(w?.prs?.repos || {}).flatMap((r) => r.prs || []);
+    const prs = w?.prs?.prs || [];
     prs.slice(0, 4).forEach((pr, i) => {
       const px = t.x + t.w / 2 - 4 + (i - (Math.min(4, prs.length) - 1) / 2) * 6;
       const st = String(pr.state).toLowerCase();

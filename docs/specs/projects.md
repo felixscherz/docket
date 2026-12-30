@@ -133,8 +133,8 @@ path = "~/code/web"
   - `checkout`: the checkout path in a workspace, default `<name>`.
   - `include`: gitignore patterns of ignored files to copy from the clone, read after its `.worktreeinclude`
     (see Files). Optional.
-  - `forge`: as in the PR spike ([spikes/prs.md](../spikes/prs.md)); also used by `--pr`.
-- `forge` at the top of `docket.toml` stays the PR spike's setting for every repository.
+  - `forge`: `gh`, `glab` or `none` ([prs.md](prs.md), "Forge and login"); also used by `--pr`.
+- `forge` at the top of `docket.toml` is the setting for every repository.
 - **A project is unreadable** when `docket.toml` does not parse, has a setting this spec does not define, at its top
   level, in a `[repos.<name>]` table or in an `[[on]]` or `[[before_delete]]` table (`repositories` included:
   `repositories is no longer supported; name each repository under [repos]`), or breaks one of these rules on

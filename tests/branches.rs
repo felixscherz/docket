@@ -26,6 +26,8 @@ fn serving_with_forges() -> Env {
         );
         common::first_run(&e.root().join(format!("bin/{cli}")));
     }
+    // Only the commands ask the forge, so that what the fakes record is theirs.
+    e.append_config("\n[forge]\ninterval = 0\n");
     e.kill_serve();
     let path = e.path_with(&e.root().join("bin"));
     e.start_serve_with(&[("PATH", &path)]);

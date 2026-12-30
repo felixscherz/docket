@@ -529,6 +529,7 @@ fn activate(space: &Space, ws: &mut WorkspaceToml, setup_ran: bool, caller: &str
     }
     if first {
         emit("workspace.created", space, Some(caller), json!({}));
+        crate::prs::stirred(space);
     }
     Ok(())
 }
@@ -656,7 +657,7 @@ pub async fn ws_new(project: &Path, args: NewArgs, who: &Asker, out: Out) -> Res
     }
     // (repository, existing branch)
     let mut wanted: Vec<(String, Option<String>)> = Vec::new();
-    let mut pr_number = None;
+    let mut from_pr = None;
     let mut repo_args = args.repos.clone();
     if let Some(url) = &args.pr {
         let u = forge::pr_url(url).ok_or_else(|| anyhow!("cannot read {url}: not a PR URL"))?;
@@ -693,13 +694,13 @@ pub async fn ws_new(project: &Path, args: NewArgs, who: &Asker, out: Out) -> Res
         if let Some(f) = set.filter(|f| f != u.forge) {
             bail!("cannot read {url}: {repo}'s forge is {f}");
         }
-        let pr = forge::read_pr(project, url, &u)
+        let pr = forge::read_pr(project, &u.url(), &u)
             .await
             .map_err(|e| anyhow!("cannot read {url}: {e:#}"))?;
         if pr.fork {
             bail!("PRs from forks are not supported");
         }
-        pr_number = Some(pr.number);
+        from_pr = Some((u.url(), repo.clone(), pr.number, pr.head.clone()));
         wanted.push((repo, Some(pr.head)));
     }
     for r in &repo_args {
@@ -746,9 +747,9 @@ pub async fn ws_new(project: &Path, args: NewArgs, who: &Asker, out: Out) -> Res
             include: pc.repos[r].include.clone(),
         });
     }
-    let slug = match (&args.slug, pr_number) {
+    let slug = match (&args.slug, &from_pr) {
         (Some(s), _) => s.clone(),
-        (None, Some(n)) => format!("pr-{n}"),
+        (None, Some((_, _, n, _))) => format!("pr-{n}"),
         (None, None) => bail!("a slug is needed"),
     };
     let new_name = args.new_branch.clone().unwrap_or_else(|| slug.clone());
@@ -765,6 +766,9 @@ pub async fn ws_new(project: &Path, args: NewArgs, who: &Asker, out: Out) -> Res
     .await?;
     let dir = space.dir.clone();
     let result: Result<()> = async {
+        if let Some((url, repo, number, head)) = &from_pr {
+            crate::prs::created_from(&space, url, repo, *number, head)?;
+        }
         // Step 3.
         for p in &plans {
             if has_origin(&p.clone).await {

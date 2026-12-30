@@ -155,7 +155,7 @@ dk machine name [<name>]              # show or set this machine's name
   address may all end in `@<machine>`: `docket@server`, `fix-login@server`, `bot:po@server`, `0135967329f9@server`. A command
   that takes one goes to that machine without `--on`, and fails when its arguments name different machines.
   `@` with this machine's own name is the same as none.
-- `--on all` works for `dk bot ls`, `dk project ls`, `dk ws ls` and `dk session ls`, and adds the machine to each row.
+- `--on all` works for `dk bot ls`, `dk project ls`, `dk ws ls`, `dk session ls` and `dk pr ls`, and adds the machine to each row.
   Machines that are away are named on stderr.
 - A name without a machine means this machine, or the one in `--on`. `dk` never looks for it on the others, and says so
   when it finds nothing: `no workspace fix-login on laptop`.

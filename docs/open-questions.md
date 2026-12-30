@@ -145,6 +145,6 @@ message goes to one bot or to all, and they reply into the chat. Orca has this. 
 3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
    [GUI spec](specs/gui.md), built on one machine and test-driven since ([feedback.md](feedback.md)).
 4. Build the [triggers spec](specs/triggers.md), with which bots wake on their own.
-5. Build the [pull requests spec](specs/prs.md) and the [terminals spec](specs/terminals.md) in place of their spikes.
+5. Build phase 2 of the [pull requests spec](specs/prs.md), and the [terminals spec](specs/terminals.md) in place of their spikes.
 6. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
    gets recorded.

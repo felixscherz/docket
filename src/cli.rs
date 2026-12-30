@@ -74,7 +74,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: SessionCmd,
     },
-    /// PRs of workspaces' branches, polled from gh or glab (a spike: docs/spikes/prs.md).
+    /// The PRs of workspaces, on GitHub through gh or on GitLab through glab.
     Pr {
         #[command(subcommand)]
         cmd: PrCmd,
@@ -295,18 +295,26 @@ enum HarnessCmd {
 
 #[derive(Subcommand)]
 enum PrCmd {
-    /// List the PRs found for one workspace, or for every active one.
+    /// List the PRs of one workspace, or of every active one.
     Ls {
         /// A workspace slug.
         workspace: Option<String>,
         #[arg(long)]
         project: Option<String>,
-        /// Ask the forge now instead of showing the last poll.
+        /// Ask the forge now instead of showing what was last known.
         #[arg(long)]
         refresh: bool,
         /// Print JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Wait until the checks of a workspace's PRs, or of one PR, are done. Exits with 0 when they passed, 2 when one
+    /// failed, and 3 when there is nothing to wait for.
+    Wait {
+        /// A workspace slug or a PR's URL; the workspace of the current folder when left out.
+        target: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
     },
 }
 
@@ -652,7 +660,23 @@ fn on_machine(cli: Cli) -> Result<i32> {
                 all: *all,
                 for_: for_.clone(),
             }),
-            _ => bail!("--on all goes with dk bot ls, dk project ls, dk ws ls and dk session ls"),
+            Cmd::Pr {
+                cmd:
+                    PrCmd::Ls {
+                        workspace: None,
+                        project,
+                        refresh,
+                        json: false,
+                    },
+            } => pr(PrCmd::Ls {
+                workspace: None,
+                project: project.clone(),
+                refresh: *refresh,
+                json: false,
+            }),
+            _ => bail!(
+                "--on all goes with dk bot ls, dk project ls, dk ws ls, dk session ls and dk pr ls"
+            ),
         };
         match ls {
             Ok(_) => code = 0,
@@ -1321,12 +1345,24 @@ fn ws(cmd: WsCmd) -> Result<i32> {
 }
 
 fn pr(cmd: PrCmd) -> Result<i32> {
-    let PrCmd::Ls {
-        workspace,
-        project,
-        refresh,
-        json: as_json,
-    } = cmd;
+    let (workspace, project, refresh, as_json) = match cmd {
+        PrCmd::Ls {
+            workspace,
+            project,
+            refresh,
+            json,
+        } => (workspace, project, refresh, json),
+        PrCmd::Wait { target, project } => {
+            let (v, code) = request_exit(Request::PrWait { target, project })?;
+            for p in v.as_array().into_iter().flatten() {
+                println!("{:<9}  {}", text(&p["outcome"]), text(&p["url"]));
+            }
+            if v.as_array().is_some_and(Vec::is_empty) {
+                println!("no open PR");
+            }
+            return Ok(code.unwrap_or(0));
+        }
+    };
     let v = request(Request::PrLs {
         workspace,
         project,
@@ -1336,46 +1372,66 @@ fn pr(cmd: PrCmd) -> Result<i32> {
         print_data(&v);
         return Ok(0);
     }
-    let str_of = |v: &Value| v.as_str().unwrap_or("").to_string();
-    for w in v.as_array().cloned().unwrap_or_default() {
-        let checked = w["checked"].as_str().unwrap_or("never");
-        println!("{} (checked {checked})", q(&w["workspace"]));
+    for w in v.as_array().into_iter().flatten() {
+        println!("{}", q(&w["workspace"]));
         if let Some(e) = w["error"].as_str() {
             println!("  error: {e}");
         }
-        for (repo, r) in w["repos"].as_object().cloned().unwrap_or_default() {
+        let prs = w["prs"].as_array().cloned().unwrap_or_default();
+        for p in &prs {
+            let state = match text(&p["state"]) {
+                "open" if p["draft"] == true => "draft",
+                s => s,
+            };
+            let mut more: Vec<String> = Vec::new();
+            if p["state"] == "open" {
+                let checks = p["checks"].as_str().map(|c| format!("checks {c}"));
+                more.extend(checks);
+                more.extend(p["review"].as_str().map(|r| r.replace('_', " ")));
+            }
+            println!(
+                "  {:<12} #{:<5} {state:<7} {:<32} {}  {}  (seen {})",
+                p["repo"].as_str().unwrap_or("-"),
+                p["number"],
+                more.join(", "),
+                text(&p["title"]),
+                text(&p["url"]),
+                p["seen"].as_str().map(clock).unwrap_or("never".into()),
+            );
+            if let Some(e) = p["error"].as_str() {
+                println!("  {:<12} error: {e}", "");
+            }
+        }
+        let repos = w["repos"].as_object();
+        for (repo, r) in repos.into_iter().flatten() {
             if let Some(e) = r["error"].as_str() {
-                println!("  {repo:<20} error: {e}");
-                continue;
+                println!("  {repo:<12} error: {e}");
+            } else if let Some(n) = r["note"].as_str() {
+                println!("  {repo:<12} {n}");
+            } else if !prs.iter().any(|p| p["repo"] == **repo) {
+                println!("  {repo:<12} no PR for {}", text(&r["branch"]));
             }
-            if let Some(n) = r["note"].as_str() {
-                println!("  {repo:<20} {n}");
-                continue;
-            }
-            let prs = r["prs"].as_array().cloned().unwrap_or_default();
-            if prs.is_empty() {
-                println!("  {repo:<20} no PR for {}", str_of(&r["branch"]));
-            }
-            for p in prs {
-                let mut state = str_of(&p["state"]);
-                if p["draft"].as_bool() == Some(true) && state == "open" {
-                    state = "draft".into();
-                }
-                let extra: Vec<String> = [&p["checks"], &p["review"]]
-                    .iter()
-                    .filter_map(|x| x.as_str().map(str::to_string))
-                    .collect();
-                println!(
-                    "  {repo:<20} #{:<6} {state:<7} {:<16} {}  {}",
-                    p["number"],
-                    extra.join(","),
-                    str_of(&p["title"]),
-                    str_of(&p["url"])
-                );
-            }
+        }
+        if repos.is_none_or(|r| r.is_empty()) && prs.is_empty() {
+            println!("  not looked at yet");
         }
     }
     Ok(0)
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+/// A time as the clock here has it.
+fn clock(time: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(time)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|_| time.into())
 }
 
 fn term(cmd: TermCmd) -> Result<i32> {

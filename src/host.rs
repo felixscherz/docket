@@ -1807,6 +1807,7 @@ impl Host {
                             data,
                         );
                     }
+                    crate::prs::stirred(&sess.space);
                     if let Some(d) = r.done.take() {
                         let _ = d.send(end);
                     }

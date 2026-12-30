@@ -26,6 +26,7 @@ pub mod paths;
 pub mod people;
 pub mod project;
 pub mod protocol;
+pub mod prs;
 pub mod server;
 pub mod setup;
 pub mod space;

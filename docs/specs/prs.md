@@ -1,6 +1,6 @@
 # Pull requests: which ones a workspace has, and what becomes of them
 
-Status: Accepted
+Status: Accepted; phase 1 is implemented (see Phases and Changes)
 Date: 2026-12-30
 
 docket knows the pull requests of a workspace, shows them, and says when one is opened or merged, reviewed, or its checks
@@ -207,8 +207,8 @@ Guidance:
 - They replace `workspace.pr`. `space` is the workspace, with its `created_by`; `session` is `null`; `for` is the workspace's;
   `data` has the fields of the PR, and `previous`: the value before of what changed, or `null`.
 - **Checks have an outcome** when two looks at least 30 seconds apart gave the same `pass` or `fail` for the same head. Each
-  head and outcome gives one event. The same outcome for the same head gives another one only after a look saw the checks
-  pending in between, as when they are run again.
+  outcome gives one event, unless it is the one told last for this head and no look saw the checks pending since. So a new
+  head, checks that are run again, and an outcome that changed each give one.
 - For a PR that was made from or added, the first look emits nothing: its state, checks and review are where it starts.
 - Every change is found by comparing with the record. So what happened while `dk serve` was not running, or while the forge did
   not answer, gives its events with the next look: one for each kind of change, for where the PR is now.
@@ -283,12 +283,15 @@ dk pr wait [<workspace> | <url>]
 { "prs": [ { "url": "https://github.com/acme/api/pull/12", "repo": "api", "number": 12, "title": "Fix the login",
              "branch": "fix-login", "head": "…", "state": "open", "draft": false, "checks": "pass", "review": null,
              "source": "found", "seen": "2026-12-30T10:00:00Z",
-             "outcome": { "head": "…", "checks": "pass", "since": "2026-12-30T09:59:20Z", "told": true } } ],
-  "repos": { "api": { "forge": "gh", "branch": "fix-login", "looked": "2026-12-30T10:00:00Z", "error": null } } }
+             "outcome": { "head": "…", "checks": "pass", "since": "2026-12-30T09:59:20.000Z", "told": "pass" },
+             "error": null } ],
+  "repos": { "api": { "forge": "gh", "branch": "fix-login", "looked": "2026-12-30T10:00:00Z", "error": null,
+                       "note": null } } }
 ```
 
-- `outcome` is the outcome seen last, since when, and whether its event was emitted. A look that sees pending checks or
+- `outcome` is the outcome seen last, since when, and which one the last event was for. A look that sees pending checks or
   another head clears it.
+- `error` says why the last look got no answer for this PR or repository, and `note` why nothing is asked for a repository.
 - A file that cannot be read counts as none, and is logged. The spike's files are such files.
 - The `watch` snapshot has its content as `prs` on each workspace.
 
@@ -317,7 +320,7 @@ The `dk` skill gains:
 
 ### Phases
 
-1. **The record and the events.** Belonging, looking, checks, events, `ls` and `wait`, with today's chips on the new record.
+1. **The record and the events.** Implemented 2026-12-30. Belonging, looking, checks, events, `ls` and `wait`, with today's chips on the new record.
    Done when the first and fourth success criteria hold with a handler. Triggers on PRs need only this.
 2. **Links and the page.** `add`, `rm`, `show`, the chips, errors per project, ⌘K. Done when the second and third hold.
 
@@ -357,3 +360,19 @@ Before building, by hand with the real tools, since the design rests on it and c
 - 2026-12-30: accepted as drafted, with the three questions the draft had open settled as it proposed. A PR that waits for my
   review is not in "Needs you". Runs started by hand count as a PR's checks, so docket can show a PR as failed that GitHub
   shows as green. My review comments wake nobody while agents use my login.
+- 2026-12-30, phase 1 implemented. One rule is changed, because it lost news: a head and outcome gave one event until checks
+  were seen pending again. When a run started by hand fails, is started again and passes between two looks, and then a third
+  one fails, that failure would have been told to nobody. Now an outcome is told whenever it is not the one told last.
+- 2026-12-30, adaptations and readings of phase 1:
+  - The record has an `error` for a PR as well, since the forge can fail for one of several, and a `note`.
+  - A merge request whose branch is in another project than its target is not found by itself, because `glab mr list` does not
+    name that project. It needs `dk pr add`.
+  - A merge request that is `locked` is one being merged, so it is still open. The spike had it as closed.
+  - An outcome of `dk pr wait` counts only from its own looks, so it takes at least 30 seconds, also when the checks were done.
+    It waits the 2 minutes for a PR without checks also when others passed, since they may not be listed yet.
+  - `dk pr wait` for a PR that no workspace has looks once in the workspace of the current folder before it fails.
+  - `dk pr ls --project` lists the workspaces of that project; the spike ignored it without a workspace.
+  - One forge gets at most 6 questions at a time.
+  - `dk pr show`, `add` and `rm`, the page beyond the chips, and `--on all` for `show` are phase 2.
+  - The three things to check by hand with the real tools are still to be checked. The code does not depend on the first two:
+    runs started by hand are asked for either way, and a review decision that GitHub leaves out gives no event.

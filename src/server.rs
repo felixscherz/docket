@@ -88,8 +88,7 @@ pub async fn serve() -> Result<()> {
     tokio::spawn(host.clone().send_notices());
     tokio::spawn(crate::wakes::run(host.clone()));
     tokio::spawn(crate::machines::run());
-    // Spike (docs/spikes/prs.md): poll the forge for every workspace's PRs.
-    tokio::spawn(crate::forge::poller());
+    tokio::spawn(crate::prs::run());
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut gone = std::pin::pin!(crate::instance::source_gone());
@@ -253,12 +252,23 @@ pub async fn connection(
         }
         other => other,
     };
-    let resp = match handle(&host, req, &ctx).await {
+    let waits = matches!(req, Request::PrWait { .. });
+    let handled = tokio::select! {
+        r = handle(&host, req, &ctx) => r,
+        // Nobody is left to tell what a wait without an end of its own found.
+        _ = gone(&mut lines), if waits => return Ok(()),
+    };
+    let resp = match handled {
         Ok(Reply::Data(d)) => json!({"ok": true, "data": d}),
         Ok(Reply::Exit(d, code)) => json!({"ok": true, "data": d, "exit": code}),
         Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
     };
     write_line(&mut w, &resp).await
+}
+
+/// Until the client closes its connection.
+async fn gone(lines: &mut tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>) {
+    while let Ok(Some(_)) = lines.next_line().await {}
 }
 
 enum Reply {
@@ -318,7 +328,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         Request::ProjectAdd { path, no_repo } => {
             let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(&path));
             let added = crate::project::add(&dir, no_repo).await?;
-            crate::forge::poll_added(&dir);
+            crate::prs::project_added(&dir);
             data(added)
         }
         Request::RepoAdd {
@@ -685,7 +695,6 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             let p = inventory::resolve_project(&user()?, project.as_deref(), &ctx.cwd)?;
             data(project_show(&p).await?)
         }
-        // Spike (docs/spikes/prs.md).
         Request::PrLs {
             workspace,
             project,
@@ -694,12 +703,37 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             let cfg = user()?;
             let spaces = match workspace {
                 Some(w) => vec![space::parse_space(&cfg, &w, project.as_deref(), &ctx.cwd)?],
-                None => crate::forge::all_workspaces(),
+                None => {
+                    let of = project
+                        .map(|p| inventory::resolve_project(&cfg, Some(&p), &ctx.cwd))
+                        .transpose()?;
+                    let mut all = crate::prs::active_workspaces(&cfg);
+                    all.retain(|sp| of.is_none() || sp.project == of);
+                    all
+                }
             };
             if spaces.iter().any(|sp| sp.kind != Kind::Workspace) {
-                bail!("PRs are tracked for workspaces only");
+                bail!("only workspaces have PRs");
             }
-            data(crate::forge::pr_ls(spaces, refresh).await?)
+            data(crate::prs::ls(spaces, refresh).await?)
+        }
+        Request::PrWait { target, project } => {
+            let cfg = user()?;
+            let here = || space::space_at(&cfg, &ctx.cwd);
+            let sp = match &target {
+                Some(t) if crate::forge::pr_url(t).is_some() => here().ok(),
+                Some(t) if t.contains("://") => bail!("{t} is not a PR URL"),
+                Some(w) => Some(space::parse_space(&cfg, w, project.as_deref(), &ctx.cwd)?),
+                None => Some(here()?),
+            };
+            let is_url = target.as_deref().is_some_and(|t| t.contains("://"));
+            let sp = match sp {
+                Some(sp) if sp.kind == Kind::Workspace => Some(sp),
+                Some(sp) if !is_url => bail!("{} is not a workspace", sp.label()),
+                _ => None,
+            };
+            let (code, prs) = crate::prs::wait(&cfg, target.as_deref(), sp).await?;
+            Ok(Reply::Exit(json!(prs), code))
         }
         // Spike (docs/spikes/terminal.md).
         Request::TermNew {
@@ -1873,8 +1907,9 @@ async fn snapshot(host: &Arc<Host>, ctx: &Ctx) -> Value {
                     Ok(w) => json!({"slug": w.slug, "title": w.title, "state": w.state,
                         "created_by": w.created_by, "for": w.whom, "repos": workspaces::repos_json(&w),
                         "sessions": sessions,
-                        // Spikes: docs/spikes/prs.md and docs/spikes/terminal.md.
-                        "prs": crate::forge::read(&s), "terminals": terminals_of(&s)}),
+                        "prs": crate::prs::snapshot(&s),
+                        // Spike: docs/spikes/terminal.md.
+                        "terminals": terminals_of(&s)}),
                     Err(_) => json!({"slug": s.name, "state": "unreadable", "sessions": sessions}),
                 });
             }
