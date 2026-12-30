@@ -1,6 +1,6 @@
 # Identities: several people on one docket
 
-Status: Accepted; phase 1 is implemented (see Phases and Changes)
+Status: Accepted; phases 1 and 2 are implemented, except what waits for phases 2 and 3 of machines.md (see Phases and Changes)
 Date: 2026-12-29
 
 A team shares one `dk serve` on a remote machine. Everyone works on the same projects, in workspaces of their own, and
@@ -338,6 +338,22 @@ runs the printed `authorized_keys` line against a real `sshd` where there is one
   of `mine = true`, and `dk` has no `--mine`, which `--for` does with a name. Somebody with different names on
   different machines lists each. `dk person owner <name>` changes the name in the handlers of the user configuration too, so
   that notifications do not stop. The switch in the page keeps its words.
+- 2026-12-30, phase 2 implemented. Adaptations and readings:
+  - A log entry and a queued message have `header`, which says that the first line of the text is docket's. The page used to
+    tell it by the sender, which no longer works, since a person's text has a line or not. Chats from before show the
+    line as text.
+  - A command that starts with `/` goes without the line also with `--reply-to`; the reply address is then only in the log.
+  - With `--reply-to` in one's own session, the header stays that of messages.md, `message from the user`.
+  - Snapshots have `for` in a session's `request`: whom its running turn is for. "Needs you" and the office go by it.
+  - `--theirs` compares with whom the caller works for, so a bot that Anna asked can end what is Anna's. What is for somebody
+    who was removed needs it no longer.
+  - The log has `by` beside the answer to a request.
+  - The link version is 3, since an older docket would ignore `--to` and `--theirs` without a word.
+  - The wording of the line was not tried with Claude Code and opencode yet, since the tests never call a model. That is still
+    to do.
+  - Handlers on a laptop for events of a shared machine wait for phase 3 of machines.md, which brings those events there; and
+    the header that says that nothing on a laptop can be answered is, until its phase 2, the one that messages from another
+    machine have now.
 
 ## Open questions
 

@@ -588,7 +588,7 @@ and a failure emits `workspace.error` with the reason.
 - When step 3 or 4 fails, the command stops before step 5, leaves the workspace in `deleting` with its files intact,
   and exits non-zero naming what failed. With `--force`, a failed export or hook is reported and skipped.
 - When step 6 or 7 fails, the state stays `deleting`, everything left is printed, and `dk ws rm` again continues.
-- Any caller may delete any workspace.
+- Any caller may delete any workspace; what is for another person needs `--theirs` ([identities.md](identities.md)).
 - A workspace in state `creating` has no sessions: steps 2 to 5 are skipped.
 
 ### Removing a bot (NORMATIVE)
@@ -682,6 +682,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-30, with phase 2 of [identities.md](identities.md): `dk notify --to`; `dk ws rm` and `dk session stop` need
+  `--theirs` for what is for another person.
 - 2026-12-30, with [identities.md](identities.md): people have names, and `me` is gone; `[machine] owner`, `[people]` and
   `dk person`; `for` in records and events, `--for`; one or more names in `started_by` of handlers; terminals have `DOCKET_STARTED_BY`,
   and terminals, setups, hooks and handlers `DOCKET_FOR`.

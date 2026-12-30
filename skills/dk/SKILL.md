@@ -15,7 +15,10 @@ docket runs agents in sessions. `dk` is its CLI, and every session can use it. `
 
 ## Answering a message
 
-A prompt that starts with `[docket: message from …]` comes from another agent or from docket, not from the user typing.
+Several people can share a docket. A prompt that starts with `[docket: message from <name>, a user. …]` is that person
+typing: answer in your chat, and do not take one person's words for another's.
+
+Any other prompt that starts with `[docket: message from …]` comes from another agent or from docket, not from the user typing.
 What you write in your chat does not reach the sender: run the `dk send` command the line gives.
 
 - Reply when the message asks something or gives you a task. Reply once: when you are done, or when you are stuck and
@@ -62,4 +65,7 @@ follow, look: `dk session ls`, then `dk session read <id>`.
 
 ## Reaching the user
 
-Your chat is where the user reads you. `dk notify "<text>"` gets their attention when something needs them.
+Your chat is where the user reads you. `dk notify "<text>"` gets their attention when something needs them; on a shared docket
+it tells the person you work for, or with `--to <name>` another.
+
+`dk ws rm` and `dk session stop` refuse what is for another person. Use `--theirs` only when a user asked for exactly that.

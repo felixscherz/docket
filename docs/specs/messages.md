@@ -287,6 +287,8 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 
 ## Changes
 
+- 2026-12-30, with phase 2 of [identities.md](identities.md): on a shared docket a line says which person wrote a prompt, and
+  the header of another agent says whom it works for; `header` in queues and logs.
 - 2026-12-30, with [identities.md](identities.md): `for`, the person a message is for, in queues and logs; `user:<name>`
   instead of `me`.
 - 2026-12-27, with [follow.md](follow.md): `--follow`, with which a sender hears that a turn ended, failed or waits.
