@@ -335,9 +335,12 @@ the mouse. The spike never tried these.
 - An agent needs a long-running program that I can see too, such as a dev server.
 - ghostty-web falls behind, or a TUI I use looks wrong in it.
 
+## Changes
+
+- 2026-12-30: settled with me that terminals end when `dk serve` restarts, with tmux through the `terminal` setting for who
+  needs more.
+
 ## Open questions
 
-1. **May terminals end when `dk serve` restarts?** The draft says yes, with tmux through `terminal` for who needs more. The
-   other choice is a holder process per terminal, as a fourth phase.
-2. **Is `Ctrl+\` and then `d` free for you?** It must be a key that neither your shell, Neovim nor your terminal application
+1. **Is `Ctrl+\` and then `d` free for you?** It must be a key that neither your shell, Neovim nor your terminal application
    needs.
