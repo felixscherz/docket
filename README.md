@@ -97,6 +97,17 @@ dk --on all session ls
 The GUI then has a section per machine. The daemon connects by itself, so the key has to work without being asked for,
 through an ssh agent for example. The design is [docs/specs/machines.md](docs/specs/machines.md).
 
+People who trust each other can share the docket on a server, each from their own laptop:
+
+```sh
+dk person add anna --key anna.pub  # on the server: prints a line for ~/.ssh/authorized_keys there
+dk machine add me@server           # on Anna's laptop
+```
+
+Everything there then says who it is by and whom it is for, and nothing on the server can reach a laptop. They share the
+server's account, so this does not keep them from each other's work. The design is
+[docs/specs/identities.md](docs/specs/identities.md).
+
 ## The GUI
 
 `dk-web` is a web UI on localhost: bots and projects in a sidebar with a spinner where agents are working,

@@ -6,6 +6,7 @@
 
 use crate::host::{self, Host};
 use crate::messages::{self, Draft, Message, Sender};
+use crate::people::Asker;
 use crate::protocol::Ctx;
 use crate::space::{self, SessionRecord, Space};
 use crate::{config, paths, setup};
@@ -37,6 +38,9 @@ struct Wake {
     to: String,
     /// When it was asked for, as the message says it.
     asked: String,
+    /// Whom the turn was for that asked for it: a person's name.
+    #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
+    whom: Option<String>,
     text: String,
     /// The time it is for (RFC 3339), or the command it waits for.
     #[serde(default, with = "rfc3339", skip_serializing_if = "Option::is_none")]
@@ -88,6 +92,7 @@ impl Wake {
             text,
             reply_to: None,
             follow: false,
+            whom: self.whom.clone(),
         };
         Message {
             id: self.id.clone(),
@@ -233,6 +238,7 @@ pub async fn add(
         id: id.clone(),
         to: to.clone(),
         asked: now.format("%Y-%m-%dT%H:%M%:z").to_string(),
+        whom: ctx.whom.clone(),
         text,
         at,
         after,
@@ -321,7 +327,7 @@ pub async fn ls(host: &Arc<Host>, ctx: &Ctx) -> Result<Value> {
         .iter()
         .map(|w| {
             let at = w.at.map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string());
-            json!({"id": w.id, "to": w.to, "asked": w.asked, "at": at, "after": w.after, "text": w.text})
+            json!({"id": w.id, "to": w.to, "asked": w.asked, "for": w.whom, "at": at, "after": w.after, "text": w.text})
         })
         .collect::<Vec<_>>()))
 }
@@ -435,7 +441,10 @@ async fn send(host: Arc<Host>, space: Space, wake: Wake, from_disk: bool) {
         save_or_log(&all, &space);
     }
     let ran = match wake.to.starts_with("bot:") {
-        true => host.ensure_main(&space, &space.label()).await.map(|_| ()),
+        true => {
+            let who = Asker::new(space.label(), wake.whom.clone());
+            host.ensure_main(&space, &who).await.map(|_| ())
+        }
         false => host.run_accepted(&space, &wake.to).await,
     };
     if let Err(e) = ran {

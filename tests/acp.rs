@@ -95,7 +95,7 @@ fn new_in_a_space_starts_a_session_and_prompts_relay() {
     assert_ne!(r2["sessionId"], sid.as_str());
     // Started by the caller.
     let out = e.dk(&["session", "ls"]);
-    assert!(out.stdout.contains("me"), "{}", out.stdout);
+    assert!(out.stdout.contains(&common::me()), "{}", out.stdout);
 }
 
 #[test]

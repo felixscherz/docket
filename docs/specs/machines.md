@@ -34,7 +34,7 @@ Non-goals:
 - **Moving a workspace, session or bot to another machine.** It lives where it was made.
 - **Installing, updating or starting docket on another machine**, or setting up git and harness logins there.
 - **Passing requests on.** A machine reaches the machines it is linked to, not the ones behind them.
-- Other people. All machines are mine, and I am `me` on each.
+- Other people: [identities.md](identities.md) adds them.
 - A phone client. An always-on machine makes it more useful, but it needs a design of its own.
 
 ## Success criteria
@@ -105,7 +105,7 @@ name = "laptop"                       # default: the host name, made a valid nam
 [machines.server]
 ssh = "felix@server"                  # anything ssh takes as a destination
 dk = "/home/felix/.cargo/bin/dk"      # default: dk
-allow = "full"                        # what server may do here: "full" (default) or "see"
+allow = "full"                        # what server may do here: "full" (default), "see" or "none" (identities.md)
 
 [machines.box]
 link = ["docker", "exec", "-i", "box", "dk", "__link"]    # instead of ssh and dk
@@ -170,7 +170,7 @@ In the protocol, a request may have `on` beside `ctx`. The daemon opens a stream
 ### Who asks (NORMATIVE)
 
 - The daemon that receives a request over a link sets the asking machine from the link, whatever the request says.
-- `me` stays `me`. A bot becomes `bot:<name>@<machine>`, in `started_by` and `created_by` too. A machine reads its own
+- Who is on a link, and what a person becomes, is in [identities.md](identities.md). A bot becomes `bot:<name>@<machine>`, in `started_by` and `created_by` too. A machine reads its own
   name in such an address as none.
 - The machine that was dialled allows everything except stopping its daemon.
 - The machine that dialled allows what `allow` says, checked before the request runs:
@@ -307,6 +307,10 @@ By hand once, over real `ssh`: closing the laptop for an hour with an agent runn
 
 ## Changes
 
+- 2026-12-30, with [identities.md](identities.md): several people on one machine. A link belongs to a person
+  (`dk __link --as`); the first line has `you` and `shared`; after it, the machine that was dialled says whether it takes the
+  other, so the link version is 2; `allow = "none"`, the default for a shared machine; the name of a machine belongs to the
+  first that has it on a shared docket.
 - 2026-12-29, accepted. Settled with me on the way: a bot on a linked machine may do everything on this one (`full`), and
   everything is under its machine in the page, with nothing merged by name.
 - 2026-12-29, phase 1 implemented. Adaptations and readings:

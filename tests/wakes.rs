@@ -400,3 +400,37 @@ fn what_is_refused_and_what_is_text() {
     let texts: Vec<Value> = x.on_disk().iter().map(|w| w["text"].clone()).collect();
     assert_eq!(texts, ["ls -x"]);
 }
+
+/// Whom the session's prompts were for, in order.
+fn prompts_for(x: &World) -> Vec<Value> {
+    let log = x.e.log(&x.bot, &x.thread);
+    log.iter()
+        .filter(|l| l["message"]["method"] == "session/prompt")
+        .map(|l| l["for"].clone())
+        .collect()
+}
+
+#[test]
+fn a_wake_up_is_for_whom_the_turn_was_that_asked_for_it() {
+    let mut x = world();
+    x.e.dk(&["person", "add", "anna"]).ok();
+    let root = x.e.root();
+    x.e.dk_env(&root, &[("DOCKET_FOR", "anna")], &["send", &x.thread, "hi"])
+        .ok();
+    x.e.dk(&["session", "wait", &x.thread]).ok();
+    x.wake(&x.thread, &["--in", "4s", "for anna"]);
+    x.wake(&x.main, &["--in", "1h", "for me"]);
+    let on_disk = x.on_disk();
+    assert_eq!(on_disk[0]["for"], "anna");
+    assert_eq!(on_disk[1]["for"], common::owner());
+    // Somebody else goes on with the session, and docket restarts: it stays hers.
+    x.e.dk(&["send", &x.thread, "mine"]).ok();
+    x.e.dk(&["session", "wait", &x.thread]).ok();
+    x.e.kill_serve();
+    x.e.start_serve();
+    x.expect(&x.thread, &["for anna"]);
+    assert_eq!(
+        prompts_for(&x),
+        ["anna", &common::owner(), "anna"].map(Value::from)
+    );
+}

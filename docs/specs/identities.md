@@ -1,6 +1,6 @@
 # Identities: several people on one docket
 
-Status: Accepted
+Status: Accepted; phase 1 is implemented (see Phases and Changes)
 Date: 2026-12-29
 
 A team shares one `dk serve` on a remote machine. Everyone works on the same projects, in workspaces of their own, and
@@ -149,7 +149,7 @@ dk person owner [<name>]              # show or set the owner's name
 - `started_by`, `created_by`, `from` and the caller in a request are `user:<name>` where they were `me`, on every docket. A
   request that names no caller is the owner's.
 - `me` is gone, without a way over: a record that has it is by nobody docket knows, and a handler with
-  `started_by = "me"` is refused as a mistake in the configuration that names `mine = true`.
+  `started_by = "me"` is refused as a mistake in the configuration that names the owner.
 - Sessions, workspaces, messages, prompts and events also have `for`, a person's name or `null`. It is set by docket, never by
   the caller, and is the first of these that applies:
   1. a person asks: that person
@@ -162,7 +162,7 @@ dk person owner [<name>]              # show or set the owner's name
   So when Ben goes on with Anna's session, its questions go to Ben.
 - `null`, and a person who was removed, mean **everyone**: nothing that waits can be seen by nobody.
 - Terminals get `DOCKET_STARTED_BY` as sessions do, so that `dk` in Anna's terminal is Anna.
-- `--for <person>` and `--mine` filter `dk ws ls` and `dk session ls`, which gain a column `for`.
+- `--for <person>` filters `dk ws ls` and `dk session ls`, which gain a column `for`.
 
 ### What an agent is told (NORMATIVE)
 
@@ -187,9 +187,9 @@ did, with Claude Code and opencode: two people take turns in one bot session, an
   for others is below, folded, as `For others (3)`. Anybody can open and answer it; the log records who did.
 - `dk notify` tells the person the caller works for. `--to <person>` names another, `--to all` tells everyone.
 - For events of a shared machine, a laptop runs its handlers only when `for` is me there or `null`.
-- A handler has `mine = true` instead of `started_by = "me"`: it matches sessions started by the person I am on the machine of
-  the event. The handlers that docket writes at first use it, so a session a bot started for me is in "Needs you" and does
-  not notify me, as before.
+- A handler names people as it names bots: `started_by = "user:felix"`, or a list, `["user:felix", "user:fscherz"]`, for
+  somebody with other names on other machines. The handlers that docket writes at first name the owner, so a session a bot
+  started for me is in "Needs you" and does not notify me, as before.
 
 ### Whose workspace
 
@@ -265,7 +265,7 @@ per person.
   first line;
   "`me` stays `me`";
   names of machines; which events reach handlers.
-- spaces.md: `me` everywhere, and `mine` in handlers; `owner`, `[people]`, `dk person`, "Who calls `dk`", `for` in records
+- spaces.md: `me` everywhere, and names in handlers; `owner`, `[people]`, `dk person`, "Who calls `dk`", `for` in records
   and events, "Any caller may delete any workspace",
   the environment of launchers and terminals, `dk notify --to`.
 - messages.md: the header for people; `for` in queues and logs. follow.md: whom a notice is for.
@@ -308,6 +308,36 @@ runs the printed `authorized_keys` line against a real `sshd` where there is one
   is fine for one person and a nuisance for a team.
 - People keep answering each other's requests, or requests for everyone are answered by nobody.
 - A bot mixes up the people it talks to.
+
+## Changes
+
+- 2026-12-30, phase 1 implemented. Adaptations and readings:
+  - `DOCKET_FOR` in terminals, setups, hooks and handlers has whom they work for, empty for nobody. Sessions do not have it:
+    whom their work is for changes with every turn, so docket looks it up by `DOCKET_SESSION`.
+  - What a handler or a setup does is by the docket's owner or by who started it, as before, and only its "for" is new.
+  - A hook runs for whom its workspace or bot is, whoever deletes it.
+  - Prompts typed in an attached client are logged with `from` and `for` too, since the page has to show who spoke.
+  - A configuration with `started_by = "me"` stays usable, or one old handler would stop everything. That handler does not
+    run; `dk serve` and a banner in the page name it, with what to write. In a `docket.toml` or `bot.toml` it is an error,
+    as any other mistake there.
+  - A link ends with a line from the machine that was dialled that says whether it takes the other, which a name that is
+    taken needs. That changes the link version to 2.
+  - A link is also ended, and dialled again at once, when the owner's name or whether the docket is shared changes. That is
+    how a laptop learns of it, and how the way back closes.
+  - The way back to a laptop is closed to everyone until phase 2 of machines.md, whatever `allow` says. `allow = "none"` and
+    its default are in place for it, and with them the reason that the other machine gets. `--allow`, and
+    `everyone on server can run commands here` in `dk machine ls`, come with that phase. `dk machine add` says when a
+    machine is shared.
+  - Names of machines are recorded on every docket, but refused only on a shared one, where they can belong to somebody else.
+  - A person on another machine is `user:anna@server` in what `dk` prints, as a bot is, since the name is one on that server.
+    The page shows the name alone, and "you" for me.
+  - "Mine" also has what is for nobody or for a person who was removed, a bot's main session, and a workspace of
+    somebody else while a session in it is mine.
+  - `git` and `--git` come with phase 3.
+- 2026-12-30, before phase 1 was merged, requested by me: only names. Handlers name people in `started_by`, one or a list, instead
+  of `mine = true`, and `dk` has no `--mine`, which `--for` does with a name. Somebody with different names on
+  different machines lists each. `dk person owner <name>` changes the name in the handlers of the user configuration too, so
+  that notifications do not stop. The switch in the page keeps its words.
 
 ## Open questions
 

@@ -226,7 +226,7 @@ impl Attached {
         let stream = UnixStream::connect(e.root().join("state/dk.sock")).unwrap();
         let mut w = stream.try_clone().unwrap();
         let req = json!({"op": "term_attach", "id": id,
-            "ctx": {"cwd": e.root(), "caller": "me", "session": null, "dir": null}});
+            "ctx": {"cwd": e.root(), "caller": common::me(), "session": null, "dir": null}});
         writeln!(w, "{req}").unwrap();
         let (tx, rx) = mpsc::channel();
         let r = stream.try_clone().unwrap();
@@ -350,7 +350,7 @@ fn a_client_that_falls_behind_gets_a_reset_and_the_recent_output() {
     // Attach, ask for a flood of output, and read nothing for a while.
     let mut s = UnixStream::connect(e.root().join("state/dk.sock")).unwrap();
     let req = json!({"op": "term_attach", "id": id,
-        "ctx": {"cwd": e.root(), "caller": "me", "session": null, "dir": null}});
+        "ctx": {"cwd": e.root(), "caller": common::me(), "session": null, "dir": null}});
     writeln!(s, "{req}").unwrap();
     let input = json!({"type": "input", "data": "head -c 40000000 /dev/zero | tr '\\0' x; echo; echo FLOOD-DONE\n"});
     writeln!(s, "{input}").unwrap();

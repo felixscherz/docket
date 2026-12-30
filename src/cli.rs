@@ -131,9 +131,18 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DebugCmd,
     },
+    /// The people of this docket: its owner, and those I share it with.
+    Person {
+        #[command(subcommand)]
+        cmd: PersonCmd,
+    },
     /// The far end of a link: joins stdin and stdout to dk serve.
     #[command(name = "__link", hide = true)]
-    Link,
+    Link {
+        /// The person the link belongs to; the owner when left out.
+        #[arg(long = "as")]
+        as_: Option<String>,
+    },
     #[command(name = "__fake-agent", hide = true)]
     FakeAgent,
     #[command(name = "__notify", hide = true)]
@@ -160,6 +169,23 @@ enum MachineCmd {
     Rm { name: String },
     /// Show or set the name of this machine.
     Name { name: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum PersonCmd {
+    /// Add a person who may use this docket from their own machine.
+    Add {
+        name: String,
+        /// Their public ssh key, a .pub file or `-` for standard input: prints the line for ~/.ssh/authorized_keys.
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// List the people, with the machines they are linked from.
+    Ls,
+    /// Remove a person: their links end at once, and their work stays.
+    Rm { name: String },
+    /// Show or set the name of this docket's owner.
+    Owner { name: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -354,6 +380,9 @@ enum WsCmd {
     Ls {
         #[arg(long)]
         project: Option<String>,
+        /// Only what is for this person.
+        #[arg(long = "for", value_name = "PERSON")]
+        for_: Option<String>,
     },
     /// Delete a workspace, its sessions and its checkouts, even with unpushed work.
     Rm {
@@ -476,6 +505,9 @@ enum SessionCmd {
         project: Option<String>,
         #[arg(long)]
         all: bool,
+        /// Only what is for this person.
+        #[arg(long = "for", value_name = "PERSON")]
+        for_: Option<String>,
     },
     /// Describe a session: its state, its space and the other sessions there. In a session, without an ID, this one.
     Show {
@@ -549,10 +581,11 @@ fn on_machine(cli: Cli) -> Result<i32> {
     let elsewhere = match &cli.cmd {
         Cmd::Serve { .. }
         | Cmd::Machine { .. }
+        | Cmd::Person { .. }
         | Cmd::Debug { .. }
         | Cmd::Init { .. }
         | Cmd::Wake { cmd: None, .. }
-        | Cmd::Link
+        | Cmd::Link { .. }
         | Cmd::FakeAgent
         | Cmd::NotifyMac => bail!("--on does not go with this command; run it on {on}"),
         Cmd::Session {
@@ -587,9 +620,10 @@ fn on_machine(cli: Cli) -> Result<i32> {
                 cmd: ProjectCmd::Ls,
             } => project(ProjectCmd::Ls),
             Cmd::Ws {
-                cmd: WsCmd::Ls { project },
+                cmd: WsCmd::Ls { project, for_ },
             } => ws(WsCmd::Ls {
                 project: project.clone(),
+                for_: for_.clone(),
             }),
             Cmd::Session {
                 cmd:
@@ -597,11 +631,13 @@ fn on_machine(cli: Cli) -> Result<i32> {
                         space,
                         project,
                         all,
+                        for_,
                     },
             } => session(SessionCmd::Ls {
                 space: space.clone(),
                 project: project.clone(),
                 all: *all,
+                for_: for_.clone(),
             }),
             _ => bail!("--on all goes with dk bot ls, dk project ls, dk ws ls and dk session ls"),
         };
@@ -654,10 +690,55 @@ fn machine(cmd: MachineCmd) -> Result<i32> {
                 }
             }
             println!("{}", machine_line(&now));
+            if now["shared"] == true {
+                println!(
+                    "{name} is shared: others work there too, and nothing on it can ask this machine for anything"
+                );
+            }
             Ok(if now["state"] == "away" { 1 } else { 0 })
         }
         MachineCmd::Rm { name } => simple(Request::MachineRm { name }),
         MachineCmd::Name { name } => simple(Request::MachineName { name }),
+    }
+}
+
+fn person(cmd: PersonCmd) -> Result<i32> {
+    match cmd {
+        PersonCmd::Add { name, key } => {
+            let key = match key.as_deref() {
+                None => None,
+                Some("-") => Some(std::io::read_to_string(std::io::stdin())?),
+                Some(f) => {
+                    let e = |e| anyhow!("reading {f}: {e}");
+                    Some(std::fs::read_to_string(f).map_err(e)?)
+                }
+            };
+            // As it is: what docket prints of other sentences could change in a key.
+            let v = request(Request::PersonAdd { name, key })?;
+            println!("{}", v.as_str().unwrap_or(""));
+            Ok(0)
+        }
+        PersonCmd::Ls => {
+            for p in request(Request::PersonLs)?.as_array().into_iter().flatten() {
+                let machines: Vec<&str> = p["machines"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let what = match (p["owner"] == true, machines.is_empty()) {
+                    (true, true) => "owner".to_string(),
+                    (true, false) => format!("owner, linked from {}", machines.join(", ")),
+                    (false, true) => "not linked".into(),
+                    (false, false) => format!("linked from {}", machines.join(", ")),
+                };
+                let text = |k: &str| p[k].as_str().unwrap_or("").to_string();
+                println!("{:<16} {:<20} {what}", text("name"), text("shown"));
+            }
+            Ok(0)
+        }
+        PersonCmd::Rm { name } => simple(Request::PersonRm { name }),
+        PersonCmd::Owner { name } => simple(Request::PersonOwner { name }),
     }
 }
 
@@ -669,7 +750,12 @@ fn machine_line(m: &Value) -> String {
         text("state")
     };
     let what = match text("reason") {
-        "" if m["dialled_this"] == true => format!("{}, linked from there", text("build")),
+        "" if m["dialled_this"] == true => {
+            format!("{}, linked from there by {}", text("build"), text("person"))
+        }
+        "" if m["shared"] == true && m["this"] != true => {
+            format!("as {}, {}", text("you"), text("build"))
+        }
         "" => text("build").to_string(),
         r => r.to_string(),
     };
@@ -833,7 +919,8 @@ fn run(cli: Cli) -> Result<i32> {
         }),
         Cmd::Watch { machines } => watch(machines),
         Cmd::Machine { cmd } => machine(cmd),
-        Cmd::Link => crate::machines::far_end(),
+        Cmd::Person { cmd } => person(cmd),
+        Cmd::Link { as_ } => crate::machines::far_end(as_),
         Cmd::Acp { target, project } => crate::acp_agent::run(target, project),
         Cmd::Debug {
             cmd: DebugCmd::Paths,
@@ -1160,8 +1247,11 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             }
             Ok(0)
         }
-        WsCmd::Ls { project } => {
-            let v = request(Request::WsLs { project })?;
+        WsCmd::Ls { project, for_ } => {
+            let v = request(Request::WsLs {
+                project,
+                r#for: for_,
+            })?;
             for p in v.as_array().cloned().unwrap_or_default() {
                 println!("{}{}", p["project"].as_str().unwrap_or(""), on_which());
                 if let Some(why) = p["unreadable"].as_str() {
@@ -1182,10 +1272,11 @@ fn ws(cmd: WsCmd) -> Result<i32> {
                         })
                         .unwrap_or_default();
                     println!(
-                        "  {:<24} {:<22} {:<10} sessions {:<3} {}",
+                        "  {:<24} {:<22} {:<14} for {:<10} sessions {:<3} {}",
                         q(&w["slug"]),
                         state,
                         q(&w["created_by"]),
+                        w["for"].as_str().unwrap_or("-"),
                         w["sessions"].as_u64().unwrap_or(0),
                         repos.join(",")
                     );
@@ -1547,11 +1638,13 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             space,
             project,
             all,
+            for_,
         } => {
             let v = request(Request::SessionLs {
                 space,
                 project,
                 all,
+                r#for: for_,
             })?;
             for g in v.as_array().cloned().unwrap_or_default() {
                 println!("{}", q(&g["space"]));
@@ -1602,12 +1695,13 @@ fn session(cmd: SessionCmd) -> Result<i32> {
 /// One session in a list.
 fn session_line(s: &Value) -> String {
     format!(
-        "  {:<8} {:<12} {:<8} {:<10} {}{}",
+        "  {:<8} {:<12} {:<8} {:<10} {:<14} for {}{}",
         q(&s["handle"]),
         s["state"].as_str().unwrap_or(""),
         s["activity"].as_str().unwrap_or(""),
         s["harness"].as_str().unwrap_or(""),
         q(&s["started_by"]),
+        s["for"].as_str().unwrap_or("-"),
         if s["main"].as_bool() == Some(true) {
             "  (main)"
         } else {
@@ -1659,6 +1753,7 @@ fn session_show(id: Option<String>, as_json: bool) -> Result<i32> {
     );
     row("harness", text(&s["harness"]));
     row("started by", q(&s["started_by"]));
+    row("for", s["for"].as_str().unwrap_or("nobody").to_string());
     if let Some(n) = s["queued"].as_u64().filter(|n| *n > 0) {
         row(
             "waiting",

@@ -45,7 +45,7 @@ fn bot_start_creates_resumes_and_replaces_the_main_session() {
         "DOCKET_BOT_ID=po".to_string(),
         "DOCKET_KIND=bot".to_string(),
         "DOCKET_NAME=po".to_string(),
-        "DOCKET_STARTED_BY=me".to_string(),
+        format!("DOCKET_STARTED_BY={}", common::me()),
         format!("DOCKET_DIR={}", bot.display()),
         format!("DOCKET_PROJECT_DIR={}", p.display()),
     ] {

@@ -14,7 +14,8 @@ each one is a sandbox, and how its agent is launched inside it (opencode in a co
 - **Launch per workspace**: settled in the spaces spec. A harness names a launcher command, set in the user
   configuration, a project or a bot and chosen per session, and a launcher may start a container; docket has
   no container feature of its own. Still open: a sandbox that outlives a session (a container per workspace).
-- **Going deep into a sandbox**: the terminal opens inside the container, not on the host; my editor reaches its files through the mount.
+- **Going deep into a sandbox**: settled for terminals in the [terminals spec](specs/terminals.md): the `terminal` setting
+  opens them inside the container. My editor reaches its files through the mount.
 - **Discovery adapters** must look inside the sandbox to find sessions I start there.
 - **Bots**: a bot's own sessions run somewhere too. If a bot's folder is launched the same way as a workspace,
   bots get sandboxing for free, which argues for bots and workspaces sharing one mechanism (3).
@@ -29,7 +30,8 @@ Decided: several machines from the start, the laptop one of them, one machine in
 Settled in [specs/machines.md](specs/machines.md): the daemons link to each other directly, without a coordinator; a bot
 lives on one machine and can create workspaces on another; work does not move between machines.
 
-- **Going deep remotely**: a terminal and Neovim in a workspace on another machine (ssh, a remote terminal in the UI).
+- **Going deep remotely**: a terminal on another machine, with Neovim in it, is settled in the
+  [terminals spec](specs/terminals.md). An editor on this machine that opens files on another is still open.
 - **The protocol between clients and machines**: see [protocol-brief.md](research/protocol-brief.md).
   It suggests a host per machine speaking ACP to agents and AHP to clients, with the ADE's own layer beside it.
 
@@ -66,9 +68,8 @@ harness commands) and credentials per bot.
 
 ## 7. Scope: me alone, or a team?
 
-My stated "what to build" is a vendor-neutral on-ramp from local agents to hosted agents for a team.
-Several machines and an always-on host move the ADE closer to that. Should the design leave room for colleagues
-on the same machines and bots, or is it personal by design?
+Settled in [specs/identities.md](specs/identities.md): a team that trusts each other can share one docket on a machine, with
+a name for everybody. Roles, limits between people and tokens of one's own are left for later there.
 
 ## 8. Smaller questions
 
@@ -83,11 +84,9 @@ PR tracking and a terminal in the GUI were built as spikes on 2026-12-19, to mak
 test drive (see [decisions.md](decisions.md)). Each spike note lists the design questions to revisit once the
 test drive has given feedback:
 
-- [spikes/prs.md](spikes/prs.md): which PRs belong to a workspace, polling against events, what state to show,
-  whether merged means done, forge configuration and credentials, event names.
-- [spikes/terminal.md](spikes/terminal.md): the terminal inside the sandbox, terminals that outlive `dk serve`,
-  whether a terminal is a file, who is in it, its environment, `dk term attach`, session TUIs in GUI terminals,
-  layout, libghostty on the server.
+- [spikes/prs.md](spikes/prs.md): settled in [specs/prs.md](specs/prs.md), except for credentials of a bot's own.
+- [spikes/terminal.md](spikes/terminal.md): settled in [specs/terminals.md](specs/terminals.md), except for the keys that
+  detach `dk term attach`.
 
 The first feedback items ([feedback.md](feedback.md)) were also built on 2026-12-19, outside a spec: the model an
 agent reports and the launcher of each session, a list of harnesses with their launchers (`dk harness ls`),
@@ -111,10 +110,9 @@ bot (new, or forked from its main session). Questions they raise:
 What Orca does that docket may take up later ([research/orca-features.md](research/orca-features.md)); decided
 on 2026-12-19 in [decisions.md](decisions.md).
 
-- **Links and tags on workspaces** (next to design). URLs attached to a workspace and found by reverse lookup, so a
-  PR link finds the workspace that works on it. How are URLs matched (a PR's URL against its branch, normalised
-  forms, GitHub Enterprise hosts)? Are tags the general form, with URLs a kind of tag, and how are they searched?
-  Who attaches them: `dk ws new --ref`, bots, the PR poller? Does `ref` in `workspace.toml` become a list?
+- **Links and tags on workspaces.** For PRs it is settled in [specs/prs.md](specs/prs.md): a PR's link finds the workspace
+  that works on it. Still open for other URLs, such as tickets: are tags the general form, with URLs a kind of tag, and how
+  are they searched? Who attaches them: `dk ws new --ref`, bots? Does `ref` in `workspace.toml` become a list?
 - **Telling agents they run in docket**: settled in the [awareness spec](specs/awareness.md). Bots are told in their
   system prompt; agents elsewhere have the `dk` skill. A status line per workspace is still open, and an agent in a
   workspace would not report one unprompted.
@@ -145,8 +143,8 @@ message goes to one bot or to all, and they reply into the chat. Orca has this. 
 1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
 2. Decide the topology of machines (2).
 3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
-   [GUI spec](specs/gui.md), built on one machine. A first try showed it is not yet enough for serious work, so
-   PR tracking and a GUI terminal were added as spikes (9). Next is test-driving it with them, then revisiting
-   the design.
-4. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
+   [GUI spec](specs/gui.md), built on one machine and test-driven since ([feedback.md](feedback.md)).
+4. Build the [triggers spec](specs/triggers.md), with which bots wake on their own.
+5. Build the [pull requests spec](specs/prs.md) and the [terminals spec](specs/terminals.md) in place of their spikes.
+6. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
    gets recorded.

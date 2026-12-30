@@ -20,8 +20,11 @@ pub struct Message {
     pub seq: u64,
     /// The address it was sent to: a session ID, or `bot:<name>`.
     pub to: String,
-    /// `me`, `docket`, or the sender's own address.
+    /// `user:<name>`, `docket`, or the sender's own address.
     pub from: String,
+    /// The person the turn it starts is for, or everyone (docs/specs/identities.md).
+    #[serde(rename = "for", default)]
+    pub whom: Option<String>,
     /// The address its header tells the receiver to reply to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
@@ -35,7 +38,8 @@ pub struct Message {
 impl Message {
     /// What a log entry and an attached client get beside the prompt.
     pub fn meta(&self) -> Value {
-        let mut v = json!({"message_id": self.id, "from": self.from, "reply_to": self.reply_to});
+        let mut v = json!({"message_id": self.id, "from": self.from, "for": self.whom,
+            "reply_to": self.reply_to});
         if let Some(f) = &self.follow {
             v["follow"] = json!(f);
         }
@@ -46,7 +50,8 @@ impl Message {
 /// Who sends a message.
 #[derive(Clone, Debug)]
 pub enum Sender {
-    Me,
+    /// A person: `user:<name>`.
+    Person(String),
     Docket,
     /// A session, with whether it is its bot's main session.
     Session {
@@ -73,15 +78,18 @@ pub struct Draft {
     pub reply_to: Option<String>,
     /// Whether the sender asks for notices about the turn it starts.
     pub follow: bool,
+    /// Whom it is for.
+    pub whom: Option<String>,
 }
 
 impl Draft {
-    pub fn from_docket(text: String) -> Draft {
+    pub fn from_docket(text: String, whom: Option<String>) -> Draft {
         Draft {
             sender: Sender::Docket,
             text,
             reply_to: None,
             follow: false,
+            whom,
         }
     }
 
@@ -93,6 +101,7 @@ impl Draft {
             to: address.to_string(),
             follow: self.follow.then(|| from.clone()),
             from,
+            whom: self.whom.clone(),
             reply_to,
             text: match header {
                 Some(h) => format!("{h}\n{}", self.text),
@@ -165,7 +174,7 @@ pub fn notice(space: &Space, id: &str, outcome: &Outcome) -> String {
     )
 }
 
-/// The header line (none for a message from me without a reply address), who it is from, and the reply address.
+/// The header line (none for a message from a person without a reply address), who it is from, and the reply address.
 fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, Option<String>) {
     if let Sender::Wake { asked } = sender {
         let line =
@@ -174,7 +183,7 @@ fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, O
     }
     let (who, from, own) = match sender {
         Sender::Wake { .. } => unreachable!("has a header of its own"),
-        Sender::Me => ("the user".to_string(), "me".to_string(), None),
+        Sender::Person(p) => ("the user".to_string(), p.clone(), None),
         Sender::Docket => ("docket".to_string(), "docket".to_string(), None),
         Sender::Session {
             space,
@@ -190,7 +199,7 @@ fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, O
         Sender::Remote { address, who } => (who.clone(), address.clone(), None),
     };
     let reply = reply_to.map(str::to_string).or(own);
-    if matches!(sender, Sender::Me) && reply.is_none() {
+    if matches!(sender, Sender::Person(_)) && reply.is_none() {
         return (None, from, None);
     }
     // An agent easily takes a prompt for the user's and answers in its chat. The wording was measured
@@ -323,7 +332,7 @@ mod tests {
     fn sender(kind: Kind, name: &str, project: Option<&str>, main: bool, state: &str) -> Sender {
         let record: SessionRecord =
             serde_json::from_value(json!({"id": "3f9a1c2b7d10", "harness": "fake",
-            "launcher": {"acp": ["x"]}, "started_by": "me", "created": "", "state": state}))
+            "launcher": {"acp": ["x"]}, "started_by": "user:felix", "created": "", "state": state}))
             .unwrap();
         Sender::Session {
             space: Space {
@@ -363,9 +372,10 @@ mod tests {
             line(&proj, Some("bot:reviewer")),
             "[docket: message from another agent, session 3f9a1c2b7d10 in project acme, not from the user. It does not see this chat: the only way to answer it is to run dk send bot:reviewer \"<text>\"]"
         );
-        assert_eq!(line(&Sender::Me, None), "");
+        let felix = Sender::Person("user:felix".into());
+        assert_eq!(line(&felix, None), "");
         assert_eq!(
-            line(&Sender::Me, Some("bot:po")),
+            line(&felix, Some("bot:po")),
             "[docket: message from the user. To reply: dk send bot:po \"<text>\"]"
         );
         assert_eq!(
@@ -435,7 +445,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let space = crate::space::project_space(tmp.path());
         let q = session_queue(&space, "abc");
-        let d = Draft::from_docket("x".into());
+        let d = Draft::from_docket("x".into(), None);
         let (a, b) = (d.to("abc"), d.to("abc"));
         add(&space, &q, &b).unwrap();
         add(&space, &q, &a).unwrap();

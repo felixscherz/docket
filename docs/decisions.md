@@ -319,6 +319,20 @@ From [specs/machines.md](specs/machines.md), accepted today.
   second phase; until then a machine that was dialled can ask for nothing.
 - **Work stays on the machine it was made on.**
 
+## 2026-12-30, guardrails
+
+From going through the vision, the decisions and the code again.
+
+- **The principles become guardrails**, numbered in `AGENTS.md`, with tests for those a test can check. They gather rules
+  that were only in entries here, such as absorption as a filter, or in single specs.
+- **Every new spec says how it fits the vision**, and what is missing under "Now" goes first unless I choose otherwise.
+  Until now nothing compared the order of work with the vision: bots that wake on their own are under "Now" since
+  2026-12-18, and got a spec only today.
+- **Triggers are designed next, alongside building identities.**
+- **A spike gets a spec before a feature builds on it.** PRs and terminals are still the spikes of 2026-12-19.
+- **docket's own parts speak docket's own requests.** AHP stays the plan for clients that are not docket's. This narrows
+  "Build on AHP or something like it" of 2026-12-18 to what has been built.
+
 ## 2026-12-30, triggers
 
 From [specs/triggers.md](specs/triggers.md), accepted today.
@@ -335,3 +349,48 @@ From [specs/triggers.md](specs/triggers.md), accepted today.
 - **What a script of a handler sends is called a script's message**, not mine. This settles the open question of the
   messages spec.
 - **How docket learns about pull requests and CI is left to a spec of its own.**
+
+## 2026-12-30, pull requests
+
+From [specs/prs.md](specs/prs.md), accepted today, in place of the spike of 2026-12-19.
+
+- **PRs are polled through `gh` and `glab`**, with the logins they have on the machine. "For now" of 2026-12-19 becomes the
+  design. docket only reads from the forge; agents open, merge and comment themselves.
+- **A PR found by a workspace's branch stays with the workspace** until that is deleted. `dk pr add` is for what the branch
+  does not tell, and a PR's link finds its workspace.
+- **Each thing that happens to a PR is one event with its outcome in the name**, such as `pr.checks_failed`. What wakes on it
+  is a trigger's or a handler's.
+- **Runs started by hand count as a PR's checks**, so docket can show a PR as failed that the forge shows as green.
+- **`dk pr wait` ends when the checks are done**, for an agent that asks to be woken then.
+- **Merged does not mean done.** docket deletes and marks nothing.
+- **A PR that waits for my review is not in "Needs you".** The bot tells me.
+- **My review comments wake nobody while agents use my login**, since docket cannot tell mine from theirs.
+
+## 2026-12-30, terminals
+
+From [specs/terminals.md](specs/terminals.md), accepted today, in place of the spike of 2026-12-19.
+
+- **Terminals stay in `dk serve`, and end when it restarts.** Who needs more starts tmux through the `terminal` setting.
+- **`dk serve` keeps a terminal's screen**, not its last output, and answers what programs ask their terminal. It is only
+  to show the screen again to who attaches: docket still reads no TUI.
+- **A terminal ends with its shell**, and deleting a workspace ends everything in its terminals first.
+- **`dk term attach` ends the one exception** to "whatever the page can do, `dk` can".
+- **A project says what its terminals run**, such as a shell in a container. docket gets no feature for containers.
+- **`dk` in a terminal is who opened it**, no longer always me.
+- **Agents do not read or type into terminals.** They run commands with their harness.
+
+## 2026-12-30, several people on one docket
+
+From [specs/identities.md](specs/identities.md), accepted today.
+
+- **Everybody has a name, and `me` is gone**, on a docket with one person too. A person is `user:<name>`, as a bot is
+  `bot:<name>`. There is no way over for old records and handlers. Handlers and
+  filters name people too: nothing stands for "whoever I am".
+- **Everything says who it is by and whom it is for.** A bot's agents work for the person whose message started them.
+- **`ssh` says who somebody is.** A key is tied to a person in `authorized_keys`; docket has no accounts or tokens.
+- **The people of a server trust each other and share its account.** docket records who did what, and does not protect them from
+  each other. That settles open question 7.
+- **A shared machine can do nothing on my laptop unless I say so.** This narrows "a linked machine may do everything on this
+  one" of 2026-12-29 to machines that are mine alone.
+- **The server uses a login of the team's.** Tokens of one's own are left for later, with the options in the spec.
+- **Phase 2 lets an agent see who spoke**, with a line before what a person wrote on a shared docket.

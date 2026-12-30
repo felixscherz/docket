@@ -145,7 +145,10 @@ fn setup_runs_in_the_workspace_with_its_variables_stdin_and_log() {
     });
     assert_eq!(events_of(&e, "workspace.setup_started").len(), 1);
     assert_eq!(events_of(&e, "workspace.setup_done").len(), 1);
-    assert_eq!(events_of(&e, "workspace.setup_done")[0]["data"]["by"], "me");
+    assert_eq!(
+        events_of(&e, "workspace.setup_done")[0]["data"]["by"],
+        common::me()
+    );
     // Again: setup.log moves to setup.log.1; created is not emitted again.
     std::fs::write(w.join(".docket/setup.log"), "the first run\n").unwrap();
     e.dk_in(&p, &["ws", "setup", "s"]).ok();
@@ -205,7 +208,7 @@ fn a_failing_setup_keeps_the_workspace_in_setup_failed() {
     assert!(w.join("api/README.md").exists(), "the checkouts stay");
     let ev = e.wait_event("setup_failed", |v| v["event"] == "workspace.setup_failed");
     assert_eq!(ev["data"]["reason"], "setup exited with 3");
-    assert_eq!(ev["data"]["by"], "me");
+    assert_eq!(ev["data"]["by"], common::me());
     assert!(events_of(&e, "workspace.error").is_empty());
     assert!(events_of(&e, "workspace.created").is_empty());
     // A session and a terminal start in it.
@@ -597,7 +600,7 @@ fn a_streamed_request_ends_with_one_result_line() {
             .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
             .collect()
     };
-    let ctx = json!({"cwd": p, "caller": "me"});
+    let ctx = json!({"cwd": p, "caller": common::me()});
     let lines = talk(json!({"op": "ws_new", "slug": "s", "ctx": ctx}));
     assert_eq!(lines.last().unwrap()["type"], "result");
     assert_eq!(lines.last().unwrap()["ok"], true);

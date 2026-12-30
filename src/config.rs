@@ -42,8 +42,36 @@ impl From<LauncherSpec> for Launcher {
 pub struct Handler {
     pub event: String,
     pub run: String,
-    #[serde(default)]
-    pub started_by: Option<String>,
+    /// Only for sessions that one of these started. One name can be written without a list.
+    #[serde(default, deserialize_with = "one_or_more")]
+    pub started_by: Option<Vec<String>>,
+}
+
+fn one_or_more<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "expected a name or a list of names")]
+    enum Names {
+        One(String),
+        More(Vec<String>),
+    }
+    Ok(Some(match Names::deserialize(d)? {
+        Names::One(n) => vec![n],
+        Names::More(n) => n,
+    }))
+}
+
+impl Handler {
+    /// `me` is no longer anybody (docs/specs/identities.md).
+    fn mistake(&self) -> Option<String> {
+        let by = self.started_by.as_ref()?;
+        by.iter().any(|n| n == "me").then(|| {
+            format!(
+                "the [[on]] handler for {} has started_by = \"me\", which is gone; write \"user:{}\"",
+                self.event,
+                crate::people::owner()
+            )
+        })
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -76,6 +104,9 @@ pub struct UserConfig {
     /// The machines to link to, by their names.
     #[serde(default)]
     pub machines: Machines,
+    /// The people of this docket besides its owner, and settings of the owner's (docs/specs/identities.md).
+    #[serde(default)]
+    pub people: BTreeMap<String, PersonConfig>,
     /// Spike: how often `dk serve` polls the forge for workspaces' PRs (docs/spikes/prs.md).
     #[serde(default)]
     pub forge: ForgeSettings,
@@ -85,6 +116,26 @@ pub struct UserConfig {
 pub struct ThisMachine {
     #[serde(default)]
     pub name: Option<String>,
+    /// The person whose docket it is.
+    #[serde(default)]
+    pub owner: Option<String>,
+}
+
+/// `[people.<name>]`.
+#[derive(Deserialize, Default, Clone, Debug)]
+pub struct PersonConfig {
+    /// The name the page shows.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// What a machine this one dials may do here.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Allow {
+    Full,
+    See,
+    None,
 }
 
 /// `[machines]` in the order of the file.
@@ -130,6 +181,9 @@ pub struct MachineConfig {
     pub dk: Option<String>,
     #[serde(default)]
     pub link: Option<Vec<String>>,
+    /// When not set, nothing for a shared machine and everything for any other.
+    #[serde(default)]
+    pub allow: Option<Allow>,
 }
 
 /// Spike (docs/spikes/prs.md): `[forge]` in the user configuration.
@@ -356,6 +410,9 @@ fn check_project(
             }
         }
     }
+    if let Some(why) = pc.on.iter().find_map(Handler::mistake) {
+        return Err(why);
+    }
     for name in pc.repos.keys() {
         crate::names::check_name("repository name", name)
             .map_err(|e| format!("repos.{name}: {e}"))?;
@@ -448,6 +505,18 @@ pub fn load_user() -> Result<UserConfig> {
     read_toml(&crate::paths::user_config())
 }
 
+impl UserConfig {
+    /// What is wrong in it that docket goes on without, each with what to write instead.
+    pub fn mistakes(&self) -> Vec<String> {
+        let file = crate::paths::user_config();
+        self.on
+            .iter()
+            .filter_map(Handler::mistake)
+            .map(|m| format!("{}: {m}", file.display()))
+            .collect()
+    }
+}
+
 /// Read and check a project's `docket.toml`. An error says why the project is unreadable, naming the setting.
 pub fn load_project(dir: &Path) -> Result<ProjectConfig> {
     let p = dir.join("docket.toml");
@@ -466,8 +535,18 @@ pub fn check_project_text(dir: &Path, text: &str) -> Result<ProjectConfig> {
 pub fn load_bot(dir: &Path) -> Result<BotConfig> {
     let p = dir.join("bot.toml");
     let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-    toml::from_str(&s).with_context(|| format!("invalid {}", p.display()))
+    let bot: BotConfig = toml::from_str(&s).with_context(|| format!("invalid {}", p.display()))?;
+    if let Some(why) = bot.on.iter().find_map(Handler::mistake) {
+        return Err(anyhow!("invalid {}: {why}", p.display()));
+    }
+    Ok(bot)
 }
+
+/// The harness of a session when nothing chooses one.
+pub const DEFAULT_HARNESS: &str = "claude";
+
+/// The harnesses with a built-in launcher. This file is the only one that names any (AGENTS.md, guardrail 5).
+pub const BUILTIN_HARNESSES: &[&str] = &["claude", "opencode"];
 
 /// The built-in launchers.
 /// opencode takes no system prompt over ACP, so its launcher adds the note for bots to its instructions
@@ -546,10 +625,11 @@ pub fn default_user_config() -> String {
         // By name, not by the path of this binary, which can grow old: `dk serve` puts its own `dk` first on the PATH
         // of handlers.
         let run = "dk __notify";
+        let owner = crate::people::owner();
         s.push_str(&format!(
             "\n# Notifications are handlers; change or remove them like any other.\n\
-             [[on]]\nevent = \"session.waiting\"\nstarted_by = \"me\"\nrun = \"{run}\"\n\n\
-             [[on]]\nevent = \"session.done\"\nstarted_by = \"me\"\nrun = \"{run}\"\n\n\
+             [[on]]\nevent = \"session.waiting\"\nstarted_by = \"user:{owner}\"\nrun = \"{run}\"\n\n\
+             [[on]]\nevent = \"session.done\"\nstarted_by = \"user:{owner}\"\nrun = \"{run}\"\n\n\
              [[on]]\nevent = \"notify\"\nrun = \"{run}\"\n"
         ));
     }
@@ -613,14 +693,59 @@ pub fn set_machine(name: &str, to: Option<(&str, Option<&str>)>) -> Result<()> {
     })
 }
 
-pub fn set_machine_name(name: &str) -> Result<()> {
+/// Set `name` or `owner` in `[machine]`.
+pub fn set_this_machine(key: &str, value: &str) -> Result<()> {
     edit_user_config(|doc| {
         let t = doc
             .entry("machine")
             .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
             .as_table_like_mut()
             .ok_or_else(|| anyhow!("`machine` in config.toml is not a table"))?;
-        t.insert("name", toml_edit::value(name));
+        t.insert(key, toml_edit::value(value));
+        Ok(())
+    })
+}
+
+/// Set the owner's name, in the handlers that name the owner too.
+pub fn set_owner(old: &str, new: &str) -> Result<()> {
+    set_this_machine("owner", new)?;
+    let (old, new) = (format!("user:{old}"), format!("user:{new}"));
+    edit_user_config(|doc| {
+        let handlers = doc.get_mut("on").and_then(|on| on.as_array_of_tables_mut());
+        for h in handlers.into_iter().flat_map(|on| on.iter_mut()) {
+            let Some(by) = h.get_mut("started_by").and_then(|b| b.as_value_mut()) else {
+                continue;
+            };
+            let names = match by {
+                toml_edit::Value::Array(names) => names.iter_mut().collect(),
+                one => vec![one],
+            };
+            for n in names.into_iter().filter(|n| n.as_str() == Some(&old)) {
+                let decor = n.decor().clone();
+                *n = new.as_str().into();
+                *n.decor_mut() = decor;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Add an empty `[people.<name>]`, or remove it.
+pub fn set_person(name: &str, there: bool) -> Result<()> {
+    edit_user_config(|doc| {
+        let people = doc
+            .entry("people")
+            .or_insert_with(|| {
+                let mut t = toml_edit::Table::new();
+                t.set_implicit(true);
+                toml_edit::Item::Table(t)
+            })
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow!("`people` in config.toml is not a table"))?;
+        people.remove(name);
+        if there {
+            people.insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
+        }
         Ok(())
     })
 }

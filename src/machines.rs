@@ -4,9 +4,10 @@
 //! A link is a command that speaks on stdio, mostly `ssh <host> dk __link`, whose far end joins its `dk serve`. Each
 //! side first writes a hello line; from then on the link carries streams, each one connection as on the socket.
 
-use crate::config::{self, MachineConfig, Machines};
+use crate::config::{self, Allow, MachineConfig, Machines};
 use crate::host::Host;
 use crate::paths;
+use crate::people;
 use crate::protocol::{self, Ctx, RemoteSender, Request};
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// Changes with every change to requests, replies or snapshots that an older docket would misread.
-pub const LINK_VERSION: u32 = 1;
+pub const LINK_VERSION: u32 = 2;
 const HELLO: &str = "docket-link ";
 /// What a shell may print before the hello.
 const NOISE: usize = 64 * 1024;
@@ -38,6 +39,12 @@ pub struct Hello {
     pub version: u32,
     pub build: String,
     pub development: bool,
+    /// The person the machine that was dialled takes the other for (docs/specs/identities.md).
+    #[serde(default)]
+    pub you: Option<String>,
+    /// Whether it has people besides its owner.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 impl Hello {
@@ -48,6 +55,8 @@ impl Hello {
             version: LINK_VERSION,
             build: crate::BUILD.into(),
             development: crate::instance::current().dev.is_some(),
+            you: None,
+            shared: people::shared(),
         })
     }
 
@@ -158,6 +167,9 @@ struct Machine {
     build: Option<String>,
     opener: Option<Opener>,
     snapshot: Option<Value>,
+    /// Who I am there, and whether others are too; kept while it is away.
+    you: Option<String>,
+    shared: bool,
     /// When the snapshot was taken, once the machine is away.
     as_of: Option<String>,
     task: Option<tokio::task::AbortHandle>,
@@ -173,10 +185,19 @@ struct Known {
 
 struct Incoming {
     name: String,
+    /// The person it belongs to.
+    person: String,
     build: String,
     since: String,
-    /// Ends the link when a newer one takes its place.
-    end: Arc<Notify>,
+    /// Ends the link, saying why.
+    end: mpsc::UnboundedSender<&'static str>,
+}
+
+/// The link a request came over.
+#[derive(Clone)]
+pub struct From {
+    pub machine: String,
+    pub person: String,
 }
 
 static KNOWN: Mutex<Known> = Mutex::new(Known {
@@ -214,14 +235,18 @@ fn describe(name: &str, m: &Machine) -> Value {
         "since": m.since,
         "reason": m.reason,
         "build": m.build,
+        "you": m.you,
+        "shared": m.shared,
         "as_of": m.as_of,
     })
 }
 
 /// This machine first, then those in `[machines]`.
 fn list(k: &Known) -> Vec<Value> {
-    let mut out =
-        vec![json!({"name": my_name(), "this": true, "state": "connected", "build": crate::BUILD})];
+    let mut out = vec![
+        json!({"name": my_name(), "this": true, "state": "connected", "build": crate::BUILD,
+            "you": people::owner(), "shared": people::shared()}),
+    ];
     out.extend(k.machines().map(|(n, m)| describe(n, m)));
     out
 }
@@ -243,7 +268,7 @@ pub fn ls() -> Value {
     let k = known();
     let mut out = list(&k);
     out.extend(k.dialled_by.values().map(|i| {
-        json!({"name": i.name, "state": "connected", "since": i.since, "build": i.build, "dialled_this": true})
+        json!({"name": i.name, "state": "connected", "since": i.since, "build": i.build, "person": i.person, "dialled_this": true})
     }));
     json!(out)
 }
@@ -294,7 +319,7 @@ fn save_snapshot(name: &str) {
 
 // ---------- dialling ----------
 
-fn kick() -> &'static Notify {
+pub fn kick() -> &'static Notify {
     static KICK: OnceLock<Notify> = OnceLock::new();
     KICK.get_or_init(Notify::new)
 }
@@ -303,9 +328,11 @@ fn kick() -> &'static Notify {
 /// by hand within two seconds.
 pub async fn run() {
     let mut name = String::new();
+    let mut before = None;
     loop {
         // A configuration that cannot be read changes nothing.
         if let Ok(cfg) = config::load_user() {
+            check_people(people::state(&cfg), &mut before);
             sync(cfg.machines);
         }
         let now = my_name();
@@ -316,6 +343,22 @@ pub async fn run() {
         tokio::select! {
             _ = kick().notified() => {}
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+    }
+}
+
+/// End the links of people who were removed. When the owner's name changes, or whether this docket is shared, end every
+/// one: the machines at the other end learn it as they dial again.
+fn check_people(now: (String, Vec<String>), before: &mut Option<(String, bool)>) {
+    let (owner, names) = now;
+    let state = (owner, names.len() > 1);
+    let changed = before.as_ref().is_some_and(|b| *b != state);
+    *before = Some(state);
+    for i in known().dialled_by.values() {
+        if !names.contains(&i.person) {
+            let _ = i.end.send("its person was removed");
+        } else if changed {
+            let _ = i.end.send("the people here changed");
         }
     }
 }
@@ -358,6 +401,8 @@ fn sync(wanted: Machines) {
                 reason: None,
                 build: None,
                 opener: None,
+                you: None,
+                shared: false,
                 as_of: old
                     .as_ref()
                     .and_then(|v| v["as_of"].as_str().map(str::to_string)),
@@ -452,6 +497,9 @@ async fn read_hello(r: &mut (impl AsyncBufRead + Unpin)) -> Result<Hello> {
             }
             // A docket from before links refuses the request.
             let old = serde_json::from_str::<Value>(&last).ok();
+            if let Some(why) = old.as_ref().and_then(|v| v["refused"].as_str()) {
+                bail!("{why}");
+            }
             match old.as_ref().and_then(|v| v["error"].as_str()) {
                 Some(e) => bail!("its docket is too old or refused: {e}"),
                 None => bail!("it closed the connection"),
@@ -505,7 +553,20 @@ async fn link(name: &str, entry: &MachineConfig) -> Result<String> {
         // A command that has ended already says why on stderr.
         let _ = stdin.write_all(Hello::ours()?.line()?.as_bytes()).await;
         let _ = stdin.flush().await;
-        read_hello(&mut stdout).await
+        let theirs = read_hello(&mut stdout).await?;
+        // What it finds wrong with this machine's hello too, both find.
+        if theirs.refused().is_none() {
+            let mut verdict = String::new();
+            stdout.read_line(&mut verdict).await?;
+            let v: Value = serde_json::from_str(&verdict).unwrap_or_default();
+            if v["ok"] != true {
+                bail!(
+                    "{}",
+                    v["refused"].as_str().unwrap_or("it closed the connection")
+                );
+            }
+        }
+        anyhow::Ok(theirs)
     };
     let theirs = match tokio::time::timeout(paths::timeout(30), hello).await {
         Ok(Ok(h)) => h,
@@ -538,11 +599,13 @@ async fn link(name: &str, entry: &MachineConfig) -> Result<String> {
         m.since = paths::now_rfc3339();
         m.reason = None;
         m.build = Some(theirs.build.clone());
+        m.you = theirs.you.clone();
+        m.shared = theirs.shared;
         m.opener = Some(opener.clone());
     });
-    let who = name.to_string();
+    let no = refusal(name, entry, theirs.shared);
     tokio::select! {
-        why = drive(conn, open, |s| { tokio::spawn(refuse(s, who.clone())); }) => {
+        why = drive(conn, open, |s| { tokio::spawn(refuse(s, no.clone())); }) => {
             let _ = tokio::time::timeout(Duration::from_millis(200), heard).await;
             let said = said.lock().unwrap().clone();
             Ok(if said.is_empty() { format!("lost the connection ({why})") } else { said })
@@ -649,18 +712,29 @@ async fn follow(name: &str, opener: Opener) -> Result<()> {
 /// Boxed, because its streams are connections themselves.
 pub fn accept(
     host: Arc<Host>,
+    person: Option<String>,
     r: BufReader<OwnedReadHalf>,
     w: OwnedWriteHalf,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
-    Box::pin(accepted(host, r, w))
+    Box::pin(accepted(host, person, r, w))
 }
 
 async fn accepted(
     host: Arc<Host>,
+    person: Option<String>,
     mut r: BufReader<OwnedReadHalf>,
     mut w: OwnedWriteHalf,
 ) -> Result<()> {
-    w.write_all(Hello::ours()?.line()?.as_bytes()).await?;
+    let person = person.unwrap_or_else(people::owner);
+    if !people::known(&person) {
+        let why = json!({"ok": false, "refused": format!("no person {person} on {}", my_name())});
+        return Ok(w.write_all(format!("{why}\n").as_bytes()).await?);
+    }
+    let ours = Hello {
+        you: Some(person.clone()),
+        ..Hello::ours()?
+    };
+    w.write_all(ours.line()?.as_bytes()).await?;
     let theirs = tokio::time::timeout(paths::timeout(30), read_hello(&mut r))
         .await
         .map_err(|_| anyhow!("no greeting from the machine that dialled"))??;
@@ -668,11 +742,17 @@ async fn accepted(
     if theirs.refused().is_some() {
         return Ok(());
     }
-    let end = Arc::new(Notify::new());
+    if let Err(e) = claim(&theirs) {
+        let why = json!({"ok": false, "refused": format!("{e:#}")});
+        return Ok(w.write_all(format!("{why}\n").as_bytes()).await?);
+    }
+    w.write_all(b"{\"ok\":true}\n").await?;
+    let (end, mut ended) = mpsc::unbounded_channel();
     let old = known().dialled_by.insert(
         theirs.id.clone(),
         Incoming {
             name: theirs.name.clone(),
+            person: person.clone(),
             build: theirs.build.clone(),
             since: paths::now_rfc3339(),
             end: end.clone(),
@@ -680,9 +760,12 @@ async fn accepted(
     );
     // A laptop that slept dials again before this side notices that the old link is dead.
     if let Some(o) = old {
-        o.end.notify_one();
+        let _ = o.end.send("a newer link took its place");
     }
-    paths::log(&format!("machine {}: linked to this one", theirs.name));
+    paths::log(&format!(
+        "machine {}: linked to this one, as {person}",
+        theirs.name
+    ));
     let conn = yamux::Connection::new(
         tokio::io::join(r, w).compat(),
         yamux::Config::default(),
@@ -691,15 +774,16 @@ async fn accepted(
     let (_none, open) = mpsc::channel(1);
     let why = tokio::select! {
         why = drive(conn, open, |s| {
-            tokio::spawn(serve(host.clone(), s, theirs.name.clone()));
+            let from = From { machine: theirs.name.clone(), person: person.clone() };
+            tokio::spawn(serve(host.clone(), s, from));
         }) => why,
-        _ = end.notified() => "a newer link took its place".into(),
+        why = ended.recv() => why.unwrap_or_default().into(),
     };
     paths::log(&format!("machine {}: its link ended: {why}", theirs.name));
     let mut k = known();
     if k.dialled_by
         .get(&theirs.id)
-        .is_some_and(|i| Arc::ptr_eq(&i.end, &end))
+        .is_some_and(|i| i.end.same_channel(&end))
     {
         k.dialled_by.remove(&theirs.id);
     }
@@ -707,11 +791,11 @@ async fn accepted(
 }
 
 /// One request from a linked machine, answered as one on the socket.
-async fn serve(host: Arc<Host>, s: Stream, from: String) {
+async fn serve(host: Arc<Host>, s: Stream, from: From) {
     let Ok((ours, mut theirs)) = UnixStream::pair() else {
         return;
     };
-    let name = from.clone();
+    let name = from.machine.clone();
     tokio::spawn(async move {
         // `stop` is refused before it gets here.
         let (stop, _) = mpsc::channel(1);
@@ -722,10 +806,61 @@ async fn serve(host: Arc<Host>, s: Stream, from: String) {
     let _ = tokio::io::copy_bidirectional(&mut theirs, &mut s.compat()).await;
 }
 
+/// What a machine this one dialled is told when it asks for something. One that is shared may do nothing here unless
+/// `allow` says so (docs/specs/identities.md, "Your laptop").
+fn refusal(from: &str, entry: &MachineConfig, shared: bool) -> String {
+    let allow = entry
+        .allow
+        .unwrap_or(if shared { Allow::None } else { Allow::Full });
+    let me = my_name();
+    match allow {
+        Allow::None => format!("{me} takes no requests from {from} (allow = \"none\")"),
+        _ => format!("{me} takes no requests from {from} yet"),
+    }
+}
+
+/// The file with the machine names that are taken, each by the ID of the instance that linked with it.
+fn taken_file() -> PathBuf {
+    paths::state_dir().join("machine-names.json")
+}
+
+fn taken() -> BTreeMap<String, String> {
+    std::fs::read_to_string(taken_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Give a machine that dialled its name. On a shared docket a name stays with the first that has it, so that nobody
+/// takes the place of another one's laptop.
+fn claim(theirs: &Hello) -> Result<()> {
+    let _one = known();
+    let mut names = taken();
+    let before = names.clone();
+    if people::shared() && names.get(&theirs.name).is_some_and(|id| *id != theirs.id) {
+        bail!(
+            "{} is the name of another machine here; rename this one with dk machine name",
+            theirs.name
+        );
+    }
+    names.retain(|_, id| *id != theirs.id);
+    names.insert(theirs.name.clone(), theirs.id.clone());
+    if names != before {
+        paths::write_atomic(&taken_file(), &serde_json::to_string_pretty(&names)?)?;
+    }
+    Ok(())
+}
+
+/// The machines a person is linked from now.
+pub fn of_person(person: &str) -> Vec<String> {
+    let k = known();
+    let of = k.dialled_by.values().filter(|i| i.person == person);
+    of.map(|i| i.name.clone()).collect()
+}
+
 /// A request from a machine this one dialled. The way back comes with the second phase of the spec.
-async fn refuse(s: Stream, from: String) {
-    let e =
-        json!({"ok": false, "error": format!("{} takes no requests from {from} yet", my_name())});
+async fn refuse(s: Stream, why: String) {
+    let e = json!({"ok": false, "error": why});
     let mut s = s.compat();
     let _ = s.write_all(format!("{e}\n").as_bytes()).await;
     let _ = s.shutdown().await;
@@ -902,9 +1037,16 @@ pub fn local_address(address: &str, what: &str) -> Result<String> {
 }
 
 /// Take on what a request from a linked machine says about who asks.
-pub fn received(ctx: &mut Ctx, from: &str) {
-    ctx.caller = here(&ctx.caller, from);
-    ctx.machine = Some(from.to_string());
+pub fn received(ctx: &mut Ctx, from: &From) {
+    // The link says which person it is, whatever the request does.
+    ctx.caller = if ctx.caller.is_empty() || ctx.caller.starts_with("user:") {
+        format!("user:{}", from.person)
+    } else {
+        here(&ctx.caller, &from.machine)
+    };
+    ctx.machine = Some(from.machine.clone());
+    ctx.person = Some(from.person.clone());
+    ctx.r#for = None;
     ctx.session = None;
     ctx.dir = None;
     ctx.cwd = PathBuf::from("/");
@@ -913,9 +1055,6 @@ pub fn received(ctx: &mut Ctx, from: &str) {
 /// An address on another machine as this one writes it: without a machine it is on the other one, and with this
 /// machine's name it is here.
 fn here(address: &str, from: &str) -> String {
-    if address == "me" {
-        return address.into();
-    }
     match address.rsplit_once('@') {
         Some((a, m)) if m == my_name() => a.into(),
         Some(_) => address.into(),
@@ -944,7 +1083,17 @@ pub fn add(name: &str, ssh: &str, dk: Option<&str>) -> Result<Value> {
 
 pub fn rm(name: &str) -> Result<Value> {
     if config::load_user()?.machines.get(name).is_none() {
-        bail!("no machine {name}");
+        // One that dialled this machine: only its name is this machine's to forget.
+        let k = known();
+        let mut names = taken();
+        let Some(id) = names.remove(name) else {
+            bail!("no machine {name}");
+        };
+        paths::write_atomic(&taken_file(), &serde_json::to_string_pretty(&names)?)?;
+        if let Some(i) = k.dialled_by.get(&id) {
+            let _ = i.end.send("its name was freed");
+        }
+        return Ok(json!(format!("another machine can be called {name} now")));
     }
     config::set_machine(name, None)?;
     kick().notify_one();
@@ -957,7 +1106,7 @@ pub fn name(new: Option<&str>) -> Result<Value> {
         if config::load_user()?.machines.get(n).is_some() {
             bail!("another machine is called {n}");
         }
-        config::set_machine_name(n)?;
+        config::set_this_machine("name", n)?;
         kick().notify_one();
     }
     Ok(json!(my_name()))
@@ -998,12 +1147,18 @@ pub fn probe(to: &str, dk: Option<&str>) -> Result<(Hello, String)> {
     })
 }
 
-/// `dk __link`: join this machine's `dk serve` to stdin and stdout.
-pub fn far_end() -> Result<i32> {
+/// `dk __link`: join this machine's `dk serve` to stdin and stdout, as a link of a person.
+pub fn far_end(person: Option<String>) -> Result<i32> {
     use std::io::{Read, Write};
     use std::os::fd::AsFd;
     let mut s = crate::client::connect()?;
-    s.write_all(format!("{}\n", Request::Link.to_line(&Ctx::default())).as_bytes())?;
+    s.write_all(
+        format!(
+            "{}\n",
+            Request::Link { r#as: person }.to_line(&Ctx::default())
+        )
+        .as_bytes(),
+    )?;
     // Unbuffered: what is held back would hold the link up.
     let mut stdin = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     let mut stdout = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
@@ -1030,6 +1185,20 @@ pub fn far_end() -> Result<i32> {
 mod tests {
     use super::*;
 
+    /// Whom the way back is closed to, for when it opens.
+    #[test]
+    fn a_shared_machine_may_do_nothing_here_unless_told() {
+        let entry = |allow| MachineConfig {
+            allow,
+            ..Default::default()
+        };
+        let none = |allow, shared| refusal("server", &entry(allow), shared).contains("\"none\"");
+        assert!(none(None, true));
+        assert!(!none(None, false));
+        assert!(!none(Some(Allow::Full), true) && !none(Some(Allow::See), true));
+        assert!(none(Some(Allow::None), false));
+    }
+
     #[test]
     fn ssh_never_gets_an_option_for_a_destination() {
         assert!(ssh_command("-oProxyCommand=x", "dk", true).is_err());
@@ -1048,6 +1217,8 @@ mod tests {
             version: 1,
             build: "b".into(),
             development: false,
+            you: None,
+            shared: false,
         };
         let text = format!("Welcome!\nLast login: today\n{}rest", h.line().unwrap());
         let mut r = BufReader::new(text.as_bytes());

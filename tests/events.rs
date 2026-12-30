@@ -35,10 +35,10 @@ fn session_events_have_the_documented_shape() {
     assert_eq!(waiting["space"]["name"], "w");
     assert_eq!(waiting["space"]["dir"], w.display().to_string());
     assert_eq!(waiting["space"]["project"], p.display().to_string());
-    assert_eq!(waiting["space"]["created_by"], "me");
+    assert_eq!(waiting["space"]["created_by"], common::me());
     assert_eq!(waiting["session"]["id"], id.as_str());
     assert_eq!(waiting["session"]["harness"], "fake");
-    assert_eq!(waiting["session"]["started_by"], "me");
+    assert_eq!(waiting["session"]["started_by"], common::me());
     assert_eq!(waiting["session"]["state"], "active");
     assert!(waiting["time"].is_string());
     assert!(
@@ -79,7 +79,8 @@ fn session_events_have_the_documented_shape() {
                 && !l.starts_with("DOCKET_TIMEOUT_SCALE")
         })
         .collect();
-    assert!(ids.is_empty(), "{ids:?}");
+    // What it does with `dk` is for nobody in particular.
+    assert_eq!(ids, [&"DOCKET_FOR="]);
     assert_eq!(*lines.last().unwrap(), w.display().to_string());
 }
 
@@ -100,7 +101,7 @@ fn workspace_and_bot_events() {
     assert!(c["session"].is_null());
     e.dk_in(&p, &["ws", "rm", "w"]).ok();
     let d = e.wait_event("workspace.deleted", |v| v["event"] == "workspace.deleted");
-    assert_eq!(d["data"]["by"], "me");
+    assert_eq!(d["data"]["by"], common::me());
     assert_eq!(d["space"]["created_by"], "bot:po");
     let url = common::git(
         &p.join("repositories/api"),
@@ -134,9 +135,10 @@ fn workspace_and_bot_events() {
 fn handlers_filter_by_started_by_and_come_from_project_and_bot() {
     let e = Env::serving();
     let root = e.root().display().to_string();
+    let me = common::me();
     e.append_config(&format!(
-        "\n[[on]]\nevent = \"session.*\"\nstarted_by = \"me\"\nrun = \"echo $DOCKET_EVENT >> '{root}/mine'\"\n\
-         [[on]]\nevent = \"workspace.created\"\nstarted_by = \"me\"\nrun = \"echo x >> '{root}/never'\"\n"
+        "\n[[on]]\nevent = \"session.*\"\nstarted_by = [\"{me}\", \"user:other\"]\nrun = \"echo $DOCKET_EVENT >> '{root}/mine'\"\n\
+         [[on]]\nevent = \"workspace.created\"\nstarted_by = [\"{me}\", \"user:other\"]\nrun = \"echo x >> '{root}/never'\"\n"
     ));
     let (p, _) = workspace(&e);
     let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
@@ -218,7 +220,7 @@ fn notify_and_handler_failures_and_timeouts() {
     assert!(t.elapsed().as_secs() < 3, "dk notify waited for handlers");
     let ev = e.wait_event("notify", |v| v["event"] == "notify");
     assert_eq!(ev["data"]["text"], "hello there");
-    assert_eq!(ev["data"]["from"], "me");
+    assert_eq!(ev["data"]["from"], common::me());
     assert!(ev["space"].is_null() && ev["session"].is_null());
     e.until("the cwd", || e.root().join("notify-cwd").exists());
     assert_eq!(
@@ -268,23 +270,21 @@ fn default_handlers_are_written_with_a_new_config() {
     let cfg: toml::Value =
         toml::from_str(&std::fs::read_to_string(e.config_path()).unwrap()).unwrap();
     let on = cfg["on"].as_array().unwrap();
-    let pairs: Vec<(String, Option<String>)> = on
+    let pairs: Vec<(String, bool)> = on
         .iter()
         .map(|h| {
             (
                 h["event"].as_str().unwrap().to_string(),
-                h.get("started_by")
-                    .and_then(|s| s.as_str())
-                    .map(str::to_string),
+                h.get("started_by").and_then(|b| b.as_str()) == Some(common::me().as_str()),
             )
         })
         .collect();
     assert_eq!(
         pairs,
         [
-            ("session.waiting".to_string(), Some("me".to_string())),
-            ("session.done".to_string(), Some("me".to_string())),
-            ("notify".to_string(), None)
+            ("session.waiting".to_string(), true),
+            ("session.done".to_string(), true),
+            ("notify".to_string(), false)
         ]
     );
     assert!(on.iter().all(|h| h["run"].as_str() == Some("dk __notify")));
@@ -372,7 +372,7 @@ fn deleting_stops_exports_runs_hooks_and_tells_bots() {
         .to_string();
     e.until("the message", || {
         e.log(&bot, &main).iter().any(|l| {
-            l["message"]["params"]["prompt"][0]["text"] == "[docket: message from docket. It cannot receive replies.]\nworkspace w of proj was deleted by me"
+            l["message"]["params"]["prompt"][0]["text"] == format!("[docket: message from docket. It cannot receive replies.]\nworkspace w of proj was deleted by {}", common::me())
         })
     });
     e.wait_event("workspace.deleted", |v| v["event"] == "workspace.deleted");

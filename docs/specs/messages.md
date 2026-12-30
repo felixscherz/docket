@@ -214,8 +214,8 @@ speaks to this `dk serve`. A launcher that sets its own `PATH`, or starts a cont
   JSON.
 - `dk session show` no longer offers `dk bot start <name> --prompt` to reach the bot that started a session: that may
   be the wrong one of its sessions, and the message says where to reply.
-- A message's log entry has a `message_id`, `from` (`me`, `docket`, `bot:<name>` or a session ID) and `reply_to`
-  beside `message`. NORMATIVE. `message` stays exactly what the agent got.
+- A message's log entry has a `message_id`, `from` (`user:<name>`, `docket`, `bot:<name>` or a session ID), `for` and
+  `reply_to` beside `message`. NORMATIVE. `message` stays exactly what the agent got.
 - The chat in the GUI shows the header of a message as a small line above the text, with the sender linking to its
   chat, and `reply to <address>` when that is not the sender. It takes them from the core's data, not by
   parsing the text, so that text I type that looks like a header stays text. An ACP client over `dk acp` sees the
@@ -289,6 +289,8 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 ## Changes
 
 - 2026-12-30, with [triggers.md](triggers.md): the header of a wake-up.
+- 2026-12-30, with [identities.md](identities.md): `for`, the person a message is for, in queues and logs; `user:<name>`
+  instead of `me`.
 - 2026-12-27, with [follow.md](follow.md): `--follow`, with which a sender hears that a turn ended, failed or waits.
 - 2026-12-26, from the test drive: `dk send` says on stderr where the message went, since a bare ID left an agent
   guessing; `--prompt -` reads the prompt from stdin, as `dk send <address> -` does.

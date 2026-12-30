@@ -8,6 +8,7 @@ use crate::git::{self, fetch_origin, git, git_ok};
 use crate::host::Host;
 use crate::messages::Draft;
 use crate::paths;
+use crate::people::Asker;
 use crate::protocol::RepoArg;
 use crate::setup::{self, say, Out};
 use crate::space::{self, lock, LockError, RepoState, Space, Wait, WorkspaceToml};
@@ -152,7 +153,7 @@ async fn make_folder(
     plans: &[Plan],
     title: Option<String>,
     ref_: Option<String>,
-    caller: &str,
+    who: &Asker,
 ) -> Result<(Space, WorkspaceToml, space::Lock)> {
     let _plock = lock(&project.join(".docket/lock"), "the project").await?;
     let wdir = pc.workspaces_dir(project);
@@ -200,7 +201,8 @@ async fn make_folder(
     let ws = WorkspaceToml {
         slug: slug.into(),
         title: title.unwrap_or_else(|| slug.to_string()),
-        created_by: caller.into(),
+        created_by: who.by.clone(),
+        whom: who.whom.clone(),
         ref_,
         state: "creating".into(),
         id: crate::names::new_id(),
@@ -626,7 +628,8 @@ async fn setup_then_activate(
 }
 
 /// `dk ws new`.
-pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Result<Value> {
+pub async fn ws_new(project: &Path, args: NewArgs, who: &Asker, out: Out) -> Result<Value> {
+    let caller = who.by.as_str();
     // Step 1: refuse, making nothing.
     for r in &args.repos {
         if r.repo.is_empty() || r.branch.as_deref() == Some("") {
@@ -757,7 +760,7 @@ pub async fn ws_new(project: &Path, args: NewArgs, caller: &str, out: Out) -> Re
         &plans,
         args.title.clone(),
         args.ref_.clone(),
-        caller,
+        who,
     )
     .await?;
     let dir = space.dir.clone();
@@ -1050,12 +1053,14 @@ pub async fn sweep_setups() {
 }
 
 /// `dk ws ls`: one project, or every project grouped.
-pub fn ws_ls(projects: &[PathBuf]) -> Value {
+pub fn ws_ls(projects: &[PathBuf], whom: Option<&str>) -> Value {
     let mut out = Vec::new();
     for p in projects {
         let mut list = Vec::new();
         for f in space::project_folders(p) {
             match f.record {
+                Some(w) if whom.is_some() && w.whom.as_deref() != whom => {}
+                None if whom.is_some() => {}
                 Some(w) => {
                     let sessions = f
                         .space
@@ -1065,7 +1070,7 @@ pub fn ws_ls(projects: &[PathBuf]) -> Value {
                         .count();
                     list.push(json!({
                         "slug": w.slug, "title": w.title, "state": w.state, "dir": f.space.dir,
-                        "created_by": w.created_by, "repos": w.repos.keys().collect::<Vec<_>>(),
+                        "created_by": w.created_by, "for": w.whom, "repos": w.repos.keys().collect::<Vec<_>>(),
                         "port_offset": w.port_offset, "sessions": sessions,
                     }));
                 }
@@ -1403,7 +1408,7 @@ pub async fn ws_rm(
     if ws.state == "setting_up" {
         setup::end_recorded(&space.dir).await;
     }
-    let created_by = ws.created_by.clone();
+    let (created_by, whom) = (ws.created_by.clone(), ws.whom.clone());
     let mut warnings = Vec::new();
     // Set before removing checkouts, so a rerun after a failed removal goes on from there.
     let removing = space.docket_dir().join("removing");
@@ -1473,8 +1478,9 @@ pub async fn ws_rm(
             let text = format!("workspace {slug} of {pname} was deleted by {caller}");
             let told = async {
                 let bot = space::find_bot_space(&config::load_user()?, &b)?;
-                let draft = Draft::from_docket(text);
-                host.message_bot(&bot, &bot.label(), &draft).await
+                let draft = Draft::from_docket(text, None);
+                host.message_bot(&bot, &Asker::new(bot.label(), None), &draft)
+                    .await
             };
             match told.await {
                 Ok(Ok(_)) => {}
@@ -1515,6 +1521,7 @@ pub async fn ws_rm(
         "workspace.deleted",
         Some(&space),
         Some(created_by),
+        whom,
         None,
         json!({"by": caller}),
     );

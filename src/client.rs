@@ -28,6 +28,7 @@ pub fn ctx() -> Ctx {
         caller: crate::names::caller(),
         session: std::env::var("DOCKET_SESSION").ok(),
         dir: std::env::var("DOCKET_DIR").ok().map(Into::into),
+        r#for: std::env::var(crate::names::FOR_VAR).ok(),
         ..Ctx::default()
     }
 }
@@ -69,7 +70,7 @@ pub fn named(s: &str) -> String {
     let Some(m) = machine() else {
         return s.into();
     };
-    if s.is_empty() || s == "me" || s == "-" || s.starts_with('/') {
+    if s.is_empty() || s == "-" || s.starts_with('/') {
         return s.into();
     }
     match s.rsplit_once('@') {
