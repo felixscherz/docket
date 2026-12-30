@@ -37,7 +37,8 @@ Decided: several machines from the start, the laptop one of them, one machine in
 
 - **Throttling**: "I have to stay the throttle" did not come up again. Does a bot need a limit on work in flight
   (open workspaces, PRs waiting for my review), or is my notification stack enough of a brake?
-- **Conversation mapping**: how does the ADE know a Teams message belongs to an existing bot thread?
+- **Conversation mapping**: settled in the [triggers spec](specs/triggers.md): whoever fires a trigger gives a key, and
+  one key is one session.
 - **Memory guard**: settled in the spaces spec: not guarded. A new bot's `AGENTS.md` asks its sessions to keep
   edits to `memory/` small and to read a file again right before changing it.
 - **Where bot folders live**: settled in the spaces spec: anywhere, found through the inventory of paths and globs,
@@ -122,7 +123,7 @@ on 2026-12-19 in [decisions.md](decisions.md).
 - **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers
   would implement a search interface of their own; it could become a bridge that onboards outside sessions into
   docket (see 5).
-- **Schedules** go with triggers.
+- **Schedules**: settled in the [triggers spec](specs/triggers.md).
 
 ## 11. Group chats
 

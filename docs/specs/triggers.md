@@ -1,6 +1,6 @@
 # Triggers: bots that wake on their own
 
-Status: Draft
+Status: Accepted
 Date: 2026-12-30
 
 A bot wakes on a schedule, on an event of docket, or when something happens outside docket. A session can also ask to be
@@ -394,12 +394,11 @@ By hand once, with Claude Code and opencode: the first two success criteria.
 - Most checks are the same few lines for one service, or most handlers only filter an event for a trigger.
 - Harnesses offer lasting wake-ups over ACP.
 
+## Changes
+
+- 2026-12-30: accepted, with the three questions the draft had open settled as it proposed. Wake-ups are part of this
+  spec. A missed time is always made up for, once. A failing trigger notifies me, once.
+
 ## Open questions
 
-The draft takes a position on each; they are the ones to check before accepting it.
-
-1. **Are wake-ups part of this?** Proposed: yes. A trigger alone leaves the agent of the test drive without a way to
-   wait for CI.
-2. **Is a missed time always made up for?** Proposed: yes, once, and the bot decides from the due time. A `missed =
-   "skip"` can come when a bot gets this wrong.
-3. **Does a failing trigger notify me?** Proposed: yes, once. It is the one case where nobody else can notice.
+None.
