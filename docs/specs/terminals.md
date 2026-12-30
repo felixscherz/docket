@@ -290,7 +290,7 @@ encodings; `Ctrl+\` has to be recognized in those too.
 - files.md: nothing. Terminals write no files.
 - `AGENTS.md`, Terms: **Terminal**. In guardrail 7's test, `ONLY_IN_PAGE` is empty.
 - The `dk` skill: nothing. Agents have no use for terminals.
-- open-questions.md: 9 is settled for terminals, except libghostty on the server, which is dropped. In 1, "going deep into
+- open-questions.md: 9 is settled for terminals, except for the keys that detach; libghostty on the server is dropped. In 1, "going deep into
   a sandbox" is settled as the `terminal` setting; in 2, so is the terminal on another machine, not yet the editor.
 - decisions.md: a dated entry when this is accepted.
 - The spike's requests change without a way back; `dk`, `dk-web` and the daemon are updated together. The link version

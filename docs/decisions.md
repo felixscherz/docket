@@ -365,3 +365,16 @@ From [specs/prs.md](specs/prs.md), accepted today, in place of the spike of 2026
 - **Merged does not mean done.** docket deletes and marks nothing.
 - **A PR that waits for my review is not in "Needs you".** The bot tells me.
 - **My review comments wake nobody while agents use my login**, since docket cannot tell mine from theirs.
+
+## 2026-12-30, terminals
+
+From [specs/terminals.md](specs/terminals.md), accepted today, in place of the spike of 2026-12-19.
+
+- **Terminals stay in `dk serve`, and end when it restarts.** Who needs more starts tmux through the `terminal` setting.
+- **`dk serve` keeps a terminal's screen**, not its last output, and answers what programs ask their terminal. It is only
+  to show the screen again to who attaches: docket still reads no TUI.
+- **A terminal ends with its shell**, and deleting a workspace ends everything in its terminals first.
+- **`dk term attach` ends the one exception** to "whatever the page can do, `dk` can".
+- **A project says what its terminals run**, such as a shell in a container. docket gets no feature for containers.
+- **`dk` in a terminal is who opened it**, no longer always me.
+- **Agents do not read or type into terminals.** They run commands with their harness.
