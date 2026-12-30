@@ -1,6 +1,6 @@
 # Identities: several people on one docket
 
-Status: Draft
+Status: Accepted
 Date: 2026-12-29
 
 A team shares one `dk serve` on a remote machine. Everyone works on the same projects, in workspaces of their own, and
@@ -311,4 +311,4 @@ runs the printed `authorized_keys` line against a real `sshd` where there is one
 
 ## Open questions
 
-None. Settled on 2026-12-30: the people on a shared server trust each other with everything there, and share its account.
+None. Settled on 2026-12-30: the server uses a login of the team's and nobody's own tokens, and the people on a shared server trust each other with everything there, and share its account.
