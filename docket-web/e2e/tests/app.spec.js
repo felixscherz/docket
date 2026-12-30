@@ -109,7 +109,7 @@ test('the page tells the app the number on Needs you and what I dismissed there'
   await page.getByTestId('notice').getByRole('button', { name: 'Dismiss' }).click();
   await expect.poll(async () => (await state(page)).needs).toBe(1);
   // The key the app makes of the same event (event_key in docket-app/src/notify.rs).
-  expect((await state(page)).dismissed).toEqual([expect.stringMatching(/^notify\|\d{4}-[^|]+Z\|\|me\|look here$/)]);
+  expect((await state(page)).dismissed).toEqual([expect.stringMatching(/^notify\|\d{4}-[^|]+Z\|\|user:[^|]+\|look here$/)]);
 });
 
 test('while macOS allows no notifications, Needs you says so, in the app only', async ({ page }) => {

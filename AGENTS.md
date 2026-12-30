@@ -111,6 +111,9 @@ I update my own docket, outside docket, from a commit whose tests pass.
 - **Project**: a folder with `docket.toml` and its repositories, listed in the inventory.
 - **Workspace**: a folder made from a project for one piece of work, with a worktree per repository.
 - **Bot**: a folder with `bot.toml`, a role in `AGENTS.md` and its own memory; a long-lived agent with a main session.
+- **Identity**: who asks docket for something: a person, `user:<name>`, or a bot, `bot:<name>`.
+- **Person**: the owner of a docket, or somebody in its `[people]`. A docket with others than its owner is shared.
+- **For**: the person something is done for, or nobody, beside who it is **by**.
 - **Space**: a workspace or a bot; the folder sessions run in.
 - **Session**: one ACP session in a space.
 - **Message**: text one session, or I, send to an address (a session or `bot:<name>`) with `dk send`; it says who sent

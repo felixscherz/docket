@@ -1,6 +1,6 @@
 # Identities: several people on one docket
 
-Status: Accepted
+Status: Accepted; phase 1 is implemented (see Phases and Changes)
 Date: 2026-12-29
 
 A team shares one `dk serve` on a remote machine. Everyone works on the same projects, in workspaces of their own, and
@@ -308,6 +308,32 @@ runs the printed `authorized_keys` line against a real `sshd` where there is one
   is fine for one person and a nuisance for a team.
 - People keep answering each other's requests, or requests for everyone are answered by nobody.
 - A bot mixes up the people it talks to.
+
+## Changes
+
+- 2026-12-30, phase 1 implemented. Adaptations and readings:
+  - `DOCKET_FOR` in terminals, setups, hooks and handlers has whom they work for, empty for nobody. Sessions do not have it:
+    whom their work is for changes with every turn, so docket looks it up by `DOCKET_SESSION`.
+  - What a handler or a setup does is by the docket's owner or by who started it, as before, and only its "for" is new.
+  - A hook runs for whom its workspace or bot is, whoever deletes it.
+  - Prompts typed in an attached client are logged with `from` and `for` too, since the page has to show who spoke.
+  - A configuration with `started_by = "me"` stays usable, or one old handler would stop everything. That handler does not
+    run; `dk serve` and a banner in the page name it, with `mine = true`. In a `docket.toml` or `bot.toml` it is an error,
+    as any other mistake there.
+  - A link ends with a line from the machine that was dialled that says whether it takes the other, which a name that is
+    taken needs. That changes the link version to 2.
+  - A link is also ended, and dialled again at once, when the owner's name or whether the docket is shared changes. That is
+    how a laptop learns of it, and how the way back closes.
+  - The way back to a laptop is closed to everyone until phase 2 of machines.md, whatever `allow` says. `allow = "none"` and
+    its default are in place for it, and with them the reason that the other machine gets. `--allow`, and
+    `everyone on server can run commands here` in `dk machine ls`, come with that phase. `dk machine add` says when a
+    machine is shared.
+  - Names of machines are recorded on every docket, but refused only on a shared one, where they can belong to somebody else.
+  - A person on another machine is `user:anna@server` in what `dk` prints, as a bot is, since the name is one on that server.
+    The page shows the name alone, and "you" for me.
+  - "Mine" also has what is for nobody or for a person who was removed, a bot's main session, and a workspace of
+    somebody else while a session in it is mine.
+  - `git` and `--git` come with phase 3.
 
 ## Open questions
 

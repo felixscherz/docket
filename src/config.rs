@@ -44,6 +44,21 @@ pub struct Handler {
     pub run: String,
     #[serde(default)]
     pub started_by: Option<String>,
+    /// Only for sessions started by the person this docket belongs to.
+    #[serde(default)]
+    pub mine: bool,
+}
+
+impl Handler {
+    /// `me` is no longer anybody (docs/specs/identities.md).
+    fn mistake(&self) -> Option<String> {
+        (self.started_by.as_deref() == Some("me")).then(|| {
+            format!(
+                "the [[on]] handler for {} has started_by = \"me\", which is gone; write mine = true",
+                self.event
+            )
+        })
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -76,6 +91,9 @@ pub struct UserConfig {
     /// The machines to link to, by their names.
     #[serde(default)]
     pub machines: Machines,
+    /// The people of this docket besides its owner, and settings of the owner's (docs/specs/identities.md).
+    #[serde(default)]
+    pub people: BTreeMap<String, PersonConfig>,
     /// Spike: how often `dk serve` polls the forge for workspaces' PRs (docs/spikes/prs.md).
     #[serde(default)]
     pub forge: ForgeSettings,
@@ -85,6 +103,26 @@ pub struct UserConfig {
 pub struct ThisMachine {
     #[serde(default)]
     pub name: Option<String>,
+    /// The person whose docket it is.
+    #[serde(default)]
+    pub owner: Option<String>,
+}
+
+/// `[people.<name>]`.
+#[derive(Deserialize, Default, Clone, Debug)]
+pub struct PersonConfig {
+    /// The name the page shows.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// What a machine this one dials may do here.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Allow {
+    Full,
+    See,
+    None,
 }
 
 /// `[machines]` in the order of the file.
@@ -130,6 +168,9 @@ pub struct MachineConfig {
     pub dk: Option<String>,
     #[serde(default)]
     pub link: Option<Vec<String>>,
+    /// When not set, nothing for a shared machine and everything for any other.
+    #[serde(default)]
+    pub allow: Option<Allow>,
 }
 
 /// Spike (docs/spikes/prs.md): `[forge]` in the user configuration.
@@ -305,7 +346,7 @@ const PROJECT_KEYS: &[&str] = &[
     "icon",
 ];
 const REPO_KEYS: &[&str] = &["path", "url", "base", "checkout", "include", "forge"];
-const HANDLER_KEYS: &[&str] = &["event", "run", "started_by"];
+const HANDLER_KEYS: &[&str] = &["event", "run", "started_by", "mine"];
 const HOOK_KEYS: &[&str] = &["run"];
 
 /// Check a parsed `docket.toml` against the rules of docs/specs/projects.md; the reason names the setting.
@@ -355,6 +396,9 @@ fn check_project(
                 }
             }
         }
+    }
+    if let Some(why) = pc.on.iter().find_map(Handler::mistake) {
+        return Err(why);
     }
     for name in pc.repos.keys() {
         crate::names::check_name("repository name", name)
@@ -448,6 +492,18 @@ pub fn load_user() -> Result<UserConfig> {
     read_toml(&crate::paths::user_config())
 }
 
+impl UserConfig {
+    /// What is wrong in it that docket goes on without, each with what to write instead.
+    pub fn mistakes(&self) -> Vec<String> {
+        let file = crate::paths::user_config();
+        self.on
+            .iter()
+            .filter_map(Handler::mistake)
+            .map(|m| format!("{}: {m}", file.display()))
+            .collect()
+    }
+}
+
 /// Read and check a project's `docket.toml`. An error says why the project is unreadable, naming the setting.
 pub fn load_project(dir: &Path) -> Result<ProjectConfig> {
     let p = dir.join("docket.toml");
@@ -466,7 +522,11 @@ pub fn check_project_text(dir: &Path, text: &str) -> Result<ProjectConfig> {
 pub fn load_bot(dir: &Path) -> Result<BotConfig> {
     let p = dir.join("bot.toml");
     let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-    toml::from_str(&s).with_context(|| format!("invalid {}", p.display()))
+    let bot: BotConfig = toml::from_str(&s).with_context(|| format!("invalid {}", p.display()))?;
+    if let Some(why) = bot.on.iter().find_map(Handler::mistake) {
+        return Err(anyhow!("invalid {}: {why}", p.display()));
+    }
+    Ok(bot)
 }
 
 /// The built-in launchers.
@@ -548,8 +608,8 @@ pub fn default_user_config() -> String {
         let run = "dk __notify";
         s.push_str(&format!(
             "\n# Notifications are handlers; change or remove them like any other.\n\
-             [[on]]\nevent = \"session.waiting\"\nstarted_by = \"me\"\nrun = \"{run}\"\n\n\
-             [[on]]\nevent = \"session.done\"\nstarted_by = \"me\"\nrun = \"{run}\"\n\n\
+             [[on]]\nevent = \"session.waiting\"\nmine = true\nrun = \"{run}\"\n\n\
+             [[on]]\nevent = \"session.done\"\nmine = true\nrun = \"{run}\"\n\n\
              [[on]]\nevent = \"notify\"\nrun = \"{run}\"\n"
         ));
     }
@@ -613,14 +673,35 @@ pub fn set_machine(name: &str, to: Option<(&str, Option<&str>)>) -> Result<()> {
     })
 }
 
-pub fn set_machine_name(name: &str) -> Result<()> {
+/// Set `name` or `owner` in `[machine]`.
+pub fn set_this_machine(key: &str, value: &str) -> Result<()> {
     edit_user_config(|doc| {
         let t = doc
             .entry("machine")
             .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
             .as_table_like_mut()
             .ok_or_else(|| anyhow!("`machine` in config.toml is not a table"))?;
-        t.insert("name", toml_edit::value(name));
+        t.insert(key, toml_edit::value(value));
+        Ok(())
+    })
+}
+
+/// Add an empty `[people.<name>]`, or remove it.
+pub fn set_person(name: &str, there: bool) -> Result<()> {
+    edit_user_config(|doc| {
+        let people = doc
+            .entry("people")
+            .or_insert_with(|| {
+                let mut t = toml_edit::Table::new();
+                t.set_implicit(true);
+                toml_edit::Item::Table(t)
+            })
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow!("`people` in config.toml is not a table"))?;
+        people.remove(name);
+        if there {
+            people.insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
+        }
         Ok(())
     })
 }

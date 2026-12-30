@@ -7,6 +7,7 @@ use crate::icon;
 use crate::inventory::{self, BotStatus};
 use crate::messages::{Draft, Sender};
 use crate::paths;
+use crate::people::Asker;
 use crate::protocol::{AttachMsg, Ctx, Request, TermMsg};
 use crate::space::{self, Kind, Space};
 use crate::workspaces;
@@ -76,6 +77,10 @@ pub async fn serve() -> Result<()> {
             host::bin_dir().display()
         ));
     }
+    for m in config::load_user().iter().flat_map(|c| c.mistakes()) {
+        paths::log(&m);
+        eprintln!("dk: {m}");
+    }
     if let Err(e) = crate::awareness::write_note() {
         paths::log(&format!("cannot write the note for bots: {e}"));
     }
@@ -126,12 +131,12 @@ async fn write_line(w: &mut (impl AsyncWriteExt + Unpin), v: &Value) -> Result<(
     Ok(())
 }
 
-/// One request and its answer. `from` is the machine it came from over a link (docs/specs/machines.md).
+/// One request and its answer. `from` is the link it came over (docs/specs/machines.md).
 pub async fn connection(
     host: Arc<Host>,
     stream: UnixStream,
     stop_tx: mpsc::Sender<()>,
-    from: Option<String>,
+    from: Option<crate::machines::From>,
 ) -> Result<()> {
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
@@ -158,7 +163,17 @@ pub async fn connection(
             (Some(Value::String(m)), None) => Some(m).filter(|m| *m != crate::machines::my_name()),
             (Some(_), None) => bail!("on is the name of a machine"),
         };
-        if from.is_some() && matches!(req, Request::Stop | Request::Link) {
+        if from.is_some()
+            && matches!(
+                req,
+                Request::Stop
+                    | Request::Link { .. }
+                    | Request::PersonLs
+                    | Request::PersonAdd { .. }
+                    | Request::PersonRm { .. }
+                    | Request::PersonOwner { .. }
+            )
+        {
             bail!("another machine cannot do this");
         }
         Ok((ctx, req, on))
@@ -177,13 +192,17 @@ pub async fn connection(
             return write_line(&mut w, &json!({"ok": false, "error": format!("{e:#}")})).await
         }
     };
+    if ctx.caller.is_empty() {
+        ctx.caller = format!("user:{}", crate::people::owner());
+    }
     if let Some(machine) = on {
         return crate::machines::route(host, &machine, ctx, req, lines, w).await;
     }
     match &from {
-        Some(m) => crate::machines::received(&mut ctx, m),
+        Some(l) => crate::machines::received(&mut ctx, l),
         None => ctx.sender = None,
     }
+    ctx.whom = whom(&host, &ctx).await;
     let req = match req {
         Request::Attach {
             id,
@@ -197,9 +216,11 @@ pub async fn connection(
         }
         // What this machine sees of others is not passed on.
         Request::Watch { machines } => {
-            return watch(host, machines && from.is_none(), lines, w).await
+            return watch(host, &ctx, machines && from.is_none(), lines, w).await
         }
-        Request::Link => return crate::machines::accept(host, lines.into_inner(), w).await,
+        Request::Link { r#as } => {
+            return crate::machines::accept(host, r#as, lines.into_inner(), w).await
+        }
         r @ (Request::WsNew { .. }
         | Request::WsAdd { .. }
         | Request::WsSetup { .. }
@@ -258,8 +279,40 @@ fn user() -> Result<UserConfig> {
     config::load_user()
 }
 
+/// Whom what is asked is for (docs/specs/identities.md, "By and for"); nobody means everyone.
+async fn whom(host: &Arc<Host>, ctx: &Ctx) -> Option<String> {
+    if ctx.person.is_some() {
+        return ctx.person.clone();
+    }
+    if let Some(id) = ctx.session.as_deref().filter(|s| !s.is_empty()) {
+        let (space, r) = host.find_session(&user().ok()?, id).await.ok()?;
+        return host.sess(&space, &r.id).ok()?.whom().await;
+    }
+    match &ctx.r#for {
+        Some(p) => Some(p.clone()).filter(|p| !p.is_empty()),
+        None => ctx.caller.strip_prefix("user:").map(str::to_string),
+    }
+}
+
+/// The person that `--for` or `--mine` keeps, if either was given.
+fn kept(ctx: &Ctx, whom: Option<String>, mine: bool) -> Result<Option<String>> {
+    match (whom, mine) {
+        (Some(_), true) => bail!("--for does not go with --mine"),
+        (Some(p), false) => Ok(Some(p)),
+        (None, false) => Ok(None),
+        (None, true) => match &ctx.whom {
+            Some(p) => Ok(Some(p.clone())),
+            None => bail!("--mine needs a person, and this is for nobody in particular"),
+        },
+    }
+}
+
 async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
     match req {
+        Request::PersonLs => data(crate::people::ls()?),
+        Request::PersonAdd { name, key } => data(crate::people::add(&name, key.as_deref())?),
+        Request::PersonRm { name } => data(crate::people::rm(&name)?),
+        Request::PersonOwner { name } => data(crate::people::set_owner(name.as_deref())?),
         Request::Status => data(json!({
             "pid": std::process::id(),
             "version": env!("CARGO_PKG_VERSION"),
@@ -298,7 +351,12 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         Request::WsShow { slug, project } => data(workspaces::ws_show(
             &space::find_workspace_to_show(&user()?, &slug, project.as_deref(), &ctx.cwd)?,
         )?),
-        Request::WsLs { project } => {
+        Request::WsLs {
+            project,
+            r#for,
+            mine,
+        } => {
+            let whom = kept(ctx, r#for, mine)?;
             let cfg = user()?;
             let projects = match project {
                 Some(p) => vec![inventory::resolve_project(&cfg, Some(&p), &ctx.cwd)?],
@@ -311,7 +369,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                         .collect(),
                 },
             };
-            data(workspaces::ws_ls(&projects))
+            data(workspaces::ws_ls(&projects, whom.as_deref()))
         }
         Request::WsRm {
             slug,
@@ -440,7 +498,13 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             }
             config::add_inventory_entry("bots", &dir)?;
             let space = space::bot_space(&user()?, &dir, &b);
-            events::emit("bot.added", Some(&space), None, json!({"by": ctx.caller}));
+            events::emit_for(
+                ctx.whom.clone(),
+                "bot.added",
+                Some(&space),
+                None,
+                json!({"by": ctx.caller}),
+            );
             data(format!("added bot {} ({})", b.name, dir.display()))
         }
         Request::BotLs => data(bot_ls(host)?),
@@ -461,11 +525,11 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             if let Some(d) = &prompt {
                 not_itself(&d.sender, &bot, None)?;
             }
-            data(host.bot_start(&bot, &ctx.caller, prompt).await?)
+            data(host.bot_start(&bot, &ctx.asker(), prompt).await?)
         }
         Request::BotClear { name } => {
             let bot = space::find_bot_space(&user()?, &name)?;
-            data(host.bot_clear(&bot, &ctx.caller).await?)
+            data(host.bot_clear(&bot, &ctx.asker()).await?)
         }
         Request::SessionNew {
             space,
@@ -490,9 +554,12 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                     if fs.dir != sp.dir {
                         bail!("session {f} is not in {}", sp.label());
                     }
-                    host.fork(&sp, &fr.id, &ctx.caller).await?
+                    host.fork(&sp, &fr.id, &ctx.asker()).await?
                 }
-                None => host.start_new(&sp, harness.as_deref(), &ctx.caller).await?,
+                None => {
+                    host.start_new(&sp, harness.as_deref(), &ctx.asker())
+                        .await?
+                }
             };
             if let Some(d) = prompt {
                 host.message_session(&sp, &id, &d).await?;
@@ -503,7 +570,12 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             space,
             project,
             all,
-        } => data(session_ls(host, space, project, all, ctx).await?),
+            r#for,
+            mine,
+        } => {
+            let whom = kept(ctx, r#for, mine)?;
+            data(session_ls(host, space, project, all, whom, ctx).await?)
+        }
         Request::SessionShow { id } => data(session_show(host, &id, ctx).await?),
         Request::SessionRead { id, all } => {
             let (sp, r) = host.find_session(&user()?, &id).await?;
@@ -529,7 +601,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                 }
                 Address::Bot(bot) => {
                     not_itself(&draft.sender, &bot, None)?;
-                    data(match host.message_bot(&bot, &ctx.caller, &draft).await? {
+                    data(match host.message_bot(&bot, &ctx.asker(), &draft).await? {
                         Ok(id) => json!({"id": id}),
                         Err(e) => {
                             json!({"id": null, "queued": bot.label(), "reason": format!("{e:#}")})
@@ -577,7 +649,8 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                 (Some(sp), Some(id)) => sp.record(id).ok(),
                 _ => None,
             };
-            events::emit(
+            events::emit_for(
+                ctx.whom.clone(),
                 "notify",
                 sp.as_ref(),
                 rec.as_ref(),
@@ -641,7 +714,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                 bail!("workspace {} is {}", sp.name, sp.state());
             }
             let t =
-                crate::terminal::start(&sp, &ctx.caller, cols.unwrap_or(80), rows.unwrap_or(24))?;
+                crate::terminal::start(&sp, &ctx.asker(), cols.unwrap_or(80), rows.unwrap_or(24))?;
             data(t.json())
         }
         Request::TermLs => data(json!(crate::terminal::list(None)
@@ -671,7 +744,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         Request::Stop
         | Request::Attach { .. }
         | Request::Watch { .. }
-        | Request::Link
+        | Request::Link { .. }
         | Request::TermAttach { .. }
         | Request::WsNew { .. }
         | Request::WsAdd { .. }
@@ -785,7 +858,7 @@ async fn run_streamed(req: Request, ctx: &Ctx, out: crate::setup::Out) -> Result
                 ref_: r#ref,
                 no_wait,
             };
-            workspaces::ws_new(&p, args, &ctx.caller, out).await
+            workspaces::ws_new(&p, args, &ctx.asker(), out).await
         }
         Request::WsAdd {
             slug,
@@ -892,7 +965,10 @@ async fn draft(
         }
     } else {
         match ctx.session.as_deref().filter(|s| !s.is_empty()) {
-            None => Sender::Me,
+            None => Sender::Person(match ctx.caller.starts_with("user:") {
+                true => ctx.caller.clone(),
+                false => format!("user:{}", crate::people::owner()),
+            }),
             Some(id) => match host.find_session(&user()?, id).await {
                 Ok((space, record)) if record.id == id => Sender::Session {
                     main: space.main_session().as_deref() == Some(id),
@@ -937,6 +1013,7 @@ async fn draft(
         text,
         reply_to,
         follow,
+        whom: ctx.whom.clone(),
     })
 }
 
@@ -984,10 +1061,10 @@ async fn acp_new(
     }
     let sp = acp_space(host, target.as_deref(), project.as_deref(), ctx).await?;
     if sp.kind == Kind::Bot && target.is_some() {
-        let id = host.ensure_main(&sp, &ctx.caller).await?;
+        let id = host.ensure_main(&sp, &ctx.asker()).await?;
         return data(json!({"id": id, "attach": true}));
     }
-    let id = host.start_new(&sp, None, &ctx.caller).await?;
+    let id = host.start_new(&sp, None, &ctx.asker()).await?;
     data(json!({"id": id, "attach": false}))
 }
 
@@ -1044,7 +1121,13 @@ fn bot_new(
     }
     let bot = config::load_bot(&dir)?;
     let space = space::bot_space(&user()?, &dir, &bot);
-    events::emit("bot.added", Some(&space), None, json!({"by": ctx.caller}));
+    events::emit_for(
+        ctx.whom.clone(),
+        "bot.added",
+        Some(&space),
+        None,
+        json!({"by": ctx.caller}),
+    );
     let mut message = format!("created bot {name} in {}", dir.display());
     if role.is_none() {
         message.push_str(&format!(
@@ -1212,7 +1295,7 @@ async fn bot_rm(
         .as_ref()
         .is_some_and(|id| bot.record_path(id).exists());
     let h = host.clone();
-    let caller = ctx.caller.clone();
+    let (caller, whom) = (ctx.caller.clone(), ctx.whom.clone());
     let task = tokio::spawn(async move {
         let _l = space::lock(&bot.lock_path(), "the bot").await?;
         for r in bot.records() {
@@ -1239,7 +1322,7 @@ async fn bot_rm(
         if by_path {
             config::remove_inventory_entry("bots", &bot.dir)?;
         }
-        events::emit("bot.removed", Some(&bot), None, json!({"by": caller}));
+        events::emit_for(whom, "bot.removed", Some(&bot), None, json!({"by": caller}));
         if delete {
             std::fs::remove_dir_all(&bot.dir)?;
         }
@@ -1265,6 +1348,7 @@ async fn session_ls(
     space: Option<String>,
     project: Option<String>,
     all: bool,
+    whom: Option<String>,
     ctx: &Ctx,
 ) -> Result<Value> {
     let cfg = user()?;
@@ -1298,6 +1382,7 @@ async fn session_ls(
         let list: Vec<Value> = records
             .iter()
             .filter(|r| all || r.state != "ended")
+            .filter(|r| whom.is_none() || r.whom == whom)
             .map(|r| {
                 let mut v = host::session_summary(
                     &sp,
@@ -1513,7 +1598,7 @@ fn replay(path: &Path) -> Vec<Value> {
                     .unwrap_or_default()
                 {
                     let mut l = line(json!({"sessionUpdate": "user_message_chunk", "content": b}));
-                    for k in ["message_id", "from", "reply_to"] {
+                    for k in ["message_id", "from", "for", "reply_to"] {
                         if let Some(v) = e.get(k) {
                             l[k] = v.clone();
                         }
@@ -1531,6 +1616,7 @@ fn replay(path: &Path) -> Vec<Value> {
 /// `watch`: a snapshot, then every event, and a new snapshot after changes (at most one per 100 ms).
 async fn watch(
     host: Arc<Host>,
+    ctx: &Ctx,
     machines: bool,
     mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
     mut w: tokio::net::unix::OwnedWriteHalf,
@@ -1540,7 +1626,7 @@ async fn watch(
     let mut rx = events::bus().subscribe();
     write_line(
         &mut w,
-        &json!({"type": "snapshot", "snapshot": snapshot(&host).await}),
+        &json!({"type": "snapshot", "snapshot": snapshot(&host, ctx).await}),
     )
     .await?;
     // The linked machines' lines, each naming its machine (docs/specs/machines.md).
@@ -1570,7 +1656,7 @@ async fn watch(
             _ = tokio::time::sleep_until(due), if dirty => {
                 dirty = false;
                 last = tokio::time::Instant::now();
-                let v = json!({"type": "snapshot", "snapshot": snapshot(&host).await});
+                let v = json!({"type": "snapshot", "snapshot": snapshot(&host, ctx).await});
                 if write_line(&mut w, &v).await.is_err() {
                     break;
                 }
@@ -1630,7 +1716,7 @@ async fn space_sessions(host: &Arc<Host>, sp: &space::Space, ids: &[String]) -> 
 fn terminals_of(sp: &Space) -> Vec<Value> {
     crate::terminal::list(Some(&sp.dir))
         .iter()
-        .map(|t| json!({"id": t.id, "created": t.created, "by": t.by}))
+        .map(|t| json!({"id": t.id, "created": t.created, "by": t.by, "for": t.whom}))
         .collect()
 }
 
@@ -1701,7 +1787,7 @@ async fn term_attach(
 }
 
 /// What `watch` sends: every bot and every project with its workspaces, each with its sessions.
-async fn snapshot(host: &Arc<Host>) -> Value {
+async fn snapshot(host: &Arc<Host>, ctx: &Ctx) -> Value {
     let cfg = match user() {
         Ok(c) => c,
         Err(e) => {
@@ -1758,7 +1844,7 @@ async fn snapshot(host: &Arc<Host>) -> Value {
                 let sessions = space_sessions(host, &s, &ids).await;
                 list.push(match s.workspace_toml() {
                     Ok(w) => json!({"slug": w.slug, "title": w.title, "state": w.state,
-                        "created_by": w.created_by, "repos": workspaces::repos_json(&w),
+                        "created_by": w.created_by, "for": w.whom, "repos": workspaces::repos_json(&w),
                         "sessions": sessions,
                         // Spikes: docs/spikes/prs.md and docs/spikes/terminal.md.
                         "prs": crate::forge::read(&s), "terminals": terminals_of(&s)}),
@@ -1776,7 +1862,10 @@ async fn snapshot(host: &Arc<Host>) -> Value {
     // Where new ones go, `null` for a setting that cannot be used (docs/specs/onboarding.md).
     let new_in = json!({"bots": cfg.new_in(config::NewIn::Bots).ok(),
         "projects": cfg.new_in(config::NewIn::Projects).ok()});
-    json!({"bots": bots, "found_bots": found_bots, "projects": projects, "new_in": new_in})
+    // Who the page is on this machine, and everybody's names (docs/specs/identities.md).
+    let you = ctx.person.clone().unwrap_or_else(crate::people::owner);
+    json!({"bots": bots, "found_bots": found_bots, "projects": projects, "new_in": new_in,
+        "you": you, "people": crate::people::list(&cfg), "mistakes": cfg.mistakes()})
 }
 
 /// What an attached client gets for a push; nothing for a prompt it sent itself.
@@ -1903,7 +1992,8 @@ async fn attach(
                     AttachMsg::Prompt { pid, blocks } => {
                         let (dtx, drx) = tokio::sync::oneshot::channel();
                         let tx = tx.clone();
-                        match host.send(&sess, blocks, Some(me), Some(dtx)).await {
+                        let who = Asker::new(ctx.caller.clone(), whom(&host, ctx).await);
+                        match host.send(&sess, blocks, Some(me), who, Some(dtx)).await {
                             Ok(()) => {
                                 tokio::spawn(async move {
                                     let v = match drx.await {

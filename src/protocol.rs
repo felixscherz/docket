@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
-/// Who asks and from where, sent with every request. Missing fields mean `/`, `me` and none.
+/// Who asks and from where, sent with every request. Missing fields mean `/`, the owner and none.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ctx {
@@ -20,6 +20,9 @@ pub struct Ctx {
     pub caller: String,
     pub session: Option<String>,
     pub dir: Option<PathBuf>,
+    /// `DOCKET_FOR` of a terminal, setup, hook or handler: whom it asks for, empty for nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r#for: Option<String>,
     /// The session that asks, as its own machine describes it, when the request goes to another machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender: Option<RemoteSender>,
@@ -27,6 +30,18 @@ pub struct Ctx {
     /// (docs/specs/machines.md, "Who asks").
     #[serde(skip)]
     pub machine: Option<String>,
+    /// The person that link belongs to.
+    #[serde(skip)]
+    pub person: Option<String>,
+    /// Whom what is asked is for, as the daemon finds it (docs/specs/identities.md, "By and for").
+    #[serde(skip)]
+    pub whom: Option<String>,
+}
+
+impl Ctx {
+    pub fn asker(&self) -> crate::people::Asker {
+        crate::people::Asker::new(self.caller.clone(), self.whom.clone())
+    }
 }
 
 /// A session on another machine that asks for something here.
@@ -42,11 +57,14 @@ impl Default for Ctx {
     fn default() -> Self {
         Ctx {
             cwd: PathBuf::from("/"),
-            caller: "me".into(),
+            caller: String::new(),
             session: None,
             dir: None,
+            r#for: None,
             sender: None,
             machine: None,
+            person: None,
+            whom: None,
         }
     }
 }
@@ -107,7 +125,26 @@ pub enum Request {
     /// The daemon itself, for `dk serve status`.
     Status,
     /// Another machine's end of a link (docs/specs/machines.md): from here on the connection is the link's.
-    Link,
+    /// `as` is the person it belongs to, the owner without one (docs/specs/identities.md).
+    Link {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        r#as: Option<String>,
+    },
+    PersonLs,
+    /// With `key`, a public key, also the line for `authorized_keys`.
+    PersonAdd {
+        name: String,
+        #[serde(default)]
+        key: Option<String>,
+    },
+    PersonRm {
+        name: String,
+    },
+    /// The owner's name; with `name`, set it first.
+    PersonOwner {
+        #[serde(default)]
+        name: Option<String>,
+    },
     /// This machine and those it is linked to.
     MachineLs,
     MachineAdd {
@@ -198,9 +235,14 @@ pub enum Request {
         #[serde(default)]
         project: Option<String>,
     },
+    /// `for` keeps what is for that person, `mine` what is for who asks.
     WsLs {
         #[serde(default)]
         project: Option<String>,
+        #[serde(default)]
+        r#for: Option<String>,
+        #[serde(default)]
+        mine: bool,
     },
     /// `slug` or `path`.
     WsRm {
@@ -313,6 +355,10 @@ pub enum Request {
         project: Option<String>,
         #[serde(default)]
         all: bool,
+        #[serde(default)]
+        r#for: Option<String>,
+        #[serde(default)]
+        mine: bool,
     },
     /// A session with its space and the space's other sessions; `current` when it is the one in `ctx`.
     SessionShow {
@@ -435,8 +481,17 @@ impl Request {
     pub fn names_mut(&mut self) -> Vec<&mut String> {
         use Request::*;
         match self {
-            Ping | Stop | Status | Link | MachineLs | BotLs | ProjectLs | TermLs => vec![],
+            Ping
+            | Stop
+            | Status
+            | Link { .. }
+            | MachineLs
+            | PersonLs
+            | BotLs
+            | ProjectLs
+            | TermLs => vec![],
             MachineAdd { .. } | MachineRm { .. } | MachineName { .. } | Watch { .. } => vec![],
+            PersonAdd { .. } | PersonRm { .. } | PersonOwner { .. } => vec![],
             // New things: `--on` says where. A path or URL is not a name.
             ProjectAdd { .. } | ProjectNew { .. } | BotAdd { .. } | Notify { .. } => vec![],
             BotNew { name, project, .. } => [Some(name), project.as_mut()]
@@ -445,7 +500,7 @@ impl Request {
                 .collect(),
             RepoAdd { project, .. }
             | RepoClone { project, .. }
-            | WsLs { project }
+            | WsLs { project, .. }
             | ProjectShow { project } => project.iter_mut().collect(),
             WsNew { slug, project, .. } | WsRm { slug, project, .. } => {
                 [slug.as_mut(), project.as_mut()]

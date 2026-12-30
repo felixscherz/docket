@@ -60,7 +60,7 @@ fn expected_env(p: &Path, id: &str) -> Vec<String> {
         format!("DOCKET_NAME={name}"),
         format!("DOCKET_PROJECT_DIR={}", p.display()),
         format!("DOCKET_SESSION={id}"),
-        "DOCKET_STARTED_BY=me".into(),
+        format!("DOCKET_STARTED_BY={}", common::me()),
     ]
 }
 
@@ -298,7 +298,7 @@ fn an_agent_in_a_project_session_creates_workspaces_there() {
         &std::fs::read_to_string(p.join("workspaces/feat/.docket/workspace.toml")).unwrap(),
     )
     .unwrap();
-    assert_eq!(w["created_by"].as_str(), Some("me"));
+    assert_eq!(w["created_by"].as_str(), Some(common::me().as_str()));
     assert_eq!(w["state"].as_str(), Some("active"));
 }
 

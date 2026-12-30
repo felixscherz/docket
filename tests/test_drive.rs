@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 fn request(e: &Env, req: Value) -> Value {
     let mut s = UnixStream::connect(e.root().join("state/dk.sock")).unwrap();
     let mut req = req;
-    req["ctx"] = json!({"cwd": e.root(), "caller": "me", "session": null, "dir": null});
+    req["ctx"] = json!({"cwd": e.root(), "caller": common::me(), "session": null, "dir": null});
     writeln!(s, "{req}").unwrap();
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).unwrap();

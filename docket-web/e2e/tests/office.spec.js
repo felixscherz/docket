@@ -80,7 +80,7 @@ test('clicking a person shows what it said, and opens its chat', async ({ page }
   const at = await locate(page, id);
   await page.locator('.office canvas').click({ position: { x: at.x, y: at.y } });
   await expect(talk(page)).toContainText(`proj › w › ${id.slice(0, 4)}`);
-  await expect(talk(page)).toContainText('idle · fake · Fake Small · started by me');
+  await expect(talk(page)).toContainText('idle · fake · Fake Small · started by you');
   await expect(page.getByTestId('office-said')).toContainText('echo: hello office');
   await page.keyboard.press('Escape');
   await expect(talk(page)).toHaveCount(0);
@@ -130,7 +130,7 @@ test('tables and rooms open their tabs', async ({ page }) => {
   await openOffice(page);
   await page.getByTestId(`office-table-ws:${d.project}/w`).focus();
   await page.keyboard.press('Enter');
-  await expect(talk(page)).toContainText('active · created by me · 0 at the table · api');
+  await expect(talk(page)).toContainText('active · created by you · 0 at the table · api');
   await page.getByTestId('office-open').click();
   await expect(page.locator('.tab.active')).toContainText('w');
   await page.getByTestId('office-row').click();

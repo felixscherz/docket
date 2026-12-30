@@ -23,6 +23,7 @@ pub mod machines;
 pub mod messages;
 pub mod names;
 pub mod paths;
+pub mod people;
 pub mod project;
 pub mod protocol;
 pub mod server;

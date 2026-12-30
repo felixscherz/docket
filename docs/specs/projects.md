@@ -460,7 +460,7 @@ gives a slug). Step 4 fails creation as in "When it fails" with:
 
 ```json
 {"kind": "workspace", "name": "fix-login", "dir": "/home/me/acme/workspaces/fix-login",
- "record": {"slug": "fix-login", "title": "fix-login", "created_by": "me", "state": "setting_up",
+ "record": {"slug": "fix-login", "title": "fix-login", "created_by": "user:felix", "for": "felix", "state": "setting_up",
    "id": "5c1e0a9b3d27", "ready": false, "created": "2026-12-21T10:00:00Z", "port_offset": 100,
    "project": "/home/me/acme",
    "repos": {"api": {"clone": "/home/me/acme/repositories/api", "checkout": "api", "branch": "fix-login",

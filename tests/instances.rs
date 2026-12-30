@@ -202,7 +202,7 @@ fn a_daemon_is_not_ended_from_inside_it() {
     let p = e.project("proj", &["api"]);
     e.dk_in(&p, &["ws", "new", "w", "--repo", "api"]).ok();
     let id = Env::id(e.dk_in(&p, &["session", "new", "w"]).ok());
-    let stop = |session: &str| json!({"op": "stop", "ctx": {"cwd": "/", "caller": "me", "session": session}});
+    let stop = |session: &str| json!({"op": "stop", "ctx": {"cwd": "/", "caller": common::me(), "session": session}});
     let r = raw(&e, stop(&id));
     assert_eq!(r["ok"], false);
     assert!(

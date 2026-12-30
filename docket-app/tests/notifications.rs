@@ -57,7 +57,7 @@ impl Docket {
             // As the default configuration has them.
             format!("[[on]]\nevent = \"{event}\"\n{by}run = \"dk __notify\"\n")
         };
-        let mine = "started_by = \"me\"\n";
+        let mine = "mine = true\n";
         std::fs::write(
             root.join("config/config.toml"),
             format!(

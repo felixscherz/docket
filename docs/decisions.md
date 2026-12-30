@@ -318,3 +318,18 @@ From [specs/machines.md](specs/machines.md), accepted today.
 - **A linked machine may do everything on this one unless I say otherwise**, bots included. That way back opens with the
   second phase; until then a machine that was dialled can ask for nothing.
 - **Work stays on the machine it was made on.**
+
+## 2026-12-30, several people on one docket
+
+From [specs/identities.md](specs/identities.md), accepted today.
+
+- **Everybody has a name, and `me` is gone**, on a docket with one person too. A person is `user:<name>`, as a bot is
+  `bot:<name>`. There is no way over for old records and handlers.
+- **Everything says who it is by and whom it is for.** A bot's agents work for the person whose message started them.
+- **`ssh` says who somebody is.** A key is tied to a person in `authorized_keys`; docket has no accounts or tokens.
+- **The people of a server trust each other and share its account.** docket records who did what, and does not protect them from
+  each other. That settles open question 7.
+- **A shared machine can do nothing on my laptop unless I say so.** This narrows "a linked machine may do everything on this
+  one" of 2026-12-29 to machines that are mine alone.
+- **The server uses a login of the team's.** Tokens of one's own are left for later, with the options in the spec.
+- **Phase 2 lets an agent see who spoke**, with a line before what a person wrote on a shared docket.

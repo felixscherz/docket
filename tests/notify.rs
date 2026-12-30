@@ -16,7 +16,7 @@ fn event() -> Value {
         "event": "session.waiting",
         "time": "2026-12-26T12:00:00Z",
         "space": {"kind": "workspace", "name": "w"},
-        "session": {"id": "abc", "started_by": "me"},
+        "session": {"id": "abc", "started_by": "user:felix"},
         "data": {},
     })
 }

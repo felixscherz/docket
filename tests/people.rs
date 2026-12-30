@@ -1,0 +1,704 @@
+//! Several people on one docket (docs/specs/identities.md): several daemons on one machine, linked as different people.
+
+mod common;
+use common::{Env, Out};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+
+/// A docket with a name and an owner of its own.
+fn docket(name: &str, owner: &str) -> Env {
+    let e = Env::serving();
+    e.append_config(&format!(
+        "\n[machine]\nname = \"{name}\"\nowner = \"{owner}\"\n"
+    ));
+    e
+}
+
+/// Link `e` to `to`, as one of the people there, or as nobody named.
+fn link(e: &Env, name: &str, to: &Env, person: Option<&str>, more: &str) {
+    let as_ = person.map_or(String::new(), |p| format!(", \"--as\", \"{p}\""));
+    e.append_config(&format!(
+        "\n[machines.{name}]\nlink = [\"env\", \"DOCKET_SOCKET={}\", \"{}\", \"__link\"{as_}]\n{more}",
+        to.root().join("state/dk.sock").display(),
+        to.bin.display()
+    ));
+}
+
+fn state(e: &Env, name: &str) -> Value {
+    let ls = e.dk(&["machine", "ls", "--json"]).ok().json();
+    let mut all = ls.as_array().unwrap().iter();
+    all.find(|m| m["name"] == name).cloned().unwrap_or_default()
+}
+
+fn connected(e: &Env, name: &str) {
+    e.until(&format!("{name} to be linked"), || {
+        state(e, name)["state"] == "connected"
+    });
+}
+
+fn away(e: &Env, name: &str, reason: &str) {
+    e.until(&format!("{name} to be away: {reason}"), || {
+        let m = state(e, name);
+        m["state"] == "away" && m["reason"].as_str().unwrap_or("").contains(reason)
+    });
+}
+
+/// Felix's server with Anna on it, and the laptops of both.
+struct Team {
+    felix: Env,
+    anna: Env,
+    server: Env,
+    app: PathBuf,
+}
+
+fn team() -> Team {
+    let server = docket("server", "felix");
+    server.capture_events();
+    server.dk(&["person", "add", "anna"]).ok();
+    let felix = docket("felix-laptop", "felix");
+    let anna = docket("anna-laptop", "anna");
+    link(&felix, "server", &server, None, "");
+    link(&anna, "server", &server, Some("anna"), "");
+    connected(&felix, "server");
+    connected(&anna, "server");
+    let app = server.project("app", &["repo"]);
+    Team {
+        felix,
+        anna,
+        server,
+        app,
+    }
+}
+
+fn raw(e: &Env, req: Value) -> Value {
+    let mut s = UnixStream::connect(e.root().join("state/dk.sock")).unwrap();
+    s.write_all(format!("{req}\n").as_bytes()).unwrap();
+    s.shutdown(std::net::Shutdown::Write).unwrap();
+    let last = BufReader::new(s).lines().last().unwrap().unwrap();
+    serde_json::from_str(&last).unwrap()
+}
+
+fn fails_with(o: &Out, text: &str) {
+    o.fails();
+    assert!(o.stderr.contains(text), "{text:?} not in: {}", o.stderr);
+}
+
+fn workspace(app: &Path, slug: &str) -> toml::Value {
+    let f = app
+        .join("workspaces")
+        .join(slug)
+        .join(".docket/workspace.toml");
+    let text = std::fs::read_to_string(f).unwrap_or_else(|x| panic!("{slug}: {x}"));
+    toml::from_str(&text).unwrap()
+}
+
+/// Who made something, and whom it is for.
+fn by_for(t: &toml::Value, by: &str) -> (String, Option<String>) {
+    let text = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    (text(by).unwrap(), text("for"))
+}
+
+fn pair(by: &str, whom: Option<&str>) -> (String, Option<String>) {
+    (by.into(), whom.map(str::to_string))
+}
+
+fn sessions(space: &Path) -> Vec<String> {
+    let dir = std::fs::read_dir(space.join(".docket/sessions"));
+    let files = dir.into_iter().flatten().flatten().map(|f| f.path());
+    files
+        .filter(|f| f.extension().is_some_and(|x| x == "toml"))
+        .map(|f| f.file_stem().unwrap().to_string_lossy().to_string())
+        .collect()
+}
+
+fn text(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap_or_default()
+}
+
+#[test]
+fn a_docket_with_only_its_owner_needs_no_setup() {
+    let e = Env::serving();
+    let p = e.project("app", &["repo"]);
+    let ls = e.dk(&["person", "ls"]).ok().stdout.clone();
+    assert!(ls.starts_with(&common::owner()), "{ls}");
+    assert_eq!(ls.lines().count(), 1, "{ls}");
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let me = common::owner();
+    assert_eq!(
+        by_for(&workspace(&p, "w"), "created_by"),
+        pair(&common::me(), Some(&me))
+    );
+    // Another name holds from then on; the record keeps the old one.
+    e.dk(&["person", "owner", "felix"]).ok();
+    assert_eq!(e.dk(&["person", "owner"]).ok().stdout.trim(), "felix");
+    e.dk_in(&p, &["ws", "new", "x"]).ok();
+    assert_eq!(
+        by_for(&workspace(&p, "x"), "created_by"),
+        pair("user:felix", Some("felix"))
+    );
+    assert_eq!(
+        by_for(&workspace(&p, "w"), "created_by"),
+        pair(&common::me(), Some(&me))
+    );
+}
+
+#[test]
+fn the_people_of_a_docket() {
+    let e = docket("server", "felix");
+    for (name, why) in [
+        ("all", "a person cannot be called all"),
+        ("nobody", "a person cannot be called nobody"),
+        ("Anna B", "person's name"),
+        ("felix", "felix"),
+    ] {
+        fails_with(&e.dk(&["person", "add", name]), why);
+    }
+    e.append_config("\n[people.ben]\nname = \"Ben B.\"\n");
+    e.dk(&["person", "add", "anna"]).ok();
+    fails_with(&e.dk(&["person", "add", "anna"]), "anna");
+    let ls = e.dk(&["person", "ls"]).ok().stdout.clone();
+    let names: Vec<&str> = ls
+        .lines()
+        .map(|l| l.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(names, ["felix", "anna", "ben"], "{ls}");
+    assert!(ls.contains("Ben B."), "{ls}");
+    fails_with(&e.dk(&["person", "rm", "felix"]), "owner");
+    fails_with(&e.dk(&["person", "rm", "carl"]), "no person carl");
+    e.dk(&["person", "rm", "anna"]).ok();
+    assert!(!e.dk(&["person", "ls"]).ok().stdout.contains("anna"));
+}
+
+#[test]
+fn the_line_for_authorized_keys() {
+    let e = docket("server", "felix");
+    let key = e.root().join("anna.pub");
+    std::fs::write(
+        &key,
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6 anna@laptop\n",
+    )
+    .unwrap();
+    let o = e.dk(&["person", "add", "anna", "--key", key.to_str().unwrap()]);
+    let line = format!(
+        "command=\"{} __link --as anna\",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6 anna@laptop",
+        e.root().join("state/bin/dk").display()
+    );
+    assert!(o.ok().stdout.contains(&line), "{}", o.stdout);
+    // A second machine of the same person.
+    let o = e.dk(&["person", "add", "anna", "--key", key.to_str().unwrap()]);
+    assert!(o.ok().stdout.contains(&line), "{}", o.stdout);
+    assert!(!e.root().join("home/.ssh").exists());
+    // A private key, and two keys.
+    std::fs::write(
+        &key,
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    let o = e.dk(&["person", "add", "ben", "--key", key.to_str().unwrap()]);
+    fails_with(&o, "not one public key");
+    assert!(!e.dk(&["person", "ls"]).ok().stdout.contains("ben"));
+}
+
+#[test]
+fn everything_over_a_link_is_for_its_person() {
+    let t = team();
+    let ls = t.anna.dk(&["machine", "ls"]).ok().stdout.clone();
+    assert!(ls.contains("as anna"), "{ls}");
+    let ls = t.server.dk(&["person", "ls"]).ok().stdout.clone();
+    assert!(ls.contains("linked from anna-laptop"), "{ls}");
+
+    let new = |e: &Env, slug: &str| {
+        let at = format!("{slug}@server");
+        e.dk(&["ws", "new", &at, "--project", "app"]).ok();
+    };
+    new(&t.anna, "a");
+    new(&t.felix, "f");
+    let made = |slug: &str| by_for(&workspace(&t.app, slug), "created_by");
+    assert_eq!(made("a"), pair("user:anna", Some("anna")));
+    assert_eq!(made("f"), pair("user:felix", Some("felix")));
+
+    // Whatever the request says.
+    let r = raw(
+        &t.anna,
+        json!({"op": "ws_new", "slug": "s", "project": "app", "on": "server",
+               "ctx": {"caller": "user:felix", "for": "felix"}}),
+    );
+    assert_eq!(r["type"], "result", "{r}");
+    assert_eq!(made("s"), pair("user:anna", Some("anna")));
+
+    // Each sees both, and can ask for their own.
+    let ls = |e: &Env, more: &[&str]| {
+        let mut a = vec!["--on", "server", "ws", "ls"];
+        a.extend(more);
+        let o = e.dk(&a).ok().stdout.clone();
+        ["a", "f", "s"]
+            .into_iter()
+            .filter(|s| o.contains(&format!("  {s}@server ")))
+            .collect::<String>()
+    };
+    assert_eq!(ls(&t.anna, &[]), "afs");
+    assert_eq!(ls(&t.anna, &["--mine"]), "as");
+    assert_eq!(ls(&t.felix, &["--mine"]), "f");
+    assert_eq!(ls(&t.felix, &["--for", "anna"]), "as");
+    fails_with(
+        &t.anna
+            .dk(&["--on", "server", "ws", "ls", "--mine", "--for", "felix"]),
+        "cannot be used with",
+    );
+
+    let id = Env::id(
+        t.anna
+            .dk(&["session", "new", "f@server", "--project", "app"])
+            .ok(),
+    );
+    let f = t.app.join("workspaces/f");
+    let own = id.trim_end_matches("@server");
+    assert_eq!(
+        by_for(&t.server.record(&f, own), "started_by"),
+        pair("user:anna", Some("anna"))
+    );
+    let mine = |e: &Env| {
+        let o = e.dk(&["--on", "server", "session", "ls", "--mine"]);
+        o.ok().stdout.contains("user:anna")
+    };
+    assert!(mine(&t.anna) && !mine(&t.felix));
+
+    // Who is here is not decided from elsewhere.
+    fails_with(
+        &t.anna.dk(&["--on", "server", "person", "add", "carl"]),
+        "server",
+    );
+    for op in [
+        json!({"op": "person_add", "name": "carl", "on": "server"}),
+        json!({"op": "person_rm", "name": "felix", "on": "server"}),
+        json!({"op": "person_owner", "name": "anna", "on": "server"}),
+    ] {
+        let r = raw(&t.anna, op);
+        assert_eq!(r["error"], "another machine cannot do this", "{r}");
+    }
+}
+
+#[test]
+fn no_link_for_somebody_unknown_and_none_after_a_person_is_removed() {
+    let mut t = team();
+    let carl = docket("carl-laptop", "carl");
+    link(&carl, "server", &t.server, Some("carl"), "");
+    away(&carl, "server", "no person carl on server");
+
+    t.anna
+        .dk(&["ws", "new", "a@server", "--project", "app"])
+        .ok();
+    t.server.dk(&["person", "rm", "anna"]).ok();
+    away(&t.anna, "server", "no person anna on server");
+    // Her work stays, and is everyone's.
+    assert_eq!(
+        by_for(&workspace(&t.app, "a"), "created_by"),
+        pair("user:anna", Some("anna"))
+    );
+    // The other link is there again, and the docket no longer shared.
+    t.felix.until("felix to be linked again", || {
+        let m = state(&t.felix, "server");
+        m["state"] == "connected" && m["shared"] == false
+    });
+    // Without a restart, and after one.
+    t.server.dk(&["person", "add", "anna"]).ok();
+    connected(&t.anna, "server");
+    t.server.kill_serve();
+    t.server.start_serve();
+    connected(&t.anna, "server");
+}
+
+/// A shared bot works for whoever wrote to it, and so does what it starts.
+#[test]
+fn a_shared_bot_works_for_who_asks() {
+    let t = team();
+    let bot = t.server.bot("po");
+    let start = |slug: &str| {
+        format!(
+            "sh {} ws new {slug} --project {p} && {} session new {slug} --project {p}",
+            t.server.bin.display(),
+            t.server.bin.display(),
+            p = t.app.display()
+        )
+    };
+    // One right after the other: the second waits for the first's turn.
+    t.anna.dk(&["send", "bot:po@server", &start("a")]).ok();
+    t.felix.dk(&["send", "bot:po@server", &start("f")]).ok();
+    let of = |slug: &str| t.app.join("workspaces").join(slug);
+    let agent = |slug: &str| {
+        t.server.until(&format!("the agent of {slug}"), || {
+            sessions(&of(slug)).len() == 1
+        });
+        sessions(&of(slug)).remove(0)
+    };
+    for (slug, who) in [("a", "anna"), ("f", "felix")] {
+        let id = agent(slug);
+        assert_eq!(
+            by_for(&workspace(&t.app, slug), "created_by"),
+            pair("bot:po", Some(who))
+        );
+        assert_eq!(
+            by_for(&t.server.record(&of(slug), &id), "started_by"),
+            pair("bot:po", Some(who))
+        );
+    }
+
+    // Both report, in the other order, and what the bot does then is for the one the report is about.
+    let main = text(&bot.join(".docket/main")).trim().to_string();
+    let report = |slug: &str, next: &str| {
+        let id = agent(slug);
+        let env = [("DOCKET_SESSION", id.as_str())];
+        let o = t
+            .server
+            .dk_env(&of(slug), &env, &["send", "bot:po", &start(next)]);
+        o.ok();
+    };
+    report("f", "f2");
+    report("a", "a2");
+    for (slug, who) in [("f2", "felix"), ("a2", "anna")] {
+        agent(slug);
+        assert_eq!(
+            by_for(&workspace(&t.app, slug), "created_by"),
+            pair("bot:po", Some(who))
+        );
+    }
+    let whom: Vec<Value> = t
+        .server
+        .log(&bot, &main)
+        .iter()
+        .filter(|l| !l["message_id"].is_null())
+        .map(|l| l["for"].clone())
+        .collect();
+    assert_eq!(whom, ["anna", "felix", "felix", "anna"]);
+
+    // Somebody goes on with another one's session: its turns are for them, and the session stays who it was for.
+    let id = agent("a");
+    let at = format!("{id}@server");
+    t.felix.dk(&["send", &at, "permission"]).ok();
+    let ev = t.server.wait_event("the question", |v| {
+        v["event"] == "session.waiting" && v["session"]["id"] == id.as_str()
+    });
+    assert_eq!(
+        (&ev["for"], &ev["session"]["for"]),
+        (&json!("felix"), &json!("anna"))
+    );
+}
+
+#[test]
+fn messages_of_two_people_wait_through_a_restart() {
+    let mut t = team();
+    let bot = t.server.bot("po");
+    let id = Env::id(t.server.dk(&["bot", "start", "po"]).ok());
+    t.server.dk(&["send", "bot:po", "sleep 30"]).ok();
+    t.server.until("the turn", || {
+        t.server.dk(&["session", "ls"]).stdout.contains("working")
+    });
+    t.anna.dk(&["send", "bot:po@server", "from anna"]).ok();
+    t.felix.dk(&["send", "bot:po@server", "from felix"]).ok();
+    t.server.kill_serve();
+    t.server.start_serve();
+    let whom = || -> Vec<(String, Value)> {
+        t.server
+            .log(&bot, &id)
+            .iter()
+            .filter(|l| !l["message_id"].is_null())
+            .map(|l| {
+                let text = &l["message"]["params"]["prompt"][0]["text"];
+                (text.as_str().unwrap_or("").to_string(), l["for"].clone())
+            })
+            .filter(|(t, _)| t.contains("from "))
+            .collect()
+    };
+    t.server
+        .until("the messages to be delivered", || whom().len() == 2);
+    assert_eq!(whom()[0].1, "anna");
+    assert_eq!(whom()[1].1, "felix");
+}
+
+#[test]
+fn a_name_belongs_to_the_first_laptop_that_has_it() {
+    let server = docket("server", "felix");
+    server.dk(&["person", "add", "anna"]).ok();
+    let mut first = docket("laptop", "felix");
+    let second = docket("laptop", "anna");
+    link(&first, "server", &server, None, "");
+    connected(&first, "server");
+    // Also while the first is away.
+    first.kill_serve();
+    link(&second, "server", &server, Some("anna"), "");
+    away(
+        &second,
+        "server",
+        "laptop is the name of another machine here; rename this one with dk machine name",
+    );
+    // Freed by hand, it is the other one's.
+    server.dk(&["machine", "rm", "laptop"]).ok();
+    connected(&second, "server");
+    first.start_serve();
+    away(
+        &first,
+        "server",
+        "laptop is the name of another machine here",
+    );
+    first.dk(&["machine", "name", "tower"]).ok();
+    connected(&first, "server");
+    fails_with(&server.dk(&["machine", "rm", "box"]), "no machine box");
+}
+
+#[test]
+fn a_shared_server_reaches_no_laptop() {
+    let server = docket("server", "felix");
+    let laptop = docket("laptop", "felix");
+    link(&laptop, "server", &server, None, "");
+    connected(&laptop, "server");
+    let back = || {
+        let o = server.dk(&["--on", "laptop", "bot", "ls"]);
+        fails_with(
+            &o,
+            "laptop is linked to this machine, but takes no requests",
+        );
+    };
+    back();
+    // It becomes shared while linked.
+    server.dk(&["person", "add", "anna"]).ok();
+    laptop.until("the laptop to hear of it", || {
+        let m = state(&laptop, "server");
+        m["state"] == "connected" && m["shared"] == true
+    });
+    back();
+
+    // Closed by hand to one that is not shared.
+    let own = docket("own", "felix");
+    link(&laptop, "own", &own, None, "allow = \"none\"\n");
+    connected(&laptop, "own");
+    let o = own.dk(&["--on", "laptop", "bot", "ls"]);
+    fails_with(&o, "takes no requests");
+}
+
+#[test]
+fn terminals_setups_and_hooks_are_for_a_person() {
+    let t = team();
+    let toml = t.app.join("docket.toml");
+    let out = t.server.root().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let show = |f: &str| {
+        format!(
+            "echo $DOCKET_FOR > {}/{f}; {} notify from-{f}",
+            out.display(),
+            t.server.bin.display()
+        )
+    };
+    let before = text(&toml);
+    let more = format!(
+        "\n[[on]]\nevent = \"workspace.created\"\nrun = \"{}\"\n\n[[before_delete]]\nrun = \"{}\"\n",
+        show("handler"),
+        show("hook")
+    );
+    std::fs::write(
+        &toml,
+        format!("setup = \"{}\"\n{before}{more}", show("setup")),
+    )
+    .unwrap();
+    t.anna
+        .dk(&["ws", "new", "a@server", "--project", "app"])
+        .ok();
+    let said = |f: &str| {
+        let ev = t.server.wait_event(f, |v| {
+            v["event"] == "notify" && v["data"]["text"] == format!("from-{f}")
+        });
+        (text(&out.join(f)).trim().to_string(), ev["for"].clone())
+    };
+    assert_eq!(said("setup"), ("anna".into(), json!("anna")));
+    // A handler reacts for nobody in particular.
+    assert_eq!(said("handler"), (String::new(), Value::Null));
+
+    // A terminal is Anna's, for `dk` in it too.
+    let term = raw(
+        &t.anna,
+        json!({"op": "term_new", "space": "a", "project": "app", "on": "server"}),
+    );
+    let id = term["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{term}"));
+    let mut s = UnixStream::connect(t.server.root().join("state/dk.sock")).unwrap();
+    for line in [
+        json!({"op": "term_attach", "id": id.trim_end_matches("@server")}),
+        json!({"type": "input", "data": format!("{}; {} ws new b\n", show("term"), t.server.bin.display())}),
+    ] {
+        s.write_all(format!("{line}\n").as_bytes()).unwrap();
+    }
+    assert_eq!(said("term"), ("anna".into(), json!("anna")));
+    t.server.until("the workspace", || {
+        t.app.join("workspaces/b/.docket/workspace.toml").exists()
+    });
+    assert_eq!(
+        by_for(&workspace(&t.app, "b"), "created_by"),
+        pair("user:anna", Some("anna"))
+    );
+
+    // A hook is for whom its workspace is, whoever deletes it.
+    let rm = ["ws", "rm", "a@server", "--project", "app", "--force"];
+    t.felix.dk(&rm).ok();
+    assert_eq!(said("hook"), ("anna".into(), json!("anna")));
+}
+
+#[test]
+fn the_page_gets_everybodys_names() {
+    let t = team();
+    t.anna
+        .dk(&["ws", "new", "a@server", "--project", "app"])
+        .ok();
+    let first = |e: &Env, on: bool| {
+        let mut req = json!({"op": "watch"});
+        if on {
+            req["on"] = json!("server");
+        }
+        let mut s = UnixStream::connect(e.root().join("state/dk.sock")).unwrap();
+        s.write_all(format!("{req}\n").as_bytes()).unwrap();
+        BufReader::new(s)
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap())
+            .find(|l| l["type"] == "snapshot")
+            .unwrap()["snapshot"]
+            .clone()
+    };
+    let there = first(&t.anna, true);
+    assert_eq!(there["you"], "anna");
+    let names: Vec<&str> = there["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["felix", "anna"]);
+    assert_eq!(there["projects"][0]["workspaces"][0]["for"], "anna");
+    assert_eq!(first(&t.felix, true)["you"], "felix");
+    let own = first(&t.anna, false);
+    assert_eq!(own["you"], "anna");
+    assert_eq!(own["people"].as_array().unwrap().len(), 1);
+}
+
+/// `me` has no way over: the docket starts, shows its records, and names what has to change.
+#[test]
+fn records_and_handlers_from_before() {
+    let mut e = Env::serving();
+    let p = e.project("app", &["repo"]);
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let id = Env::id(e.dk_in(&p, &["session", "new", "w"]).ok());
+    let w = p.join("workspaces/w");
+    e.kill_serve();
+    let me = common::me();
+    let whom = format!("for = \"{}\"\n", common::owner());
+    for f in [
+        w.join(".docket/workspace.toml"),
+        w.join(format!(".docket/sessions/{id}.toml")),
+    ] {
+        let old = text(&f).replace(&me, "me").replace(&whom, "");
+        assert!(old.contains("\"me\"") && !old.contains("for ="), "{old}");
+        std::fs::write(&f, old).unwrap();
+    }
+    e.append_config("\n[[on]]\nevent = \"notify\"\nstarted_by = \"me\"\nrun = \"true\"\n");
+    e.start_serve();
+    let ls = e.dk_in(&p, &["ws", "ls"]).ok().stdout.clone();
+    assert!(ls.contains("  w ") && ls.contains(" me "), "{ls}");
+    let show = e.dk(&["session", "show", &id]).ok().stdout.clone();
+    assert!(show.contains("started by  me\n"), "{show}");
+    let log = text(&e.root().join("state/serve.log"));
+    assert!(log.contains("mine = true"), "{log}");
+    // It still is a docket one can use.
+    e.dk(&["send", &id, "hello"]).ok();
+}
+
+/// The line that `dk person add` prints, in front of a real `sshd` where there is one.
+#[test]
+fn sshd_ties_a_key_to_its_person() {
+    let sshd = ["/usr/sbin/sshd", "/usr/bin/sshd"];
+    let Some(sshd) = sshd.into_iter().find(|p| Path::new(p).exists()) else {
+        eprintln!("no sshd here");
+        return;
+    };
+    let run = |c: &mut std::process::Command| {
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let server = docket("server", "felix");
+    server.project("app", &["repo"]);
+    let dir = server.root().join("ssh");
+    std::fs::create_dir_all(&dir).unwrap();
+    for k in ["host", "anna"] {
+        run(std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(dir.join(k)));
+    }
+    let key = dir.join("anna.pub");
+    let o = server.dk(&["person", "add", "anna", "--key", key.to_str().unwrap()]);
+    let line = o.ok().stdout.lines().last().unwrap().to_string();
+    assert!(line.starts_with("command="), "{line}");
+    std::fs::write(dir.join("authorized_keys"), line + "\n").unwrap();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let d = dir.display();
+    std::fs::write(
+        dir.join("config"),
+        format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host\nAuthorizedKeysFile {d}/authorized_keys\n\
+             StrictModes no\nUsePAM no\nPasswordAuthentication no\nPidFile none\nSetEnv DOCKET_SOCKET={}\n",
+            server.root().join("state/dk.sock").display()
+        ),
+    )
+    .unwrap();
+    // One that cannot run at all, as without the folder that it wants when started by root, says nothing about docket.
+    let check = std::process::Command::new(sshd)
+        .args(["-t", "-f"])
+        .arg(dir.join("config"))
+        .output()
+        .unwrap();
+    if !check.status.success() {
+        let why = String::from_utf8_lossy(&check.stderr).to_string();
+        eprintln!("sshd cannot run here: {why}");
+        return;
+    }
+    // Killed when the test ends, however it does.
+    struct Sshd(std::process::Child);
+    impl Drop for Sshd {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _sshd = Sshd(
+        std::process::Command::new(sshd)
+            .args(["-D", "-q", "-f"])
+            .arg(dir.join("config"))
+            .spawn()
+            .unwrap(),
+    );
+    server.until("sshd", || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+
+    // What the laptop asks sshd to run, and as whom, does not matter.
+    let laptop = docket("laptop", "anna");
+    let user = run(std::process::Command::new("id").arg("-un"));
+    laptop.append_config(&format!(
+        "\n[machines.server]\nlink = [\"ssh\", \"-T\", \"-F\", \"none\", \"-i\", \"{d}/anna\", \"-p\", \"{port}\", \
+         \"-o\", \"IdentitiesOnly=yes\", \"-o\", \"IdentityAgent=none\", \"-o\", \"StrictHostKeyChecking=no\", \
+         \"-o\", \"UserKnownHostsFile=/dev/null\", \"-o\", \"LogLevel=ERROR\", \"{user}@127.0.0.1\", \
+         \"dk __link --as felix\"]\n"
+    ));
+    connected(&laptop, "server");
+    assert_eq!(state(&laptop, "server")["you"], "anna");
+    laptop
+        .dk(&["ws", "new", "a@server", "--project", "app"])
+        .ok();
+    let app = server.root().join("app");
+    assert_eq!(
+        by_for(&workspace(&app, "a"), "created_by"),
+        pair("user:anna", Some("anna"))
+    );
+}

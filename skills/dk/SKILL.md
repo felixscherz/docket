@@ -10,7 +10,8 @@ docket runs agents in sessions. `dk` is its CLI, and every session can use it. `
 ## Where you are
 
 - `dk session show`: your session, its workspace, bot or project, and the other sessions there.
-- `dk ws ls`, `dk bot ls`, `dk session ls`: every workspace, bot and session, with what each is doing.
+- `dk ws ls`, `dk bot ls`, `dk session ls`: every workspace, bot and session, with what each is doing. "for" is the person the work is for; `--mine`
+  keeps what is for the person you work for now.
 
 ## Answering a message
 

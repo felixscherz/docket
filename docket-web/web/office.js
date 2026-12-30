@@ -504,7 +504,7 @@ export function createOffice(canvas, { onPick, iconUrl, textOn }) {
     if (s.state === 'error') { sign = 'X'; bg = '#e0554f'; fg = '#ffffff'; }
     else if (s.state === 'interrupted') { sign = 'Z'; bg = '#b9aecb'; dy = Math.round(Math.sin(t * 2)); }
     else if (s.state === 'handed_over') { sign = '>_'; bg = '#2f2740'; fg = '#7df0c8'; }
-    else if (s.activity === 'waiting') { sign = '!'; if (s.started_by === 'me') { bg = '#ffcf4a'; dy = -Math.round(Math.abs(Math.sin(t * 5)) * 3); } }
+    else if (s.activity === 'waiting') { sign = '!'; if (s.started_by === `user:${snap.you}`) { bg = '#ffcf4a'; dy = -Math.round(Math.abs(Math.sin(t * 5)) * 3); } }
     else if (s.activity === 'working' && !(p.seat.back && !p.path)) sign = 'dots'; // from behind, the screen shows it
     if (calm) dy = 0;
     if (!sign) return;

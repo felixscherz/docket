@@ -9,7 +9,8 @@ to the build.
 id = "0135967329f9"
 harness = "claude"
 acp_session_id = "bb4253f6-…"      # the agent's ID; empty until session/new answers
-started_by = "me"                  # or "bot:<name>", with "@<machine>" when it is on another one
+started_by = "user:felix"          # or "bot:<name>", with "@<machine>" when it is on another one
+for = "felix"                      # the person it was started for; absent when it is for everyone
 forked_from = "…"                  # only for a fork
 created = "2026-12-18T22:14:31Z"
 ended = "…"                        # set when state becomes ended or error
@@ -27,9 +28,10 @@ One JSON object per line: `{"time", "dir", "message"}`, where `dir` is `out` (do
 (the end of each turn), `session/update` notifications, `session/request_permission` and `elicitation/create`
 requests and docket's answers. A handover adds `{"time", "dir": "out", "note": "handed to its TUI"}`.
 
-The prompt of a message ([specs/messages.md](specs/messages.md)) also has, beside `message`: `message_id`; `from` (`me`,
-`docket`, `bot:<name>` or a session ID); `reply_to`, when there is one; and `follow`, the address that follows it
-([specs/follow.md](specs/follow.md)), when one does. Two more notes:
+The prompt of a message ([specs/messages.md](specs/messages.md)) also has, beside `message`: `message_id`; `from`
+(`user:<name>`, `docket`, `bot:<name>` or a session ID); `reply_to`, when there is one; and `follow`, the address that follows it
+([specs/follow.md](specs/follow.md)), when one does. A prompt typed in an attached client
+has `from` too, and both have `for`, the person it is for. Two more notes:
 
 - `{"time", "dir": "out", "note": "turn lost"}`: the agent or `dk serve` ended during a turn.
 - `{"time", "dir": "out", "note": "undelivered", "text", "message_id"}`: a message that waited when the session ended.
@@ -37,7 +39,7 @@ The prompt of a message ([specs/messages.md](specs/messages.md)) also has, besid
 ## Queues: `.docket/sessions/<id>.queue.jsonl` and `<bot>/.docket/queue.jsonl`
 
 The messages waiting for a session, and for a bot whichever main session it has. One JSON object per line:
-`{"id", "seq", "to", "from", "reply_to", "text"}`, where `seq` is the message's place in the order of arrival and `text`
+`{"id", "seq", "to", "from", "for", "reply_to", "text"}`, where `seq` is the message's place in the order of arrival and `text`
 what the agent will get, header included. `follow` is there when someone follows it. A message leaves the file once its prompt is in the session's log.
 
 ## Export: `.docket/sessions/<id>/export.json`
@@ -112,6 +114,8 @@ base_commit = "…"
 - `$DOCKET_STATE_DIR/bin/dk`: a symlink to the binary `dk serve` runs from, first on the `PATH` of launchers and TUIs.
 - `$DOCKET_STATE_DIR/dk.sock` and `serve.log`: the socket of `dk serve` and its log.
 - `$DOCKET_STATE_DIR/machine-id`: this instance's ID for other machines ([specs/machines.md](specs/machines.md)).
+- `$DOCKET_STATE_DIR/machine-names.json`: the names of machines that linked to this one, each with that machine's ID
+  ([specs/identities.md](specs/identities.md)). `dk machine rm` frees one.
 - `$DOCKET_STATE_DIR/machines/<name>.json`: the last snapshot of a linked machine, `{"as_of", "snapshot"}`, shown while it is
   away. Deleted by `dk machine rm`.
 - `$DOCKET_STATE_DIR/app.sock` (mode 0600): where the Mac app takes events from `dk __notify`, one JSON line with the

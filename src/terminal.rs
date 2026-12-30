@@ -7,6 +7,7 @@
 //! Not a design: see the questions in docs/spikes/terminal.md.
 
 use crate::events;
+use crate::people::Asker;
 use crate::space::Space;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
@@ -38,6 +39,8 @@ pub struct Term {
     pub space: Space,
     pub created: String,
     pub by: String,
+    /// The person it is for, or everyone.
+    pub whom: Option<String>,
     pid: i32,
     master: Mutex<File>,
     out: Mutex<Out>,
@@ -67,7 +70,7 @@ fn winsize(cols: u16, rows: u16) -> libc::winsize {
 }
 
 /// Start a login shell in a space.
-pub fn start(space: &Space, by: &str, cols: u16, rows: u16) -> Result<Arc<Term>> {
+pub fn start(space: &Space, who: &Asker, cols: u16, rows: u16) -> Result<Arc<Term>> {
     if !space.dir.is_dir() {
         bail!("{} has no folder", space.label());
     }
@@ -101,6 +104,8 @@ pub fn start(space: &Space, by: &str, cols: u16, rows: u16) -> Result<Arc<Term>>
     cmd.arg("-l")
         .current_dir(&space.dir)
         .envs(space.env())
+        .env("DOCKET_STARTED_BY", &who.by)
+        .env(crate::names::FOR_VAR, who.whom.as_deref().unwrap_or(""))
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .stdin(slave.try_clone()?)
@@ -132,7 +137,8 @@ pub fn start(space: &Space, by: &str, cols: u16, rows: u16) -> Result<Arc<Term>>
         id: new_id(),
         space: space.clone(),
         created: crate::paths::now_rfc3339(),
-        by: by.to_string(),
+        by: who.by.clone(),
+        whom: who.whom.clone(),
         pid: child.id() as i32,
         master: Mutex::new(master),
         out: Mutex::new(Out {
@@ -172,18 +178,20 @@ pub fn start(space: &Space, by: &str, cols: u16, rows: u16) -> Result<Arc<Term>>
             let _ = t.tx.send(Chunk::Exit(code));
         }
         registry().lock().unwrap().remove(&t.id);
-        events::emit(
+        events::emit_for(
+            t.whom.clone(),
             "terminal.exited",
             Some(&t.space),
             None,
             json!({"id": t.id, "code": code}),
         );
     });
-    events::emit(
+    events::emit_for(
+        who.whom.clone(),
         "terminal.started",
         Some(space),
         None,
-        json!({"id": term.id, "by": by}),
+        json!({"id": term.id, "by": who.by}),
     );
     Ok(term)
 }

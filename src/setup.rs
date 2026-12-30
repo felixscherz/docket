@@ -157,6 +157,7 @@ pub fn start(space: &Space, ws: &WorkspaceToml, command: &str) -> Result<Running
         .env("DOCKET_NAME", &ws.slug)
         .env("DOCKET_PROJECT_DIR", &ws.project)
         .env("DOCKET_PORT_OFFSET", ws.port_offset.to_string())
+        .env(crate::names::FOR_VAR, ws.whom.as_deref().unwrap_or(""))
         .env("DOCKET_CHECKOUTS", checkouts_var(dir, ws));
     let mut child = cmd.spawn().context("starting setup")?;
     let pgid = child.id().unwrap_or(0);

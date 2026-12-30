@@ -5,6 +5,9 @@ use anyhow::{bail, Result};
 /// The file with the note for a bot's agent (docs/specs/awareness.md).
 pub const NOTE_VAR: &str = "DOCKET_NOTE";
 
+/// Whom what a terminal, setup, hook or handler asks for is for; empty for nobody (docs/specs/identities.md).
+pub const FOR_VAR: &str = "DOCKET_FOR";
+
 /// The identity variables a session's processes carry; `dk serve`, handlers and TUIs drop them.
 pub const IDENTITY_VARS: &[&str] = &[
     "DOCKET_DIR",
@@ -14,6 +17,7 @@ pub const IDENTITY_VARS: &[&str] = &[
     "DOCKET_HARNESS",
     "DOCKET_SESSION",
     "DOCKET_STARTED_BY",
+    FOR_VAR,
     "DOCKET_BOT_ID",
     "DOCKET_PORT_OFFSET",
     "DOCKET_ACP_SESSION_ID",
@@ -90,7 +94,8 @@ pub fn handle(id: &str, all: &[String]) -> String {
     id.to_string()
 }
 
-/// Who calls `dk`: `bot:<DOCKET_BOT_ID>`, else `DOCKET_STARTED_BY`, else `me`.
+/// Who calls `dk`: `bot:<DOCKET_BOT_ID>`, else `DOCKET_STARTED_BY`, else the person in `DOCKET_FOR`. Empty for the
+/// owner of the docket that is asked, whose name only that docket knows.
 pub fn caller() -> String {
     if let Ok(b) = std::env::var("DOCKET_BOT_ID") {
         if !b.is_empty() {
@@ -102,7 +107,10 @@ pub fn caller() -> String {
             return s;
         }
     }
-    "me".into()
+    match std::env::var(FOR_VAR) {
+        Ok(p) if !p.is_empty() => format!("user:{p}"),
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]

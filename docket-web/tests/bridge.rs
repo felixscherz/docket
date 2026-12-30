@@ -49,6 +49,7 @@ fn web_cmd(e: &Env) -> Command {
         .env("DOCKET_CONFIG_DIR", root.join("config"))
         .env("DOCKET_STATE_DIR", root.join("state"))
         .env_remove("DOCKET_SESSION")
+        .env_remove("DOCKET_FOR")
         .env_remove("DOCKET_SOCKET")
         .env_remove("XDG_STATE_HOME")
         .env_remove("XDG_CONFIG_HOME");
@@ -300,7 +301,7 @@ fn api_op_passes_requests_through_as_me() {
         json!({"ok": true, "data": "pong", "build": docket::BUILD})
     );
 
-    // A ctx from the page is replaced: dk-web always acts as me.
+    // A ctx from the page is replaced: dk-web always acts as the owner.
     let r = api(
         &w,
         json!({"op": "session_new", "space": "w", "project": p, "ctx": {"caller": "bot:sneaky"}}),
@@ -310,7 +311,7 @@ fn api_op_passes_requests_through_as_me() {
     assert_eq!(v["ok"], true, "{v}");
     let id = v["data"].as_str().unwrap().to_string();
     let rec = e.record(&p.join("workspaces/w"), &id);
-    assert_eq!(rec["started_by"].as_str(), Some("me"));
+    assert_eq!(rec["started_by"].as_str(), Some(common::me().as_str()));
 
     // The core's response comes back unchanged, errors included.
     let ls = api(&w, json!({"op": "session_ls", "space": "w", "project": p})).json();

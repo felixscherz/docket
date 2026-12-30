@@ -67,7 +67,7 @@ test('a request answered from the CLI first closes with answered by', async ({ p
   d.dk(['send', id, 'permission']);
   await expect(page.getByTestId('request')).toBeVisible();
   d.dk(['session', 'answer', id, '2']);
-  await expect(page.getByTestId('resolved-by')).toHaveText('answered by me');
+  await expect(page.getByTestId('resolved-by')).toHaveText('answered by you');
   await expect(page.getByTestId('option')).toHaveCount(0);
   await expect(page.getByTestId('chat')).toContainText('permission: reject');
 });
