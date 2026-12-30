@@ -1,6 +1,6 @@
 # Pull requests: which ones a workspace has, and what becomes of them
 
-Status: Draft
+Status: Accepted
 Date: 2026-12-30
 
 docket knows the pull requests of a workspace, shows them, and says when one is opened or merged, reviewed, or its checks
@@ -37,7 +37,7 @@ Reading the spike's code again for this spec gave more:
     with `gh` and `glab`, which agents know.
   - *Rebuilding what the forge does.* No diffs, comments or logs of checks: a link leads there.
   - *Tracking goals.* A merged PR does not make a workspace done.
-- **Guardrails it bends** (as proposed in PR 34): none. It is the spec that has to come before more is built on the spike. The
+- **Guardrails it bends**: none. It is the spec that has to come before more is built on the spike. The
   vision has the forge's host set per project; here the host comes from each repository's remote, and only the kind of forge
   is a setting.
 
@@ -53,7 +53,7 @@ Goals:
 
 Non-goals:
 
-- **Waking anybody.** Which event wakes which bot, and what it is told, is in the triggers spec (`triggers.md`, PR 35).
+- **Waking anybody.** Which event wakes which bot, and what it is told, is in [triggers.md](triggers.md).
 - **Runs without a PR**, such as a nightly on `main`. A trigger's own check covers them.
 - **Review comments.** See Reasoning.
 - PRs outside workspaces: a list of everything that waits for my review is the forge's.
@@ -266,7 +266,8 @@ dk pr wait [<workspace> | <url>]
 - NORMATIVE. The project's tab shows, for each repository, the forge and the error or why there is none.
 - The workspace's tab lists its PRs in full, with "Look now" (`--refresh`) and "Add a PR". ⌘K finds a workspace by a PR's number, title or
   link.
-- PRs are not in "Needs you". See Open questions.
+- PRs are not in "Needs you". A bot tells me when its work is ready (`dk notify`), and docket cannot tell a finished PR from
+  one the agent still works on.
 - In the office, papers stay what they are.
 
 ### Other machines (NORMATIVE)
@@ -298,7 +299,7 @@ The `dk` skill gains:
 - PRs you open from the branch in your workspace are found by themselves. For one from another branch that you do not check
   out, run `dk pr add <url>`.
 - After a push, do not sit and wait for CI. `dk pr wait` ends when it is done, and `dk wake --after "dk pr wait" "<text>"`
-  (triggers.md) wakes you then, so that you can end your turn.
+  ([triggers.md](triggers.md)) wakes you then, so that you can end your turn.
 - `dk pr show <url>` finds the workspace that works on a PR.
 
 ### What this changes
@@ -351,12 +352,8 @@ Before building, by hand with the real tools, since the design rests on it and c
 - I open the forge to see what docket could have shown, such as conflicts with the base branch.
 - docket gets a port for a phone or webhooks.
 
-## Open questions
+## Changes
 
-The draft takes a position on each; they are the ones to check before accepting it.
-
-1. **Is a PR that waits for my review in "Needs you"?** Proposed: no. A bot tells me when its work is ready (`dk notify`), and
-   docket cannot tell a finished PR from one the agent still works on.
-2. **Do runs started by hand count as a PR's checks?** Proposed: yes, though the forge's page does not count them. docket can
-   then show a PR as failed that GitHub shows as green. Without it, the run from the test drive would still go unnoticed.
-3. **Is it fine that my review comments wake nobody** while agents use my login? Proposed: yes, until bots have their own.
+- 2026-12-30: accepted as drafted, with the three questions the draft had open settled as it proposed. A PR that waits for my
+  review is not in "Needs you". Runs started by hand count as a PR's checks, so docket can show a PR as failed that GitHub
+  shows as green. My review comments wake nobody while agents use my login.

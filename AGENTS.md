@@ -22,7 +22,7 @@ it is inspiration, not something to keep or migrate.
   [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
   [app.md](docs/specs/app.md) for the Mac app,
   [instances.md](docs/specs/instances.md) for working on docket in docket,
-  [prs.md](docs/specs/prs.md) for the pull requests of a workspace (a draft).
+  [prs.md](docs/specs/prs.md) for the pull requests of a workspace.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
