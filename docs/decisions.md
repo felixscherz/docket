@@ -327,8 +327,25 @@ From going through the vision, the decisions and the code again.
   that were only in entries here, such as absorption as a filter, or in single specs.
 - **Every new spec says how it fits the vision**, and what is missing under "Now" goes first unless I choose otherwise.
   Until now nothing compared the order of work with the vision: bots that wake on their own are under "Now" since
-  2026-12-18, and have no spec yet.
+  2026-12-18, and got a spec only today.
 - **Triggers are designed next, alongside building identities.**
 - **A spike gets a spec before a feature builds on it.** PRs and terminals are still the spikes of 2026-12-19.
 - **docket's own parts speak docket's own requests.** AHP stays the plan for clients that are not docket's. This narrows
   "Build on AHP or something like it" of 2026-12-18 to what has been built.
+
+## 2026-12-30, triggers
+
+From [specs/triggers.md](specs/triggers.md), accepted today.
+
+- **A bot's triggers are in its `bot.toml`.** They fire on a schedule, on an event of docket, when a check command prints
+  something new, or when a program runs `dk trigger fire`.
+- **A session can ask to be woken once**, at a time or when a command ends, with `dk wake`. So an agent that waits for CI
+  ends its turn.
+- **What wakes a bot is a message**, delivered at most once. It says that the user did not type it, and which part came
+  from outside. That helps the agent and is no protection.
+- **A schedule missed while the machine slept is made up for once**, and the message says when it was due.
+- **A trigger that starts to fail notifies me once.**
+- **An outside conversation belongs to a bot's session by a key** that whoever fires the trigger gives.
+- **What a script of a handler sends is called a script's message**, not mine. This settles the open question of the
+  messages spec.
+- **How docket learns about pull requests and CI is left to a spec of its own.**

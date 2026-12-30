@@ -23,7 +23,8 @@ it is inspiration, not something to keep or migrate.
   [machines.md](docs/specs/machines.md) for several machines,
   [identities.md](docs/specs/identities.md) for several people on one docket,
   [app.md](docs/specs/app.md) for the Mac app, built in the phases of [app-phases.md](docs/specs/app-phases.md),
-  [instances.md](docs/specs/instances.md) for working on docket in docket.
+  [instances.md](docs/specs/instances.md) for working on docket in docket,
+  [triggers.md](docs/specs/triggers.md) for bots that wake on a schedule or an outside event.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
@@ -84,8 +85,8 @@ How it is built:
    is enough to set up a bot.
 9. **Nothing assumes one machine or one person.** Everything belongs to the machine it was made on, nothing is merged by
    name, no machine depends on a coordinator, and records say who did something.
-10. **docket stays out of conversations.** What it tells an agent is the header of a message, the note for bots and the
-    notice of a follow. Anything more needs a decision.
+10. **docket stays out of conversations.** What it tells an agent is the header of a message, the note for bots, and what
+    a follow, a trigger or a wake-up sends. Anything more needs a decision.
 11. **docket keeps no secrets and opens no port beyond localhost.** Logins are those of `git`, `ssh`, the forge's CLI and
     the harnesses.
 12. **A guard against mistakes is not protection.** Whoever can run `dk` on a machine can do everything there. Say which
