@@ -276,6 +276,8 @@ Every operation of the core, and where it is in the GUI.
 | `repo_clone` | `dk repo clone` | "Clone" in the project tab, on a repository that is not cloned |
 | `ws_rm` | `dk ws rm` | "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
 | `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
+| `machine_ls` | `dk machine ls` | the sidebar's sections (from `watch`) |
+| `machine_add`, `machine_rm`, `machine_name` | `dk machine add/rm/name` | no: `ssh` may have to ask in a terminal |
 | `acp_*`, `ping`, `stop` | `dk acp`, `dk serve stop` | no |
 
 The **workspace tab** is opened by clicking a workspace. It shows its slug, title, folder, who created it,
@@ -352,6 +354,9 @@ None for this build.
 
 ## Changes
 
+- 2026-12-29, with [machines.md](machines.md): a section per linked machine in the sidebar, and `machines` in `watch`; a
+  request may name another machine with `on`, which `dk-web` passes on, also from `/api/icon?…&on=<machine>`. A chat keeps
+  what it showed until its session answers again.
 - 2026-12-27, with [onboarding.md](onboarding.md), approved by me and implemented: the sidebar offers the bots in
   `bots_dir` that are not in the inventory, with `found_bots` in the snapshot and `bot_add` behind "Add".
 - 2026-12-23, with [instances.md](instances.md): `dk-web` reaches the daemon at `DOCKET_SOCKET`, and is refused only in

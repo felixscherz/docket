@@ -4,9 +4,9 @@ Status: Accepted
 Date: 2026-12-30
 
 A bot wakes on a schedule, on an event of docket, or when something happens outside docket. A session can also ask to be
-woken once, later or when a command ends. It builds on [spaces.md](spaces.md), [messages.md](messages.md) and
-[follow.md](follow.md), and is written for docket with the identities spec (PR 33, `identities.md`) and the machines
-spec (PR 32, `machines.md`), both accepted. It changes the parts listed under "What this changes".
+woken once, later or when a command ends.
+It builds on [spaces.md](spaces.md), [messages.md](messages.md), [follow.md](follow.md), [machines.md](machines.md) and
+[identities.md](identities.md), and changes the parts listed under "What this changes".
 
 ## Background
 
@@ -253,7 +253,7 @@ This settles the open question of messages.md.
   <name>` for a check. With `--reply-to`, the last sentence is `To reply: …`, as in messages.md.
 - `dk` knows it from `DOCKET_EVENT`, which checks get too, with `trigger <name>`. `dk serve` removes that variable from
   its own environment when it starts. `from` is `script`.
-- Only the message changes. Who a handler acts as stays as identities.md has it.
+- Only the message changes. Who a handler acts as stays as [identities.md](identities.md) has it.
 - A handler can fire a trigger with its event, when a script has to choose which: `dk trigger fire bot:po merged -`.
 
 ### Wake-ups (NORMATIVE)

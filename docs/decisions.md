@@ -306,6 +306,19 @@ From [specs/follow.md](specs/follow.md), accepted today, after the test drive.
   reads the session.
 - **A follow is for one turn**, not for a session, so turns I drive myself in the same session wake no bot.
 
+## 2026-12-29, several machines
+
+From [specs/machines.md](specs/machines.md), accepted today.
+
+- **A daemon per machine, linked directly**, without a coordinator. The daemons hold the links, so the page, `dk` and bots
+  reach every machine through the daemon they already talk to.
+- **A link is a command on stdio, mostly `ssh`.** docket opens no port and has no accounts or keys of its own.
+- **Everything belongs to its machine.** Names, IDs and addresses take `@<machine>`, the sidebar has a section per machine,
+  and two projects with the same name are two projects.
+- **A linked machine may do everything on this one unless I say otherwise**, bots included. That way back opens with the
+  second phase; until then a machine that was dialled can ask for nothing.
+- **Work stays on the machine it was made on.**
+
 ## 2026-12-30, triggers
 
 From [specs/triggers.md](specs/triggers.md), accepted today.

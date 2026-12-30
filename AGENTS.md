@@ -60,6 +60,8 @@ All of docket's design lives in this repository:
 - **Everything is a command, and files are the source of truth**, so bots can do what I can, including set up bots.
 - **Existing protocols over our own.** Agents are hosted over ACP; clients will reach them over AHP.
 - **The harness is a detail.** Never build for one harness what ACP gives for all.
+- **No backwards compatibility yet.** docket is not in a phase where it has to keep old configuration, records, commands or
+  protocols working. Make the breaking change, without migrations, aliases or fallbacks, and say in the pull request what breaks.
 
 ## Build and test
 
@@ -120,6 +122,8 @@ I update my own docket, outside docket, from a commit whose tests pass.
   Older specs call it the host.
 - **Instance**: what one daemon owns: its state and configuration folders, and the bots, projects and sessions it knows.
   `DOCKET_SOCKET` says which daemon a client talks to.
+- **Machine**: a daemon as others see it, with a name; usually a computer.
+- **Link**: the connection between the daemons of two machines, mostly over `ssh`. The one that starts it dials.
 - **Development build**, **development instance**: a `dk` run from Cargo's target folder, and the instance of its own it
   uses, one per worktree.
 - **App**: docket's Mac app, which shows the GUI in a window of its own; one client of `dk serve` among others.

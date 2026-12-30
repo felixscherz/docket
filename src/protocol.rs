@@ -20,6 +20,22 @@ pub struct Ctx {
     pub caller: String,
     pub session: Option<String>,
     pub dir: Option<PathBuf>,
+    /// The session that asks, as its own machine describes it, when the request goes to another machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<RemoteSender>,
+    /// The machine the request came from over a link; set by the daemon that receives it, never read from the request
+    /// (docs/specs/machines.md, "Who asks").
+    #[serde(skip)]
+    pub machine: Option<String>,
+}
+
+/// A session on another machine that asks for something here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteSender {
+    /// Its address on its own machine: a session ID, or `bot:<name>`.
+    pub address: String,
+    /// What the header of a message calls it.
+    pub who: String,
 }
 
 impl Default for Ctx {
@@ -29,6 +45,8 @@ impl Default for Ctx {
             caller: "me".into(),
             session: None,
             dir: None,
+            sender: None,
+            machine: None,
         }
     }
 }
@@ -88,6 +106,24 @@ pub enum Request {
     Stop,
     /// The daemon itself, for `dk serve status`.
     Status,
+    /// Another machine's end of a link (docs/specs/machines.md): from here on the connection is the link's.
+    Link,
+    /// This machine and those it is linked to.
+    MachineLs,
+    MachineAdd {
+        name: String,
+        ssh: String,
+        #[serde(default)]
+        dk: Option<String>,
+    },
+    MachineRm {
+        name: String,
+    },
+    /// This machine's name; with `name`, set it first.
+    MachineName {
+        #[serde(default)]
+        name: Option<String>,
+    },
     /// Make an existing folder a project (`dk project add`, `dk init`).
     ProjectAdd {
         path: String,
@@ -376,7 +412,11 @@ pub enum Request {
         project: Option<String>,
     },
     /// Streaming: snapshots and events (docs/specs/gui.md).
-    Watch,
+    /// With `machines`, those of the linked machines too, each line naming its machine (docs/specs/machines.md).
+    Watch {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        machines: bool,
+    },
     /// Streaming, spike (docs/spikes/terminal.md): a client attached to a terminal; then [`TermMsg`]s.
     TermAttach {
         id: String,
@@ -389,6 +429,106 @@ impl Request {
         let mut v = serde_json::to_value(self).expect("a request serializes");
         v["ctx"] = serde_json::to_value(ctx).expect("ctx serializes");
         v
+    }
+
+    /// The names, IDs and addresses in a request that can say which machine they are on, as `<name>@<machine>`.
+    pub fn names_mut(&mut self) -> Vec<&mut String> {
+        use Request::*;
+        match self {
+            Ping | Stop | Status | Link | MachineLs | BotLs | ProjectLs | TermLs => vec![],
+            MachineAdd { .. } | MachineRm { .. } | MachineName { .. } | Watch { .. } => vec![],
+            // New things: `--on` says where. A path or URL is not a name.
+            ProjectAdd { .. } | ProjectNew { .. } | BotAdd { .. } | Notify { .. } => vec![],
+            BotNew { name, project, .. } => [Some(name), project.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            RepoAdd { project, .. }
+            | RepoClone { project, .. }
+            | WsLs { project }
+            | ProjectShow { project } => project.iter_mut().collect(),
+            WsNew { slug, project, .. } | WsRm { slug, project, .. } => {
+                [slug.as_mut(), project.as_mut()]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            WsAdd { slug, project, .. }
+            | WsSetup { slug, project, .. }
+            | WsShow { slug, project } => [Some(slug), project.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            IconShow { space } | IconRead { space } | IconSet { space, .. } => vec![space],
+            BotRm { name, .. } | BotStart { name, .. } | BotClear { name } => vec![name],
+            HarnessLs { space, project, .. } | SessionLs { space, project, .. } => {
+                [space.as_mut(), project.as_mut()]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }
+            SessionNew {
+                space,
+                project,
+                fork,
+                ..
+            } => [Some(space), project.as_mut(), fork.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            SessionShow { id }
+            | SessionRead { id, .. }
+            | SessionWait { id, .. }
+            | SessionAnswer { id, .. }
+            | SessionStop { id }
+            | SessionOpen { id }
+            | SessionExport { id }
+            | TermKill { id }
+            | TermAttach { id } => vec![id],
+            // Where the reply goes is for the receiver, and says nothing about where the message goes.
+            Send { to, .. } => vec![to],
+            PrLs {
+                workspace, project, ..
+            } => [workspace.as_mut(), project.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            TermNew { space, project, .. } => [Some(space), project.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            AcpNew { target, project }
+            | AcpList { target, project }
+            | AcpCheck { target, project } => [target.as_mut(), project.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Attach {
+                id,
+                target,
+                project,
+                ..
+            } => [Some(id), target.as_mut(), project.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
+    }
+
+    /// The paths in a request that are taken from the caller's folder when they are relative.
+    pub fn paths(&self) -> Vec<&str> {
+        use Request::*;
+        match self {
+            ProjectAdd { path, .. } | BotAdd { path } => vec![path],
+            ProjectNew { sources, r#in, .. } => {
+                sources.iter().chain(r#in).map(String::as_str).collect()
+            }
+            RepoAdd { sources, .. } => sources.iter().map(String::as_str).collect(),
+            WsRm { path, .. } => path.iter().map(String::as_str).collect(),
+            BotNew { r#in, image, .. } => r#in.iter().chain(image).map(String::as_str).collect(),
+            IconSet { image, .. } => image.iter().map(String::as_str).collect(),
+            _ => vec![],
+        }
     }
 
     /// Read a request line's JSON object: its `ctx` (defaults when missing) and the request.
@@ -596,7 +736,7 @@ mod tests {
             assert!(matches!(
                 r,
                 Request::Attach { .. }
-                    | Request::Watch
+                    | Request::Watch { .. }
                     | Request::TermAttach { .. }
                     | Request::WsNew { .. }
                     | Request::WsAdd { .. }

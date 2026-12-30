@@ -26,12 +26,12 @@ each one is a sandbox, and how its agent is launched inside it (opencode in a co
 
 Decided: several machines from the start, the laptop one of them, one machine in the first experiments.
 
-- **Topology**: a daemon per machine that clients connect to one by one, or one coordinator that knows every machine?
-  Where does a bot live, and can it create a workspace on another machine?
+Settled in [specs/machines.md](specs/machines.md): the daemons link to each other directly, without a coordinator; a bot
+lives on one machine and can create workspaces on another; work does not move between machines.
+
 - **Going deep remotely**: a terminal and Neovim in a workspace on another machine (ssh, a remote terminal in the UI).
 - **The protocol between clients and machines**: see [protocol-brief.md](research/protocol-brief.md).
   It suggests a host per machine speaking ACP to agents and AHP to clients, with the ADE's own layer beside it.
-- **Moving work**: does a workspace ever move between machines, or does it live where it was created until it is deleted?
 
 ## 3. Bots in more detail
 

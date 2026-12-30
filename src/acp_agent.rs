@@ -42,7 +42,7 @@ fn note(sid: &str, text: &str) -> Value {
 
 /// One request to `dk serve` on its own connection.
 async fn serve_request(req: Request) -> Result<Value, String> {
-    let req = req.to_line(&crate::client::ctx());
+    let req = crate::client::line(req).map_err(|e| e.to_string())?;
     let stream = UnixStream::connect(crate::paths::socket_path())
         .await
         .map_err(|_| crate::client::not_running())?;
@@ -289,14 +289,14 @@ async fn attach(
         .await
         .map_err(|_| crate::client::not_running())?;
     let (r, mut w) = stream.into_split();
-    let req = Request::Attach {
+    let req = crate::client::line(Request::Attach {
         id: sid.to_string(),
         replay,
         check_space,
         target,
         project,
-    }
-    .to_line(&crate::client::ctx());
+    })
+    .map_err(|e| e.to_string())?;
     let mut line = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
     line.push(b'\n');
     w.write_all(&line).await.map_err(|e| e.to_string())?;
