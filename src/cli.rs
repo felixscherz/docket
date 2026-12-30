@@ -369,11 +369,8 @@ enum WsCmd {
         #[arg(long)]
         project: Option<String>,
         /// Only what is for this person.
-        #[arg(long = "for", value_name = "PERSON", conflicts_with = "mine")]
+        #[arg(long = "for", value_name = "PERSON")]
         for_: Option<String>,
-        /// Only what is for you.
-        #[arg(long)]
-        mine: bool,
     },
     /// Delete a workspace, its sessions and its checkouts, even with unpushed work.
     Rm {
@@ -475,11 +472,8 @@ enum SessionCmd {
         #[arg(long)]
         all: bool,
         /// Only what is for this person.
-        #[arg(long = "for", value_name = "PERSON", conflicts_with = "mine")]
+        #[arg(long = "for", value_name = "PERSON")]
         for_: Option<String>,
-        /// Only what is for you.
-        #[arg(long)]
-        mine: bool,
     },
     /// Describe a session: its state, its space and the other sessions there. In a session, without an ID, this one.
     Show {
@@ -591,16 +585,10 @@ fn on_machine(cli: Cli) -> Result<i32> {
                 cmd: ProjectCmd::Ls,
             } => project(ProjectCmd::Ls),
             Cmd::Ws {
-                cmd:
-                    WsCmd::Ls {
-                        project,
-                        for_,
-                        mine,
-                    },
+                cmd: WsCmd::Ls { project, for_ },
             } => ws(WsCmd::Ls {
                 project: project.clone(),
                 for_: for_.clone(),
-                mine: *mine,
             }),
             Cmd::Session {
                 cmd:
@@ -609,14 +597,12 @@ fn on_machine(cli: Cli) -> Result<i32> {
                         project,
                         all,
                         for_,
-                        mine,
                     },
             } => session(SessionCmd::Ls {
                 space: space.clone(),
                 project: project.clone(),
                 all: *all,
                 for_: for_.clone(),
-                mine: *mine,
             }),
             _ => bail!("--on all goes with dk bot ls, dk project ls, dk ws ls and dk session ls"),
         };
@@ -1175,15 +1161,10 @@ fn ws(cmd: WsCmd) -> Result<i32> {
             }
             Ok(0)
         }
-        WsCmd::Ls {
-            project,
-            for_,
-            mine,
-        } => {
+        WsCmd::Ls { project, for_ } => {
             let v = request(Request::WsLs {
                 project,
                 r#for: for_,
-                mine,
             })?;
             for p in v.as_array().cloned().unwrap_or_default() {
                 println!("{}{}", p["project"].as_str().unwrap_or(""), on_which());
@@ -1572,14 +1553,12 @@ fn session(cmd: SessionCmd) -> Result<i32> {
             project,
             all,
             for_,
-            mine,
         } => {
             let v = request(Request::SessionLs {
                 space,
                 project,
                 all,
                 r#for: for_,
-                mine,
             })?;
             for g in v.as_array().cloned().unwrap_or_default() {
                 println!("{}", q(&g["space"]));

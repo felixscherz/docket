@@ -324,7 +324,8 @@ From [specs/machines.md](specs/machines.md), accepted today.
 From [specs/identities.md](specs/identities.md), accepted today.
 
 - **Everybody has a name, and `me` is gone**, on a docket with one person too. A person is `user:<name>`, as a bot is
-  `bot:<name>`. There is no way over for old records and handlers.
+  `bot:<name>`. There is no way over for old records and handlers. Handlers and
+  filters name people too: nothing stands for "whoever I am".
 - **Everything says who it is by and whom it is for.** A bot's agents work for the person whose message started them.
 - **`ssh` says who somebody is.** A key is tied to a person in `authorized_keys`; docket has no accounts or tokens.
 - **The people of a server trust each other and share its account.** docket records who did what, and does not protect them from

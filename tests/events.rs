@@ -135,9 +135,10 @@ fn workspace_and_bot_events() {
 fn handlers_filter_by_started_by_and_come_from_project_and_bot() {
     let e = Env::serving();
     let root = e.root().display().to_string();
+    let me = common::me();
     e.append_config(&format!(
-        "\n[[on]]\nevent = \"session.*\"\nmine = true\nrun = \"echo $DOCKET_EVENT >> '{root}/mine'\"\n\
-         [[on]]\nevent = \"workspace.created\"\nmine = true\nrun = \"echo x >> '{root}/never'\"\n"
+        "\n[[on]]\nevent = \"session.*\"\nstarted_by = [\"{me}\", \"user:other\"]\nrun = \"echo $DOCKET_EVENT >> '{root}/mine'\"\n\
+         [[on]]\nevent = \"workspace.created\"\nstarted_by = [\"{me}\", \"user:other\"]\nrun = \"echo x >> '{root}/never'\"\n"
     ));
     let (p, _) = workspace(&e);
     let t = std::fs::read_to_string(p.join("docket.toml")).unwrap();
@@ -274,7 +275,7 @@ fn default_handlers_are_written_with_a_new_config() {
         .map(|h| {
             (
                 h["event"].as_str().unwrap().to_string(),
-                h.get("mine").and_then(|m| m.as_bool()) == Some(true),
+                h.get("started_by").and_then(|b| b.as_str()) == Some(common::me().as_str()),
             )
         })
         .collect();

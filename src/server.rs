@@ -294,19 +294,6 @@ async fn whom(host: &Arc<Host>, ctx: &Ctx) -> Option<String> {
     }
 }
 
-/// The person that `--for` or `--mine` keeps, if either was given.
-fn kept(ctx: &Ctx, whom: Option<String>, mine: bool) -> Result<Option<String>> {
-    match (whom, mine) {
-        (Some(_), true) => bail!("--for does not go with --mine"),
-        (Some(p), false) => Ok(Some(p)),
-        (None, false) => Ok(None),
-        (None, true) => match &ctx.whom {
-            Some(p) => Ok(Some(p.clone())),
-            None => bail!("--mine needs a person, and this is for nobody in particular"),
-        },
-    }
-}
-
 async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
     match req {
         Request::PersonLs => data(crate::people::ls()?),
@@ -351,12 +338,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         Request::WsShow { slug, project } => data(workspaces::ws_show(
             &space::find_workspace_to_show(&user()?, &slug, project.as_deref(), &ctx.cwd)?,
         )?),
-        Request::WsLs {
-            project,
-            r#for,
-            mine,
-        } => {
-            let whom = kept(ctx, r#for, mine)?;
+        Request::WsLs { project, r#for } => {
             let cfg = user()?;
             let projects = match project {
                 Some(p) => vec![inventory::resolve_project(&cfg, Some(&p), &ctx.cwd)?],
@@ -369,7 +351,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                         .collect(),
                 },
             };
-            data(workspaces::ws_ls(&projects, whom.as_deref()))
+            data(workspaces::ws_ls(&projects, r#for.as_deref()))
         }
         Request::WsRm {
             slug,
@@ -571,11 +553,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             project,
             all,
             r#for,
-            mine,
-        } => {
-            let whom = kept(ctx, r#for, mine)?;
-            data(session_ls(host, space, project, all, whom, ctx).await?)
-        }
+        } => data(session_ls(host, space, project, all, r#for, ctx).await?),
         Request::SessionShow { id } => data(session_show(host, &id, ctx).await?),
         Request::SessionRead { id, all } => {
             let (sp, r) = host.find_session(&user()?, &id).await?;

@@ -89,6 +89,6 @@ test('a docket with only its owner has no names and no switch', async ({ page })
     await expect(page.getByTestId('mistake')).toHaveCount(0);
     fs.appendFileSync(conf(d), '\n[[on]]\nevent = "notify"\nstarted_by = "me"\nrun = "true"\n');
     d.dk(['notify', 'look']);
-    await expect(page.getByTestId('mistake')).toContainText('mine = true');
+    await expect(page.getByTestId('mistake')).toContainText('write "user:');
   } finally { d.stop(); }
 });

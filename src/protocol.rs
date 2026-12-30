@@ -235,14 +235,12 @@ pub enum Request {
         #[serde(default)]
         project: Option<String>,
     },
-    /// `for` keeps what is for that person, `mine` what is for who asks.
+    /// `for` keeps what is for that person.
     WsLs {
         #[serde(default)]
         project: Option<String>,
         #[serde(default)]
         r#for: Option<String>,
-        #[serde(default)]
-        mine: bool,
     },
     /// `slug` or `path`.
     WsRm {
@@ -357,8 +355,6 @@ pub enum Request {
         all: bool,
         #[serde(default)]
         r#for: Option<String>,
-        #[serde(default)]
-        mine: bool,
     },
     /// A session with its space and the space's other sessions; `current` when it is the one in `ctx`.
     SessionShow {

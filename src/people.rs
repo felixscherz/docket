@@ -207,7 +207,7 @@ pub fn rm(name: &str) -> Result<Value> {
 pub fn set_owner(new: Option<&str>) -> Result<Value> {
     if let Some(n) = new {
         check_name(n)?;
-        config::set_this_machine("owner", n)?;
+        config::set_owner(&owner(), n)?;
         crate::machines::kick().notify_one();
         crate::events::changed();
     }

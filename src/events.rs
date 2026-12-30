@@ -150,19 +150,15 @@ pub fn emit_as(
         .map(|s| s.dir.clone())
         .filter(|d| d.is_dir())
         .unwrap_or_else(paths::home);
-    let mine = format!("user:{}", crate::people::owner());
     for h in handlers_for(event, space, created_by.as_deref(), session) {
         if !event_matches(&h.event, event) {
             continue;
         }
         if let Some(want) = &h.started_by {
             match session {
-                Some(r) if &r.started_by == want => {}
+                Some(r) if want.contains(&r.started_by) => {}
                 _ => continue,
             }
-        }
-        if h.mine && session.is_none_or(|r| r.started_by != mine) {
-            continue;
         }
         let ev = ev.clone();
         let cwd = cwd.clone();

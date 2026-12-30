@@ -239,14 +239,8 @@ fn everything_over_a_link_is_for_its_person() {
             .collect::<String>()
     };
     assert_eq!(ls(&t.anna, &[]), "afs");
-    assert_eq!(ls(&t.anna, &["--mine"]), "as");
-    assert_eq!(ls(&t.felix, &["--mine"]), "f");
-    assert_eq!(ls(&t.felix, &["--for", "anna"]), "as");
-    fails_with(
-        &t.anna
-            .dk(&["--on", "server", "ws", "ls", "--mine", "--for", "felix"]),
-        "cannot be used with",
-    );
+    assert_eq!(ls(&t.anna, &["--for", "anna"]), "as");
+    assert_eq!(ls(&t.felix, &["--for", "felix"]), "f");
 
     let id = Env::id(
         t.anna
@@ -259,11 +253,13 @@ fn everything_over_a_link_is_for_its_person() {
         by_for(&t.server.record(&f, own), "started_by"),
         pair("user:anna", Some("anna"))
     );
-    let mine = |e: &Env| {
-        let o = e.dk(&["--on", "server", "session", "ls", "--mine"]);
+    let has = |whom: &str| {
+        let o = t
+            .anna
+            .dk(&["--on", "server", "session", "ls", "--for", whom]);
         o.ok().stdout.contains("user:anna")
     };
-    assert!(mine(&t.anna) && !mine(&t.felix));
+    assert!(has("anna") && !has("felix"));
 
     // Who is here is not decided from elsewhere.
     fails_with(
@@ -580,6 +576,43 @@ fn the_page_gets_everybodys_names() {
     assert_eq!(own["people"].as_array().unwrap().len(), 1);
 }
 
+#[test]
+fn a_handler_names_the_people_it_is_for() {
+    let e = docket("server", "felix");
+    let p = e.project("app", &["repo"]);
+    e.dk_in(&p, &["ws", "new", "w"]).ok();
+    let seen = e.root().join("seen");
+    let on = |by: &str, tag: &str| {
+        e.append_config(&format!(
+            "\n[[on]]\nevent = \"session.started\"\nstarted_by = {by} # kept\nrun = \"echo {tag} >> '{}'\"\n",
+            seen.display()
+        ));
+    };
+    on("\"user:felix\"", "one");
+    on("[\"bot:po\", \"user:felix\", \"user:fscherz\"]", "list");
+    on("\"user:anna\"", "other");
+    let started = |n: usize| {
+        e.dk_in(&p, &["session", "new", "w"]).ok();
+        e.until("the handlers", || text(&seen).lines().count() == n);
+        let all = text(&seen);
+        assert_eq!(all.matches("one").count(), n / 2, "{all}");
+        assert_eq!(all.matches("list").count(), n / 2, "{all}");
+    };
+    started(2);
+    // Another name for the owner is taken over, so that notifications do not stop.
+    e.dk(&["person", "owner", "fw"]).ok();
+    let config = text(&e.config_path());
+    assert!(
+        config.contains("started_by = \"user:fw\" # kept"),
+        "{config}"
+    );
+    assert!(
+        config.contains("[\"bot:po\", \"user:fw\", \"user:fscherz\"] # kept"),
+        "{config}"
+    );
+    started(4);
+}
+
 /// `me` has no way over: the docket starts, shows its records, and names what has to change.
 #[test]
 fn records_and_handlers_from_before() {
@@ -606,7 +639,7 @@ fn records_and_handlers_from_before() {
     let show = e.dk(&["session", "show", &id]).ok().stdout.clone();
     assert!(show.contains("started by  me\n"), "{show}");
     let log = text(&e.root().join("state/serve.log"));
-    assert!(log.contains("mine = true"), "{log}");
+    assert!(log.contains(&format!("write \"{me}\"")), "{log}");
     // It still is a docket one can use.
     e.dk(&["send", &id, "hello"]).ok();
 }

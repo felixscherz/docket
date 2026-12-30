@@ -42,20 +42,33 @@ impl From<LauncherSpec> for Launcher {
 pub struct Handler {
     pub event: String,
     pub run: String,
-    #[serde(default)]
-    pub started_by: Option<String>,
-    /// Only for sessions started by the person this docket belongs to.
-    #[serde(default)]
-    pub mine: bool,
+    /// Only for sessions that one of these started. One name can be written without a list.
+    #[serde(default, deserialize_with = "one_or_more")]
+    pub started_by: Option<Vec<String>>,
+}
+
+fn one_or_more<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "expected a name or a list of names")]
+    enum Names {
+        One(String),
+        More(Vec<String>),
+    }
+    Ok(Some(match Names::deserialize(d)? {
+        Names::One(n) => vec![n],
+        Names::More(n) => n,
+    }))
 }
 
 impl Handler {
     /// `me` is no longer anybody (docs/specs/identities.md).
     fn mistake(&self) -> Option<String> {
-        (self.started_by.as_deref() == Some("me")).then(|| {
+        let by = self.started_by.as_ref()?;
+        by.iter().any(|n| n == "me").then(|| {
             format!(
-                "the [[on]] handler for {} has started_by = \"me\", which is gone; write mine = true",
-                self.event
+                "the [[on]] handler for {} has started_by = \"me\", which is gone; write \"user:{}\"",
+                self.event,
+                crate::people::owner()
             )
         })
     }
@@ -346,7 +359,7 @@ const PROJECT_KEYS: &[&str] = &[
     "icon",
 ];
 const REPO_KEYS: &[&str] = &["path", "url", "base", "checkout", "include", "forge"];
-const HANDLER_KEYS: &[&str] = &["event", "run", "started_by", "mine"];
+const HANDLER_KEYS: &[&str] = &["event", "run", "started_by"];
 const HOOK_KEYS: &[&str] = &["run"];
 
 /// Check a parsed `docket.toml` against the rules of docs/specs/projects.md; the reason names the setting.
@@ -606,10 +619,11 @@ pub fn default_user_config() -> String {
         // By name, not by the path of this binary, which can grow old: `dk serve` puts its own `dk` first on the PATH
         // of handlers.
         let run = "dk __notify";
+        let owner = crate::people::owner();
         s.push_str(&format!(
             "\n# Notifications are handlers; change or remove them like any other.\n\
-             [[on]]\nevent = \"session.waiting\"\nmine = true\nrun = \"{run}\"\n\n\
-             [[on]]\nevent = \"session.done\"\nmine = true\nrun = \"{run}\"\n\n\
+             [[on]]\nevent = \"session.waiting\"\nstarted_by = \"user:{owner}\"\nrun = \"{run}\"\n\n\
+             [[on]]\nevent = \"session.done\"\nstarted_by = \"user:{owner}\"\nrun = \"{run}\"\n\n\
              [[on]]\nevent = \"notify\"\nrun = \"{run}\"\n"
         ));
     }
@@ -682,6 +696,30 @@ pub fn set_this_machine(key: &str, value: &str) -> Result<()> {
             .as_table_like_mut()
             .ok_or_else(|| anyhow!("`machine` in config.toml is not a table"))?;
         t.insert(key, toml_edit::value(value));
+        Ok(())
+    })
+}
+
+/// Set the owner's name, in the handlers that name the owner too.
+pub fn set_owner(old: &str, new: &str) -> Result<()> {
+    set_this_machine("owner", new)?;
+    let (old, new) = (format!("user:{old}"), format!("user:{new}"));
+    edit_user_config(|doc| {
+        let handlers = doc.get_mut("on").and_then(|on| on.as_array_of_tables_mut());
+        for h in handlers.into_iter().flat_map(|on| on.iter_mut()) {
+            let Some(by) = h.get_mut("started_by").and_then(|b| b.as_value_mut()) else {
+                continue;
+            };
+            let names = match by {
+                toml_edit::Value::Array(names) => names.iter_mut().collect(),
+                one => vec![one],
+            };
+            for n in names.into_iter().filter(|n| n.as_str() == Some(&old)) {
+                let decor = n.decor().clone();
+                *n = new.as_str().into();
+                *n.decor_mut() = decor;
+            }
+        }
         Ok(())
     })
 }

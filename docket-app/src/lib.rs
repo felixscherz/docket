@@ -233,7 +233,6 @@ pub fn busy() -> Result<Vec<String>> {
         project: None,
         all: false,
         r#for: None,
-        mine: false,
     })?;
     let mut out = Vec::new();
     for group in list.as_array().into_iter().flatten() {

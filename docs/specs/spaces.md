@@ -550,8 +550,8 @@ Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`
 - Every event is handed to `dk serve`, which runs the handlers; a short command such as `dk notify` returns
   once `dk serve` has the event.
 - `[[on]]` handlers have `event` (a name or a prefix such as `session.*`), `run` (a shell command) and optionally
-  `started_by` (such as `"bot:<name>"`, matched against the event's session) or `mine = true` (sessions the owner
-  started); a handler with either never matches an event whose `session` is `null`. They are read from the user
+  `started_by` (`"user:<name>"`, `"bot:<name>"` or a list of them, matched against the event's session; a handler with
+  `started_by` never matches an event whose `session` is `null`). They are read from the user
   configuration, the project's `docket.toml` (for events in that project's workspaces) and the bot's `bot.toml`
   (for events in that bot, for events of sessions that bot started, wherever they run, and for events of
   workspaces it created). Each runs through `sh -c` in the space's folder (the home folder when `space` is `null`
@@ -561,7 +561,7 @@ Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`
   `serve.log`, not retried.
 - **Notifications are handlers.** docket has no other notification mechanism. The first `dk` command that writes the
   user configuration file, when it does not exist, writes, on macOS, handlers that show a notification (`osascript`) for `session.waiting` and
-  `session.done` with `mine = true`, and for every `notify`. When docket's Mac app runs, it shows them instead
+  `session.done` with the owner in `started_by`, and for every `notify`. When docket's Mac app runs, it shows them instead
   ([app.md](app.md), "Notifications"). I change or remove them like any handler.
 
 ### Deleting a workspace (NORMATIVE)
@@ -683,7 +683,7 @@ listed under "Not in this spec", and this spec says what the build does until th
 ## Changes
 
 - 2026-12-30, with [identities.md](identities.md): people have names, and `me` is gone; `[machine] owner`, `[people]` and
-  `dk person`; `for` in records and events, `--for` and `--mine`; `mine` in handlers; terminals have `DOCKET_STARTED_BY`,
+  `dk person`; `for` in records and events, `--for`; one or more names in `started_by` of handlers; terminals have `DOCKET_STARTED_BY`,
   and terminals, setups, hooks and handlers `DOCKET_FOR`.
 - 2026-12-29, with [machines.md](machines.md): `[machine]` and `[machines]`, `dk machine`, and `--on` and `@<machine>` for
   what is on another machine.
