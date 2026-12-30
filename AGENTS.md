@@ -59,6 +59,8 @@ All of docket's design lives in this repository:
 - **Everything is a command, and files are the source of truth**, so bots can do what I can, including set up bots.
 - **Existing protocols over our own.** Agents are hosted over ACP; clients will reach them over AHP.
 - **The harness is a detail.** Never build for one harness what ACP gives for all.
+- **No backwards compatibility yet.** docket is not in a phase where it has to keep old configuration, records, commands or
+  protocols working. Make the breaking change, without migrations, aliases or fallbacks, and say in the pull request what breaks.
 
 ## Build and test
 
