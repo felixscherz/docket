@@ -121,9 +121,9 @@ Non-goals:
 schedule = "0 8 * * mon-fri"
 prompt = "Tell me what waits for me today: open requests, PRs to review, work that stopped."
 
-[triggers.broken]                  # on an event of docket, in a workspace this bot made
-event = "workspace.error"
-prompt = "Something went wrong in one of your workspaces. Fix it, or tell me."
+[triggers.ci]                      # on an event of docket, in a workspace this bot made
+event = "pr.checks_failed"
+prompt = "CI failed on a PR of yours. See whether its agent is on it; if not, have it fixed."
 
 [triggers.nightly]                 # wakes the bot when the newest run on main has failed
 schedule = "*/10 * * * *"
@@ -142,7 +142,7 @@ session = "key"
 | `schedule` | when it fires, or when its check runs |
 | `timezone` | an IANA name such as `Europe/Berlin`; default: the machine's |
 | `check` | a shell command; needs `schedule` |
-| `event` | an event of docket, or a prefix such as `session.*`; not together with `schedule` |
+| `event` | an event of docket, or a prefix such as `pr.*`; not together with `schedule` |
 | `session` | `main` (default), `new` or `key`; see "Where it lands" |
 | `for` | on a shared docket, the person the work is for; default: everyone |
 | `enabled` | `false` turns it off; default `true` |
@@ -196,7 +196,8 @@ crate `croner` parses this and documents these rules for clock changes.
 - Events are not kept: one that happens while the bot is unavailable or `dk serve` does not run fires nothing, unless
   what emits it finds the change afterwards.
 - Several events are several firings, in their order.
-- Pull requests and CI: their events are those of the pull request spec. This one needs nothing special for them.
+- The events of pull requests, such as `pr.checks_failed`, are defined in the pull request spec (`prs.md`, being
+  drafted). Until they exist, a trigger that names one never fires, and `ls` says that docket has no such event.
 
 ### Checks (NORMATIVE)
 
@@ -329,9 +330,9 @@ trigger only the credentials it needs. That is where the vision puts the limit.
 
 The `dk` skill gains:
 
-- **Waiting for CI**: `dk wake --after "<command>" "<text>"` with the command that the pull request spec gives for it,
-  then end the turn. Until there is one, `gh pr checks 12 --watch` does it. Never sit in the turn and wait. For another
-  session's turn, `--follow` is the way.
+- **Waiting for CI**: `dk wake --after "dk pr wait" "The checks of the PR are done"`, then end the turn. `dk pr wait`, from
+  the pull request spec, ends at once when the checks are done already. Until it exists, `gh pr checks 12 --watch` does
+  it. Never sit in the turn and wait. For another session's turn, `--follow` is the way.
 - **Setting up a trigger**: the settings, `--dry-run` to try it, and that a check should print what is there, not what
   is new.
 - End a session a trigger started, with `dk session stop`, once nothing more will come to it.
@@ -352,7 +353,8 @@ The `dk` skill gains:
 ### Phases
 
 1. **Schedules, events and `fire`.** Triggers with `main` and `new`, missed times, failing, headers, `ls`, and the
-   skill. Done when the first success criterion holds. Events of pull requests come with the pull request spec.
+   skill. Done when the first success criterion holds. Events of pull requests come with the pull request
+   spec.
 2. **Wake-ups.** Done when an agent of mine fixed a failing PR without me telling it that CI was done.
 3. **Checks.** Done when the third and fifth hold.
 4. **Keys and the page.**
