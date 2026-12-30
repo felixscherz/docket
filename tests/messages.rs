@@ -154,13 +154,13 @@ fn a_message_says_who_sent_it_and_where_to_reply() {
         })
         .collect();
     let want: Vec<(Value, Value)> = vec![
-        (json!("me"), Value::Null),
+        (json!(common::me()), Value::Null),
         (json!(thread), json!(thread)),
         (json!("bot:po"), json!("bot:po")),
         (json!(other), json!(other)),
         (json!(folder), json!("bot:po")),
         (json!("bot:po"), json!(other)),
-        (json!("me"), json!("bot:po")),
+        (json!(common::me()), json!("bot:po")),
     ];
     assert_eq!(meta, want);
 }
@@ -735,7 +735,8 @@ fn prompts_of_attached_clients_run_in_turn_with_messages_and_get_no_header() {
         .contains("[docket: message from another agent, session "));
     let log = e.log(&w, &s);
     let mine = log.iter().find(|l| prompt_of(l) == Some("mine")).unwrap();
-    assert!(mine.get("message_id").is_none() && mine.get("from").is_none());
+    assert!(mine.get("message_id").is_none());
+    assert_eq!(mine["from"], common::me());
 }
 
 #[test]

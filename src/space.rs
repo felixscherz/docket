@@ -55,6 +55,9 @@ pub struct WorkspaceToml {
     pub slug: String,
     pub title: String,
     pub created_by: String,
+    /// The person it is for, or everyone (docs/specs/identities.md).
+    #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
+    pub whom: Option<String>,
     #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
     pub ref_: Option<String>,
     pub state: String,
@@ -98,6 +101,9 @@ pub struct SessionRecord {
     #[serde(default)]
     pub acp_session_id: String,
     pub started_by: String,
+    /// The person it was started for, or everyone (docs/specs/identities.md).
+    #[serde(rename = "for", default, skip_serializing_if = "Option::is_none")]
+    pub whom: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
     pub created: String,
@@ -160,6 +166,14 @@ impl Space {
     pub fn created_by(&self) -> Option<String> {
         match self.kind {
             Kind::Workspace => self.workspace_toml().ok().map(|w| w.created_by),
+            Kind::Bot | Kind::Project => None,
+        }
+    }
+
+    /// Whom a workspace is for; a bot or a project is for everyone.
+    pub fn whom(&self) -> Option<String> {
+        match self.kind {
+            Kind::Workspace => self.workspace_toml().ok().and_then(|w| w.whom),
             Kind::Bot | Kind::Project => None,
         }
     }

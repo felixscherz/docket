@@ -68,9 +68,8 @@ harness commands) and credentials per bot.
 
 ## 7. Scope: me alone, or a team?
 
-My stated "what to build" is a vendor-neutral on-ramp from local agents to hosted agents for a team.
-Several machines and an always-on host move the ADE closer to that. Should the design leave room for colleagues
-on the same machines and bots, or is it personal by design?
+Settled in [specs/identities.md](specs/identities.md): a team that trusts each other can share one docket on a machine, with
+a name for everybody. Roles, limits between people and tokens of one's own are left for later there.
 
 ## 8. Smaller questions
 

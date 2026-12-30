@@ -67,6 +67,17 @@ pub fn dk_bin() -> PathBuf {
     }
 }
 
+/// The owner of a docket that does not name one: the account's name, here one that needs no change.
+pub fn owner() -> String {
+    let o = Command::new("id").arg("-un").output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_lowercase()
+}
+
+/// The owner as docket writes it.
+pub fn me() -> String {
+    format!("user:{}", owner())
+}
+
 /// Whether a `dk serve` answers on the socket; one that was killed can leave it open for a moment.
 fn answers(sock: &Path) -> bool {
     use std::io::{BufRead, BufReader, Write};
@@ -257,6 +268,7 @@ impl Env {
             "DOCKET_HARNESS",
             "DOCKET_SESSION",
             "DOCKET_STARTED_BY",
+            "DOCKET_FOR",
             "DOCKET_BOT_ID",
             "DOCKET_PORT_OFFSET",
             "DOCKET_ACP_SESSION_ID",

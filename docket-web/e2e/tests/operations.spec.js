@@ -48,7 +48,7 @@ test('clicking a workspace shows its record, sessions and the end of setup.log',
   await expect(view).toContainText('The made one');
   await expect(view).toContainText(dir('made'));
   await expect(view.getByTestId('ws-view-state')).toHaveText('active');
-  await expect(view).toContainText('me on ');
+  await expect(view).toContainText('you on ');
   await expect(view.getByTestId('ws-repo-api')).toHaveText(/^api\s*api\s*made\s*main$/);
   await expect(view.getByTestId('setup-log')).toContainText('all set up');
   await expect(page.locator('.tab.active')).toContainText('made');

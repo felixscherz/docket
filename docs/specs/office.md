@@ -52,7 +52,7 @@ look at, and that `watch` and `session_read` already give all it needs.
 | session in a workspace | a person at its table, who looks the same every time |
 | session in a project folder | a person at a counter labelled `folder` in the project's room |
 | `started_by` | the shirt: the bot's colour, else white |
-| `activity` | dots for `working`, `!` for `waiting`, a coffee for `idle`; `!` is yellow when `started_by` is `me` |
+| `activity` | dots for `working`, `!` for `waiting`, a coffee for `idle`; `!` is yellow when I started it |
 | state `interrupted`, `error`, `handed_over` | `Z`, `X`, `>_` |
 
 Guidance: a room is dimmed when none of its sessions works or waits; the laptop's lid is coloured by harness; boxes on a table mean it

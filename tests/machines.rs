@@ -177,8 +177,9 @@ fn work_on_another_machine_through_names_and_on() {
         show.contains(&id) && show.contains("workspace fix@server"),
         "{show}"
     );
-    // I am me there too.
-    assert!(show.contains("started by  me\n"), "{show}");
+    // A link without a person is the owner's there.
+    let by = format!("started by  {}@server\n", common::me());
+    assert!(show.contains(&by), "{show}");
 
     let sent = laptop.dk(&["send", "bot:po@server", "hello"]);
     assert!(
@@ -257,7 +258,7 @@ fn what_does_not_reach_another_machine() {
     );
 
     // A request cannot stop the other daemon, be passed on, or say where it comes from.
-    for op in ["stop", "link"] {
+    for op in ["stop", "link", "person_ls"] {
         let r = raw(&laptop, json!({"op": op, "on": "server"}));
         assert_eq!(r[0]["error"], "another machine cannot do this", "{r:?}");
     }
@@ -515,14 +516,14 @@ fn links_that_are_refused() {
             "echo Welcome",
             &format!("docket-link {}", hello(99, true))
         ),
-        "old has link version 99, this docket 1; update docket on laptop"
+        "old has link version 99, this docket 2; update docket on laptop"
     );
     assert_eq!(
         answer("older", "", &format!("docket-link {}", hello(0, true))),
-        "old has link version 0, this docket 1; update docket on old"
+        "old has link version 0, this docket 2; update docket on old"
     );
     assert_eq!(
-        answer("installed", "", &format!("docket-link {}", hello(1, false))),
+        answer("installed", "", &format!("docket-link {}", hello(2, false))),
         "a development docket and an installed one do not link"
     );
     assert!(answer(

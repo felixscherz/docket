@@ -76,7 +76,7 @@ fn launcher_gets_exactly_the_variables_in_the_space_folder() {
         format!("DOCKET_PROJECT_DIR={}", p.display()),
         format!("DOCKET_SESSION={id}"),
         format!("DOCKET_SOCKET={}", e.root().join("state/dk.sock").display()),
-        "DOCKET_STARTED_BY=me".to_string(),
+        format!("DOCKET_STARTED_BY={}", common::me()),
     ];
     assert_eq!(env, want);
     let cwd = std::fs::read_to_string(e.root().join(format!("launcher-cwd-{id}"))).unwrap();
@@ -84,7 +84,7 @@ fn launcher_gets_exactly_the_variables_in_the_space_folder() {
     let r = e.record(&w, &id);
     assert_eq!(r["state"].as_str(), Some("active"));
     assert_eq!(r["harness"].as_str(), Some("fake"));
-    assert_eq!(r["started_by"].as_str(), Some("me"));
+    assert_eq!(r["started_by"].as_str(), Some(common::me().as_str()));
     assert!(r["acp_session_id"].as_str().unwrap().starts_with("fake-"));
     assert_eq!(
         r["launcher"]["acp"][0].as_str(),
@@ -133,7 +133,7 @@ fn send_read_wait_and_the_log() {
         ls.stdout.contains("active")
             && ls.stdout.contains("idle")
             && ls.stdout.contains("fake")
-            && ls.stdout.contains("me"),
+            && ls.stdout.contains(&common::me()),
         "{}",
         ls.stdout
     );
@@ -416,7 +416,7 @@ fn started_by_follows_the_caller() {
     assert!(launcher_env(&e, &id).contains(&"DOCKET_STARTED_BY=bot:po".to_string()));
     let out = e.dk_env(
         &p,
-        &[("DOCKET_BOT_ID", "rev"), ("DOCKET_STARTED_BY", "me")],
+        &[("DOCKET_BOT_ID", "rev"), ("DOCKET_STARTED_BY", "user:anna")],
         &["session", "new", "w"],
     );
     out.ok();

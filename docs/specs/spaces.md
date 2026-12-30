@@ -82,7 +82,8 @@ and [`spikes/ahp.md`](../spikes/ahp.md). They explain why; this spec says what t
 - **Harness**: the name of a launcher, such as `claude` or `opencode`.
 - **Launcher**: the command that starts an ACP agent for a session.
 - **Main session**: the one session of a bot that is its main chat.
-- **started_by**: who started a session or created a workspace: `me` or `bot:<name>`. It never changes.
+- **started_by**: who started a session or created a workspace: `user:<name>` or `bot:<name>`. It never changes.
+- **for**: the person something is done for, or nobody ([identities.md](identities.md)).
 - **Inventory**: the paths and globs in the user configuration where docket finds bots and projects.
 
 ### Names and IDs (NORMATIVE)
@@ -343,7 +344,7 @@ Later specs add rows; a label, once printed, keeps its meaning.
   | `DOCKET_PROJECT_DIR` | the project's folder; for a bot, its project's folder, unset without one or when its project is not found (logged as a warning) |
   | `DOCKET_HARNESS` | the session's harness |
   | `DOCKET_SESSION` | the session's docket ID |
-  | `DOCKET_STARTED_BY` | `me` or `bot:<name>` |
+  | `DOCKET_STARTED_BY` | `user:<name>` or `bot:<name>` |
   | `DOCKET_BOT_ID` | the bot's name, for a session in a bot; unset otherwise |
   | `DOCKET_PORT_OFFSET` | the workspace's port offset; unset in a bot |
   | `DOCKET_NOTE` | the file with the note for bots, only for the ACP launcher of a session in a bot ([awareness.md](awareness.md)) |
@@ -362,7 +363,7 @@ Guidance: a launcher that needs arguments built from the space is a script that 
 ### Who calls `dk` (NORMATIVE)
 
 The caller of `dk` is `bot:<DOCKET_BOT_ID>` when `DOCKET_BOT_ID` is set, else the value of `DOCKET_STARTED_BY`
-when that is set, else `me`. So an agent in a session a bot started acts for that bot,
+when that is set, else the person in `DOCKET_FOR`, else the owner of the docket ([identities.md](identities.md)). So an agent in a session a bot started acts for that bot,
 and sessions it starts are the bot's too. That is what `created_by` and `started_by` record. docket does not verify it.
 
 ### Sessions (NORMATIVE)
@@ -549,18 +550,18 @@ Events: `workspace.created`, `workspace.deleted`, `workspace.error`, `bot.added`
 - Every event is handed to `dk serve`, which runs the handlers; a short command such as `dk notify` returns
   once `dk serve` has the event.
 - `[[on]]` handlers have `event` (a name or a prefix such as `session.*`), `run` (a shell command) and optionally
-  `started_by` (`"me"` or `"bot:<name>"`, matched against the event's session; a handler with `started_by` never
-  matches an event whose `session` is `null`). They are read from the user
+  `started_by` (`"user:<name>"`, `"bot:<name>"` or a list of them, matched against the event's session; a handler with
+  `started_by` never matches an event whose `session` is `null`). They are read from the user
   configuration, the project's `docket.toml` (for events in that project's workspaces) and the bot's `bot.toml`
   (for events in that bot, for events of sessions that bot started, wherever they run, and for events of
   workspaces it created). Each runs through `sh -c` in the space's folder (the home folder when `space` is `null`
   or the folder no longer exists), with the event JSON on
   stdin and `DOCKET_EVENT` set to the event's name and no other `DOCKET_*` identity variable, so `dk` run by a
-  handler acts as me; asynchronously; it is killed after 10 seconds, and failures are written to
+  handler acts as the owner, for nobody (`DOCKET_FOR` is empty); asynchronously; it is killed after 10 seconds, and failures are written to
   `serve.log`, not retried.
 - **Notifications are handlers.** docket has no other notification mechanism. The first `dk` command that writes the
   user configuration file, when it does not exist, writes, on macOS, handlers that show a notification (`osascript`) for `session.waiting` and
-  `session.done` with `started_by = "me"`, and for every `notify`. When docket's Mac app runs, it shows them instead
+  `session.done` with the owner in `started_by`, and for every `notify`. When docket's Mac app runs, it shows them instead
   ([app.md](app.md), "Notifications"). I change or remove them like any handler.
 
 ### Deleting a workspace (NORMATIVE)
@@ -681,6 +682,9 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-30, with [identities.md](identities.md): people have names, and `me` is gone; `[machine] owner`, `[people]` and
+  `dk person`; `for` in records and events, `--for`; one or more names in `started_by` of handlers; terminals have `DOCKET_STARTED_BY`,
+  and terminals, setups, hooks and handlers `DOCKET_FOR`.
 - 2026-12-29, with [machines.md](machines.md): `[machine]` and `[machines]`, `dk machine`, and `--on` and `@<machine>` for
   what is on another machine.
 - 2026-12-27, with [follow.md](follow.md): `--follow`; `followed_by` in `dk session show`.

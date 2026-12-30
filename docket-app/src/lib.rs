@@ -232,6 +232,7 @@ pub fn busy() -> Result<Vec<String>> {
         space: None,
         project: None,
         all: false,
+        r#for: None,
     })?;
     let mut out = Vec::new();
     for group in list.as_array().into_iter().flatten() {

@@ -172,7 +172,7 @@ pub fn describe(ev: &Value) -> Note {
             Kind::Own,
             data["from"]
                 .as_str()
-                .filter(|f| *f != "me")
+                .filter(|f| !f.starts_with("user:"))
                 .unwrap_or("notify")
                 .into(),
             line(data["text"].as_str().unwrap_or("")),

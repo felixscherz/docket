@@ -124,7 +124,7 @@ A new streaming operation on the socket, and a CLI command over it.
 
 - `GET /` and the page's files: the page, embedded in the binary at compile time.
 - `POST /api/op`: the body is one core request without `ctx`, such as `{"op": "session_ls"}`. `dk-web` adds `ctx`
-  with `caller` `"me"`, `cwd` the home folder, and `session` and `dir` `null`, sends it to `dk serve`, and returns
+  without a `caller`, which is the docket's owner, `cwd` the home folder, and `session` and `dir` `null`, sends it to `dk serve`, and returns
   its response unchanged (`{"ok": true, "data": …, "exit": …}` or `{"ok": false, "error": "…"}`) with status 200.
   When `dk serve` is not reachable, it returns status 503 with
   `{"ok": false, "error": "dk serve is not running; start it with dk serve"}`.
@@ -324,7 +324,7 @@ The spikes' operations
   `dk watch` exits 0 when `dk serve` stops.
 - The bridge: Rust tests against a running `dk-web` and `dk serve` with the fake agent: no cookie gives 401, a wrong
   `Host` gives 403, a foreign `Origin` on the WebSocket gives 403, `/?token=` sets the cookie, `/api/op` passes a
-  request through with `caller` `me` (a session it starts has `started_by` `me`), `/api/op` gives 503 when `dk serve`
+  request through as the owner (a session it starts has the owner in `started_by`), `/api/op` gives 503 when `dk serve`
   is down, and a WebSocket `attach` relays replay and live updates.
 - The page: Playwright tests against `dk-web` and `dk serve` with the fake agent, in their own CI job, in Chromium
   and in WebKit, the Mac app's engine:
@@ -354,6 +354,9 @@ None for this build.
 
 ## Changes
 
+- 2026-12-30, with [identities.md](identities.md): the snapshot has `you`, `people`, `mistakes` and `for`; on a shared docket
+  the page names the others and their work, and a machine's section has the switch "Mine" or "Everyone's"; a banner names
+  what has to change in the configuration.
 - 2026-12-29, with [machines.md](machines.md): a section per linked machine in the sidebar, and `machines` in `watch`; a
   request may name another machine with `on`, which `dk-web` passes on, also from `/api/icon?…&on=<machine>`. A chat keeps
   what it showed until its session answers again.

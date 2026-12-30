@@ -26,7 +26,7 @@ pub fn changed() {
 }
 
 pub fn session_json(r: &SessionRecord) -> Value {
-    json!({"id": r.id, "harness": r.harness, "started_by": r.started_by, "state": r.state})
+    json!({"id": r.id, "harness": r.harness, "started_by": r.started_by, "for": r.whom, "state": r.state})
 }
 
 /// Does a handler's `event` (a name, or a prefix such as `session.*`) match?
@@ -101,17 +101,34 @@ fn handlers_for(
     out
 }
 
-/// Emit an event: hand it to its handlers, each run asynchronously and killed after 10 seconds.
+/// Emit an event: hand it to its handlers, each run asynchronously and killed after 10 seconds. It is for whom its
+/// session or else its workspace is.
 pub fn emit(event: &str, space: Option<&Space>, session: Option<&SessionRecord>, data: Value) {
-    let created_by = space.and_then(|s| s.created_by());
-    emit_as(event, space, created_by, session, data)
+    let whom = match session {
+        Some(r) => r.whom.clone(),
+        None => space.and_then(|s| s.whom()),
+    };
+    emit_for(whom, event, space, session, data)
 }
 
-/// `emit`, with the workspace's creator given (for a workspace whose files are gone).
+/// `emit`, for whom the turn or the caller it is about is.
+pub fn emit_for(
+    whom: Option<String>,
+    event: &str,
+    space: Option<&Space>,
+    session: Option<&SessionRecord>,
+    data: Value,
+) {
+    let created_by = space.and_then(|s| s.created_by());
+    emit_as(event, space, created_by, whom, session, data)
+}
+
+/// `emit_for`, with the workspace's creator given (for a workspace whose files are gone).
 pub fn emit_as(
     event: &str,
     space: Option<&Space>,
     created_by: Option<String>,
+    whom: Option<String>,
     session: Option<&SessionRecord>,
     data: Value,
 ) {
@@ -125,6 +142,7 @@ pub fn emit_as(
         "time": paths::now_rfc3339(),
         "space": space_json,
         "session": session.map(session_json),
+        "for": whom,
         "data": data,
     });
     let _ = bus().send(json!({"type": "event", "event": ev.clone()}));
@@ -138,7 +156,7 @@ pub fn emit_as(
         }
         if let Some(want) = &h.started_by {
             match session {
-                Some(r) if &r.started_by == want => {}
+                Some(r) if want.contains(&r.started_by) => {}
                 _ => continue,
             }
         }
@@ -167,6 +185,8 @@ async fn run_handler(h: &Handler, event: &str, ev: &Value, cwd: &std::path::Path
     for v in crate::names::IDENTITY_VARS {
         cmd.env_remove(v);
     }
+    // What a handler asks for is for nobody in particular.
+    cmd.env(crate::names::FOR_VAR, "");
     let mut child = cmd.spawn()?;
     let pgid = child.id().unwrap_or(0) as i32;
     if let Some(mut stdin) = child.stdin.take() {
@@ -240,7 +260,8 @@ pub async fn run_hook(space: &Space, hook: &Hook) -> Result<()> {
     for v in crate::names::IDENTITY_VARS {
         cmd.env_remove(v);
     }
-    cmd.envs(space.env());
+    cmd.envs(space.env())
+        .env(crate::names::FOR_VAR, space.whom().unwrap_or_default());
     let mut child = cmd.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin

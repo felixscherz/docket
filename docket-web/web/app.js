@@ -93,13 +93,13 @@ const PLACE = /^((?:project|ws|term):)?([a-z0-9][a-z0-9._-]*)\|/;
 const machineOf = (key) => PLACE.exec(key || '')?.[2] || null;
 const plain = (key) => (key || '').replace(PLACE, '$1');
 const onMachine = (x, m) => (m && x ? `${m}|${x}` : x);
-// An address as machine `m` writes it, as this page does: `me`, a bot or a session's ID.
+// An address as machine `m` writes it, as this page does: a person, a bot or a session's ID.
 function here(address, m) {
-  if (!address || address === 'me') return address;
+  if (!address) return address;
   const i = address.lastIndexOf('@');
   const [name, at] = i > 0 ? [address.slice(0, i), address.slice(i + 1)] : [address, m];
   if (!at || at === OWN) return name;
-  return name.startsWith('bot:') ? `${name}@${at}` : onMachine(name, at);
+  return /^(bot|user):/.test(name) ? `${name}@${at}` : onMachine(name, at);
 }
 const botAt = (b) => (b.machine ? `${b.name}@${b.machine}` : b.name);
 
@@ -131,16 +131,27 @@ function made({ op: name, on }, r) {
 // A machine's snapshot with the machine in it: `m` is null for this one, and `away` says that it is an old one.
 function placed(snap, m, away) {
   if (!snap) return null;
-  const it = (x) => ({ ...x, id: onMachine(x.id, m), machine: m, away });
+  // On a shared docket, `other` is the name of the person something is for when that is not me, and `mine` says that it
+  // is for me or for everyone (docs/specs/identities.md).
+  const people = snap.people || [];
+  const shared = people.length > 1;
+  const known = (name) => people.find((p) => p.name === name);
+  const whose = (x) => {
+    const other = shared && x.for && x.for !== snap.you;
+    return { other: other ? known(x.for)?.shown || x.for : null, mine: !other || !known(x.for) };
+  };
+  const it = (x) => ({ ...x, ...whose(x), id: onMachine(x.id, m), machine: m, away });
   const session = (x) => ({ ...it(x), started_by: here(x.started_by, m) });
   const held = (x) => ({ sessions: x.sessions?.map(session), terminals: x.terminals?.map(it) });
   return {
     ...snap,
+    shared,
+    people: people.map((p) => ({ address: here(`user:${p.name}`, m), shown: p.shown, me: p.name === snap.you })),
     bots: snap.bots.map((b) => ({ ...b, ...held(b), machine: m, away, path: onMachine(b.path, m), main: onMachine(b.main, m) })),
     found_bots: snap.found_bots?.map((b) => ({ ...b, path: onMachine(b.path, m) })),
     projects: snap.projects.map((p) => ({
       ...p, ...held(p), machine: m, away, path: onMachine(p.path, m),
-      workspaces: p.workspaces.map((w) => ({ ...w, ...held(w), created_by: here(w.created_by, m) })),
+      workspaces: p.workspaces.map((w) => ({ ...w, ...whose(w), ...held(w), created_by: here(w.created_by, m) })),
     })),
   };
 }
@@ -272,11 +283,21 @@ function Icon({ owner, size, title }) {
   </span>`;
 }
 
+// Who somebody is, in words: a person by the name they have on their docket, a bot or a session by its address.
+const isMe = (snap, address) => !!snap?.people?.some((p) => p.me && p.address === address);
+function called(snap, address) {
+  if (!address?.startsWith('user:')) return address;
+  const p = snap?.people?.find((x) => x.address === address);
+  return p?.me ? 'you' : p?.shown || address.slice(5);
+}
+// The same, with whom it is for when that is somebody else.
+const calledFor = (snap, address, x) => [called(snap, address), x.other && x.other !== called(snap, address) && `for ${x.other}`].filter(Boolean).join(' ');
+
 // Who created or started something: a bot's icon, or the text.
 function By({ who }) {
   const snap = useContext(Snap);
   const bot = who?.startsWith('bot:') && findBot(snap, who.slice(4));
-  return bot ? html`<${Icon} owner=${botOwner(bot)} size=${13} title=${who} />` : who;
+  return bot ? html`<${Icon} owner=${botOwner(bot)} size=${13} title=${who} />` : called(snap, who);
 }
 
 function StateTag({ state }) {
@@ -443,6 +464,7 @@ function App() {
   // Everything on every machine. What is on another one names it, so nothing is mixed up.
   const snap = useMemo(() => own && {
     bots: sections.flatMap((x) => x.snap?.bots || []), projects: sections.flatMap((x) => x.snap?.projects || []),
+    people: sections.flatMap((x) => x.snap?.people || []),
   }, [sections]);
   const sessions = useMemo(() => indexSessions(snap), [snap]);
   const terminals = useMemo(() => indexTerminals(snap), [snap]);
@@ -581,7 +603,8 @@ function App() {
     <div class="layout">
       <div class="banner" data-testid="banner">${banner}${appNotices.map((t, i) => html`
         <div class="app-notice" data-testid="app-notice">${t}
-          <span class="x" title="Dismiss" onClick=${() => setAppNotices((n) => n.filter((_, j) => j !== i))}>×</span></div>`)}</div>
+          <span class="x" title="Dismiss" onClick=${() => setAppNotices((n) => n.filter((_, j) => j !== i))}>×</span></div>`)}${(own?.mistakes || []).map((t) => html`
+        <div class="app-notice" data-testid="mistake">${t}</div>`)}</div>
       <${Sidebar} sections=${own ? sections : null} active=${active} open=${open} close=${close} needsCount=${needsCount} up=${up} />
       <div class="main">
         <div class="tabs" ref=${tabBar}>
@@ -718,9 +741,22 @@ function GoTo({ snap, spaces, go }) {
 
 // ---------- sidebar ----------
 
-function loadFolded() {
-  try { const v = JSON.parse(localStorage.getItem('dk-folded') || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+function loadNames(key) {
+  try { const v = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 }
+
+// What is on a shared machine for me or for everyone. A workspace of somebody else stays while a session in it is mine.
+const onlyMine = (snap) => {
+  const mine = (x) => x.mine;
+  return {
+    ...snap,
+    bots: snap.bots.map((b) => ({ ...b, sessions: b.sessions?.filter((s) => s.main || s.mine), terminals: b.terminals?.filter(mine) })),
+    projects: snap.projects.map((p) => ({
+      ...p, sessions: p.sessions?.filter(mine), terminals: p.terminals?.filter(mine),
+      workspaces: p.workspaces.filter((w) => w.mine || w.sessions.some(mine) || w.terminals?.some(mine)),
+    })),
+  };
+};
 
 const clock = (t) => {
   const d = new Date(t);
@@ -729,8 +765,15 @@ const clock = (t) => {
 };
 
 function Sidebar({ sections, active, open, close, needsCount, up }) {
-  const [folded, setFolded] = useState(loadFolded);
+  const [folded, setFolded] = useState(() => loadNames('dk-folded'));
   useEffect(() => { localStorage.setItem('dk-folded', JSON.stringify(folded)); }, [folded]);
+  const [filtered, setFiltered] = useState(() => loadNames('dk-mine')); // the machines where I see only what is mine
+  // Saved with the click: an effect runs after the page is drawn, and a reload can come before it.
+  const showOnly = (name, on) => {
+    const next = [...filtered.filter((n) => n !== name), ...(on ? [name] : [])];
+    localStorage.setItem('dk-mine', JSON.stringify(next));
+    setFiltered(next);
+  };
   if (!sections) return html`<div class="side"><div class="row meta">Connecting…</div></div>`;
   const several = sections.length > 1;
   return html`
@@ -743,7 +786,12 @@ function Sidebar({ sections, active, open, close, needsCount, up }) {
         <span class="name">Office</span>
       </div>
       ${sections.map((x) => {
-        const work = html`<${Work} snap=${x.snap} machine=${x.machine || null} active=${active} open=${x.away ? () => {} : open}
+        const only = !!x.snap?.shared && filtered.includes(x.name);
+        const pick = (label, on) => html`<button class="mini" aria-pressed=${only === on}
+          onClick=${() => showOnly(x.name, on)}>${label}</button>`;
+        const work = html`${x.snap?.shared && html`<div class="whose" role="group" aria-label="Whose work" data-testid="whose">
+            ${pick('Mine', true)}${pick('Everyone’s', false)}</div>`}
+          <${Work} snap=${only ? onlyMine(x.snap) : x.snap} machine=${x.machine || null} active=${active} open=${x.away ? () => {} : open}
           close=${close} up=${up && !x.away} />`;
         // Alone, this machine needs no heading.
         if (!several) return html`<div key=${x.machine || ''}>${work}</div>`;
@@ -813,6 +861,7 @@ function Work({ snap, machine, active, open, close, up }) {
                 ${w.state !== 'active' && html`<span class=${`meta ws-state ${w.state}`} data-testid="ws-state"
                     title=${WS_STATE_TITLE[w.state] || ''}>${w.state.replace('_', ' ')}</span>`}
                 ${w.created_by?.startsWith('bot:') && html`<span class="meta"><${By} who=${w.created_by} /></span>`}
+                ${w.other && html`<span class="meta" data-testid="for">${w.other}</span>`}
                 ${startsIn(w.state) && html`<span class="acts"><${TermButton} req=${{ space: w.slug, project: p.path }} up=${up} open=${open} />
                   <button class="mini" disabled=${!up} title="New session"
                     onClick=${(e) => { e.stopPropagation(); setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`); }}>+</button></span>`}
@@ -827,6 +876,7 @@ function Work({ snap, machine, active, open, close, up }) {
 }
 
 function SessionRow({ s, cls, active, open, close, up, label }) {
+  const snap = useContext(Snap);
   const [busy, setBusy] = useState(false);
   const done = async (e) => {
     e.stopPropagation();
@@ -837,11 +887,11 @@ function SessionRow({ s, cls, active, open, close, up, label }) {
   };
   return html`
     <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}
-        title=${`${s.harness}${s.model ? ` · ${modelName(s.model)}` : ''} · started by ${s.started_by}\n${(s.launcher || []).join(' ')}`}>
+        title=${`${s.harness}${s.model ? ` · ${modelName(s.model)}` : ''} · started by ${calledFor(snap, s.started_by, s)}\n${(s.launcher || []).join(' ')}`}>
       <${Activity} activity=${s.activity} />
       <span class="name">${label || s.handle}</span>
       <${StateTag} state=${s.state} />
-      <span class="meta">${s.harness} · <${By} who=${s.started_by} /></span>
+      <span class="meta">${s.harness} · <${By} who=${s.started_by} />${s.other && s.other !== called(snap, s.started_by) && html` <span data-testid="for">for ${s.other}</span>`}</span>
       ${canFinish(s) && html`<span class="acts"><button class="mini" disabled=${!up || busy} title="Done: end this session"
           onClick=${done} data-testid="session-done">✓</button></span>`}
     </div>`;
@@ -1454,7 +1504,7 @@ function WorkspaceView({ project, slug, up, visible, active, open, close }) {
           <tr><th>Title</th><td>${rec.title}</td></tr>
           <tr><th>State</th><td data-testid="ws-view-state" title=${WS_STATE_TITLE[state] || ''}>${(state || '').replace('_', ' ')}</td></tr>
           <tr><th>Folder</th><td><code>${info.dir}</code></td></tr>
-          <tr><th>Created by</th><td><${By} who=${here(rec.created_by, machineOf(project))} /> on ${new Date(rec.created).toLocaleString()}</td></tr>
+          <tr><th>Created by</th><td><${By} who=${here(rec.created_by, machineOf(project))} />${w?.other && ` for ${w.other}`} on ${new Date(rec.created).toLocaleString()}</td></tr>
         </table>
         <h3>Repositories</h3>
         <table class="list">
@@ -1531,13 +1581,13 @@ function Needs({ needs, notices, open, dismiss, off, gone, forget }) {
       ${needs.map((s) => html`
         <div class=${`entry ${s.away ? 'away' : ''}`} onClick=${() => !s.away && open(s.id)} key=${s.id} data-testid="needs-entry">
           <${Icon} owner=${s.owner} size=${28} />
-          <div class="body"><div class="where"><${Machine} name=${s.machine} /> ${s.title} · ${s.harness}${s.started_by?.startsWith('bot:') ? ` · started by ${s.started_by}` : ''}</div>
+          <div class="body"><div class="where"><${Machine} name=${s.machine} /> ${s.title} · ${s.harness}${s.started_by?.startsWith('bot:') ? ` · started by ${s.started_by}` : ''}${s.other ? ` · for ${s.other}` : ''}</div>
           <div class="what">${requestSummary(s.request)}</div></div>
         </div>`)}
       ${notices.map((n) => html`
         <div class="entry" key=${n.key} data-key=${n.key} tabindex="-1" data-testid="notice">
           <${Icon} owner=${ownerOf(n.space, n.machine)} size=${28} />
-          <div class="body"><div class="where"><${Machine} name=${n.machine} /> ${n.from || 'notify'}${n.space ? ` · ${n.space.name}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
+          <div class="body"><div class="where"><${Machine} name=${n.machine} /> ${n.from ? called(snap, n.from) : 'notify'}${n.space ? ` · ${n.space.name}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
           <div class="what">${n.text}</div></div>
           <button class="mini" onClick=${() => dismiss(n)}>Dismiss</button>
         </div>`)}
@@ -1651,7 +1701,7 @@ function OfficeTalk({ picked, snap, info, up, open, close }) {
   if (picked.kind === 'person') {
     if (!info) return null;
     return box(info.where.join(' › '),
-      [info.state === 'active' ? info.activity : info.state.replace('_', ' '), info.harness, modelName(info.model), `started by ${info.started_by}`],
+      [info.state === 'active' ? info.activity : info.state.replace('_', ' '), info.harness, modelName(info.model), `started by ${calledFor(snap, info.started_by, info)}`],
       html`<${OfficeWords} info=${info} up=${up} />`, go(info.id, 'Open chat'));
   }
   if (picked.kind === 'bot') {
@@ -1666,7 +1716,7 @@ function OfficeTalk({ picked, snap, info, up, open, close }) {
   const p = findProject(snap, project);
   const w = p?.workspaces.find((x) => x.slug === slug);
   return w && box(`${p.name} › ${slug}`,
-    [w.title !== slug && w.title, w.state.replace('_', ' '), `created by ${w.created_by}`, `${w.sessions.length} at the table`, Object.keys(w.repos || {}).join(', ')],
+    [w.title !== slug && w.title, w.state.replace('_', ' '), `created by ${calledFor(snap, w.created_by, w)}`, `${w.sessions.length} at the table`, Object.keys(w.repos || {}).join(', ')],
     null, go(picked.id, 'Open workspace'));
 }
 
@@ -1800,12 +1850,12 @@ function changes(t) {
 }
 
 // A prompt as a chat item. A message (docs/specs/messages.md) says so beside its text: `m` is the line the core sent, with
-// `from` and `reply_to`. Its first line is the header then, unless it is mine without a reply address; a text of mine that
-// only looks like a header stays text.
+// `from` and `reply_to`. Its first line is the header then, unless a person wrote it without a reply address; a text of
+// theirs that only looks like a header stays text.
 function userItem(text, m) {
-  const it = { kind: 'user', text, message: m.message_id };
-  if (!m.message_id || (m.from === 'me' && !m.reply_to)) return it;
-  return { ...it, text: text.slice(text.indexOf('\n') + 1), from: m.from, replyTo: m.reply_to };
+  const it = { kind: 'user', text, message: m.message_id, from: m.from, replyTo: m.reply_to };
+  const plainly = !m.message_id || (m.from?.startsWith('user:') && !m.reply_to) || !text.startsWith('[docket: message from');
+  return plainly ? it : { ...it, text: text.slice(text.indexOf('\n') + 1) };
 }
 
 // Fold one ACP session/update into the chat's items; `m` is the core's line it came in.
@@ -1900,6 +1950,7 @@ function Markdown({ text }) {
 }
 
 function Chat({ id, info, aim, up, away, close, doneTick, doneData }) {
+  const snap = useContext(Snap);
   const [items, setItems] = useState([]);
   const [commands, setCommands] = useState([]);
   const [pick, setPick] = useState(0);
@@ -2089,7 +2140,7 @@ function Chat({ id, info, aim, up, away, close, doneTick, doneData }) {
         <button class="primary" disabled=${!canSend || !text.trim()} onClick=${send} data-testid="send">Send</button>
       </div>
       <div class="info" data-testid="chat-info" title=${(info?.launcher || []).join(' ')}>${info
-        ? html`<b>${info.harness}</b>${info.model ? html` · <b data-testid="chat-model">${modelName(info.model)}</b>` : ''} · started by ${info.started_by}`
+        ? html`<b>${info.harness}</b>${info.model ? html` · <b data-testid="chat-model">${modelName(info.model)}</b>` : ''} · started by ${calledFor(snap, info.started_by, info)}`
         : ''}
         ${canFinish(info) && html`<button class="mini done" disabled=${!up || finishing} title="End this session; it leaves the sidebar"
             onClick=${markDone} data-testid="done">Done</button>`}</div>
@@ -2102,6 +2153,7 @@ function MessageHead({ from, replyTo, machine }) {
   const snap = useContext(Snap);
   const who = (address) => {
     const a = here(address, machine);
+    if (a.startsWith('user:')) return called(snap, a);
     const id = a.startsWith('bot:') ? findBot(snap, a.slice(4))?.main : a;
     const s = sessions[id];
     const label = a.startsWith('bot:') || !s ? (machineOf(a) ? `${plain(a)}@${machineOf(a)}` : a) : s.title;
@@ -2111,9 +2163,13 @@ function MessageHead({ from, replyTo, machine }) {
 }
 
 function Item({ it, sessionId, up, patch, tools }) {
+  const snap = useContext(Snap);
   switch (it.kind) {
-    case 'user':
-      return html`<div class="msg user" data-testid="user-msg">${it.from && html`<${MessageHead} from=${it.from} replyTo=${it.replyTo} machine=${machineOf(sessionId)} />`}${it.text}${it.queued && html`<span class="tag" data-testid="queued">queued</span>`}${it.other && !it.from && html`<span class="tag">another client</span>`}</div>`;
+    case 'user': {
+      // What I wrote needs no name.
+      const head = it.from && (it.replyTo || !isMe(snap, here(it.from, machineOf(sessionId))));
+      return html`<div class="msg user" data-testid="user-msg">${head && html`<${MessageHead} from=${it.from} replyTo=${it.replyTo} machine=${machineOf(sessionId)} />`}${it.text}${it.queued && html`<span class="tag" data-testid="queued">queued</span>`}${it.other && !head && html`<span class="tag">another client</span>`}</div>`;
+    }
     case 'agent': return html`<${Markdown} text=${it.text} />`;
     case 'thought': return html`<details class="msg thought"><summary>Thinking</summary>${it.text}</details>`;
     case 'tool': {
@@ -2138,6 +2194,7 @@ function Item({ it, sessionId, up, patch, tools }) {
 }
 
 function RequestCard({ it, tool, sessionId, up, patch }) {
+  const snap = useContext(Snap);
   const [fields, setFields] = useState({});
   const card = useRef(null);
   const isPermission = it.method === 'session/request_permission';
@@ -2152,7 +2209,7 @@ function RequestCard({ it, tool, sessionId, up, patch }) {
   if (it.status !== 'open') {
     return html`<div class="card closed" ref=${card} tabindex="-1" data-testid="request-closed">
       <div>${requestSummary(it)}</div>
-      <div data-testid="resolved-by">${it.status === 'answered' ? 'answered' : `answered by ${it.by}`}</div>
+      <div data-testid="resolved-by">${it.status === 'answered' ? 'answered' : `answered by ${called(snap, here(it.by, machineOf(sessionId)))}`}</div>
     </div>`;
   }
   const disabled = !up || it.sending;

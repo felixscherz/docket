@@ -222,7 +222,7 @@ fn ws_new_creates_worktrees_on_branch_and_records_bases() {
     assert_eq!(t["id"].as_str().unwrap().len(), 12);
     assert_eq!(t["project"].as_str(), Some(p.to_str().unwrap()));
     assert_eq!(t["title"].as_str(), Some("Feature"));
-    assert_eq!(t["created_by"].as_str(), Some("me"));
+    assert_eq!(t["created_by"].as_str(), Some(common::me().as_str()));
     assert_eq!(t["port_offset"].as_integer(), Some(100));
     let api = &t["repos"]["api"];
     assert_eq!(api["clone"].as_str(), Some(clone.to_str().unwrap()));

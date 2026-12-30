@@ -57,11 +57,11 @@ impl Docket {
             // As the default configuration has them.
             format!("[[on]]\nevent = \"{event}\"\n{by}run = \"dk __notify\"\n")
         };
-        let mine = "started_by = \"me\"\n";
+        let mine = "started_by = \"user:felix\"\n";
         std::fs::write(
             root.join("config/config.toml"),
             format!(
-                "bots = []\nprojects = []\nharness = \"fake\"\n{}{}{}[launchers]\nfake = {{ acp = [\"{}\"] }}\n",
+                "bots = []\nprojects = []\nharness = \"fake\"\n[machine]\nowner = \"felix\"\n{}{}{}[launchers]\nfake = {{ acp = [\"{}\"] }}\n",
                 on("session.waiting", mine),
                 on("session.done", mine),
                 on("notify", ""),

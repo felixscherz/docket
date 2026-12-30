@@ -103,7 +103,7 @@ fn the_first_line_is_a_snapshot_of_bots_projects_and_workspaces() {
     assert_eq!(ws["slug"], "w");
     assert_eq!(ws["title"], "The W");
     assert_eq!(ws["state"], "active");
-    assert_eq!(ws["created_by"], "me");
+    assert_eq!(ws["created_by"], common::me());
     assert_eq!(
         ws["repos"],
         serde_json::json!({"api": {"checkout": "api", "branch": "w"}})
@@ -111,7 +111,7 @@ fn the_first_line_is_a_snapshot_of_bots_projects_and_workspaces() {
     let s = &ws["sessions"][0];
     assert_eq!(s["id"], id.as_str());
     assert_eq!(s["harness"], "fake");
-    assert_eq!(s["started_by"], "me");
+    assert_eq!(s["started_by"], common::me());
     assert_eq!(s["state"], "active");
     assert_eq!(s["activity"], "idle");
     assert_eq!(s["space"], "proj/w");
@@ -265,7 +265,7 @@ fn the_snapshot_gives_each_available_project_its_sessions() {
     let s = &pr["sessions"][0];
     assert_eq!(s["space"], "project:proj");
     assert_eq!(s["harness"], "fake");
-    assert_eq!(s["started_by"], "me");
+    assert_eq!(s["started_by"], common::me());
     assert!(s.get("request").is_some() && s.get("activity").is_some());
     // An unavailable project has none, even with a session still running there.
     let gid = Env::id(&e.dk(&["session", "new", "project:gone"]));

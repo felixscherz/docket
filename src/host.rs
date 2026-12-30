@@ -6,6 +6,7 @@ use crate::config::{self, Launcher};
 use crate::events::{self, session_json};
 use crate::messages::{self, Draft, Message, Outcome};
 use crate::paths;
+use crate::people::Asker;
 use crate::space::{self, lock, Kind, SessionRecord, Space};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
@@ -34,7 +35,7 @@ pub enum Push {
     UserPrompt {
         origin: Option<u64>,
         blocks: Value,
-        /// A message's ID, sender and reply address; null for a prompt from an attached client.
+        /// Who sent it and whom it is for; for a message also its ID and reply address.
         meta: Value,
     },
     /// An open permission request or question.
@@ -65,6 +66,7 @@ struct Prompt {
     seq: u64,
     blocks: Value,
     origin: Option<u64>,
+    who: Asker,
     done: Option<oneshot::Sender<PromptEnd>>,
 }
 
@@ -72,6 +74,8 @@ struct Running {
     /// Which turn it is, so what a lost turn leaves behind never touches a later one.
     turn: u64,
     done: Option<oneshot::Sender<PromptEnd>>,
+    /// Whom it is for (docs/specs/identities.md).
+    whom: Option<String>,
     /// The address that follows it (docs/specs/follow.md).
     follow: Option<String>,
     /// Whether the follower has heard that the turn waits.
@@ -81,6 +85,7 @@ struct Running {
 /// A notice on its way to a follower.
 struct Notice {
     to: String,
+    whom: Option<String>,
     text: String,
 }
 
@@ -207,6 +212,27 @@ impl Sess {
 
     pub fn subscribe_status(&self) -> watch::Receiver<Status> {
         self.status.subscribe()
+    }
+
+    /// Whom what this session asks for is for: whom its running turn is, else its last one, else the session itself.
+    pub async fn whom(&self) -> Option<String> {
+        let i = self.inner.lock().await;
+        if let Some(r) = &i.running {
+            return r.whom.clone();
+        }
+        let acp = i.record.acp_session_id.as_str();
+        read_log(&self.space.log_path(&self.id))
+            .iter()
+            .rev()
+            // A fork's log starts with its source's.
+            .find(|e| {
+                let m = &e["message"];
+                e["dir"] == "out"
+                    && m["method"] == "session/prompt"
+                    && m["params"]["sessionId"] == acp
+            })
+            .map(|e| e["for"].as_str().map(str::to_string))
+            .unwrap_or_else(|| i.record.whom.clone())
     }
 
     pub async fn record(&self) -> SessionRecord {
@@ -382,6 +408,7 @@ fn undelivered(host: &Host, space: &Space, record: &SessionRecord, deleting: boo
         messages::remove(&queue, &HashSet::from([m.id]));
         host.tell(
             m.follow,
+            m.whom.clone(),
             space,
             &record.id,
             Outcome::Undelivered(record.state.clone()),
@@ -391,7 +418,8 @@ fn undelivered(host: &Host, space: &Space, record: &SessionRecord, deleting: boo
                 "session {} is {}: a message from {} was not delivered",
                 record.id, record.state, m.from
             ));
-            events::emit(
+            events::emit_for(
+                m.whom,
                 "message.undelivered",
                 Some(space),
                 Some(record),
@@ -664,10 +692,17 @@ impl Host {
     }
 
     /// Tell the follower of a message, if it has one, what became of it.
-    fn tell(&self, follower: Option<String>, space: &Space, id: &str, outcome: Outcome) {
+    fn tell(
+        &self,
+        follower: Option<String>,
+        whom: Option<String>,
+        space: &Space,
+        id: &str,
+        outcome: Outcome,
+    ) {
         if let Some(to) = follower {
             let text = messages::notice(space, id, &outcome);
-            let _ = self.notices.send(Notice { to, text });
+            let _ = self.notices.send(Notice { to, whom, text });
         }
     }
 
@@ -677,34 +712,43 @@ impl Host {
         let Some(mut rx) = self.notices_rx.lock().unwrap().take() else {
             return;
         };
-        let mut followers: HashMap<String, mpsc::UnboundedSender<String>> = HashMap::new();
-        while let Some(Notice { to, text }) = rx.recv().await {
+        let mut followers: HashMap<String, mpsc::UnboundedSender<Notice>> = HashMap::new();
+        while let Some(notice) = rx.recv().await {
+            let to = notice.to.clone();
             let tx = followers.entry(to.clone()).or_insert_with(|| {
-                let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+                let (tx, mut rx) = mpsc::unbounded_channel::<Notice>();
                 let host = self.clone();
                 tokio::spawn(async move {
-                    while let Some(text) = rx.recv().await {
-                        if let Err(e) = host.send_notice(&to, &text).await {
+                    while let Some(Notice { whom, text, .. }) = rx.recv().await {
+                        if let Err(e) = host.send_notice(&to, whom, &text).await {
                             paths::log(&format!("a notice to {to} was dropped: {e:#}\n  {text}"));
                         }
                     }
                 });
                 tx
             });
-            let _ = tx.send(text);
+            let _ = tx.send(notice);
         }
     }
 
-    async fn send_notice(self: &Arc<Self>, to: &str, text: &str) -> Result<()> {
+    async fn send_notice(
+        self: &Arc<Self>,
+        to: &str,
+        whom: Option<String>,
+        text: &str,
+    ) -> Result<()> {
         let cfg = config::load_user()?;
-        let draft = Draft::from_docket(text.to_string());
+        let draft = Draft::from_docket(text.to_string(), whom);
         let stopping = self.shutting_down.load(Ordering::SeqCst);
         if let Some(name) = to.strip_prefix("bot:") {
             let bot = space::find_bot_space(&cfg, name)?;
             if stopping {
                 return messages::add(&bot, &messages::bot_queue(&bot), &draft.to(to));
             }
-            if let Err(e) = self.message_bot(&bot, &bot.label(), &draft).await? {
+            if let Err(e) = self
+                .message_bot(&bot, &Asker::new(bot.label(), draft.whom.clone()), &draft)
+                .await?
+            {
                 paths::log(&format!("a notice waits for {to}: {e:#}"));
             }
             return Ok(());
@@ -773,12 +817,15 @@ impl Host {
                     let log = s.log_path(&r.id);
                     if let Some(prompt) = turn_open(&read_log(&log)) {
                         log_note(&log, TURN_LOST);
+                        let whom = prompt["for"].as_str().map(str::to_string);
                         // A fork starts with a copy of its source's log, whose open turn is not its own.
                         if prompt["message"]["params"]["sessionId"] == r.acp_session_id.as_str() {
                             let follower = prompt["follow"].as_str().map(str::to_string);
-                            self.tell(follower, &s, &r.id, Outcome::Lost);
+                            let whom = whom.clone();
+                            self.tell(follower, whom, &s, &r.id, Outcome::Lost);
                         }
-                        events::emit(
+                        events::emit_for(
+                            whom,
                             "session.interrupted",
                             Some(&s),
                             Some(&r),
@@ -824,7 +871,10 @@ impl Host {
             let host = self.clone();
             tasks.spawn(async move {
                 let r = match &id {
-                    None => host.ensure_main(&space, &space.label()).await.map(|_| ()),
+                    None => host
+                        .ensure_main(&space, &Asker::new(space.label(), None))
+                        .await
+                        .map(|_| ()),
                     Some(id) => host.deliver_to_session(&space, id).await,
                 };
                 if let Err(e) = r {
@@ -1113,7 +1163,7 @@ impl Host {
             Incoming::Request { id, method, params } => {
                 if method == "session/request_permission" || method == "elicitation/create" {
                     let rid = self.next_rid.fetch_add(1, Ordering::SeqCst);
-                    let record = {
+                    let (record, whom) = {
                         let mut i = sess.inner.lock().await;
                         if i.proc.as_ref().map(|p| p.gen) != Some(gen) {
                             return;
@@ -1126,17 +1176,27 @@ impl Host {
                         });
                         if let Some(r) = i.running.as_mut().filter(|r| !r.told_waiting) {
                             r.told_waiting = true;
-                            self.tell(r.follow.clone(), &sess.space, &sess.id, Outcome::Waits);
+                            self.tell(
+                                r.follow.clone(),
+                                r.whom.clone(),
+                                &sess.space,
+                                &sess.id,
+                                Outcome::Waits,
+                            );
                         }
                         sess.publish(&i);
-                        i.record.clone()
+                        (
+                            i.record.clone(),
+                            i.running.as_ref().and_then(|r| r.whom.clone()),
+                        )
                     };
                     let _ = sess.bcast.send(Push::Request {
                         rid,
                         method: method.clone(),
                         params: params.clone(),
                     });
-                    events::emit(
+                    events::emit_for(
+                        whom,
                         "session.waiting",
                         Some(&sess.space),
                         Some(&record),
@@ -1165,9 +1225,17 @@ impl Host {
         if i.record.state == "active" || i.record.state == "starting" {
             i.record.state = "interrupted".into();
             let _ = sess.space.write_record(&i.record);
+            let mut whom = i.record.whom.clone();
             if let Some(mut r) = i.running.take() {
+                whom = r.whom.clone();
                 log_note(&sess.space.log_path(&sess.id), TURN_LOST);
-                self.tell(r.follow.take(), &sess.space, &sess.id, Outcome::Lost);
+                self.tell(
+                    r.follow.take(),
+                    r.whom.take(),
+                    &sess.space,
+                    &sess.id,
+                    Outcome::Lost,
+                );
                 if let Some(d) = r.done.take() {
                     let _ = d.send(PromptEnd::Stop("cancelled".into()));
                 }
@@ -1185,7 +1253,8 @@ impl Host {
             let record = i.record.clone();
             drop(i);
             let _ = sess.bcast.send(Push::State("interrupted".into()));
-            events::emit(
+            events::emit_for(
+                whom,
                 "session.interrupted",
                 Some(&sess.space),
                 Some(&record),
@@ -1200,7 +1269,7 @@ impl Host {
         space: &Space,
         harness: &str,
         launcher: Launcher,
-        caller: &str,
+        who: &Asker,
         forked_from: Option<String>,
     ) -> Result<SessionRecord> {
         if space.kind == Kind::Project {
@@ -1215,7 +1284,8 @@ impl Host {
             harness: harness.to_string(),
             launcher,
             acp_session_id: String::new(),
-            started_by: caller.to_string(),
+            started_by: who.by.clone(),
+            whom: who.whom.clone(),
             forked_from,
             created: paths::now_rfc3339(),
             ended: None,
@@ -1252,12 +1322,12 @@ impl Host {
         self: &Arc<Self>,
         space: &Space,
         harness: Option<&str>,
-        caller: &str,
+        who: &Asker,
     ) -> Result<String> {
         let harness = resolve_harness(space, harness)?;
         let launcher = resolve_launcher(space, &harness)?;
         let r = self
-            .new_record(space, &harness, launcher.clone(), caller, None)
+            .new_record(space, &harness, launcher.clone(), who, None)
             .await?;
         let sess = self.sess(space, &r.id)?;
         let start = async {
@@ -1444,6 +1514,7 @@ impl Host {
         sess: &Arc<Sess>,
         blocks: Value,
         origin: Option<u64>,
+        who: Asker,
         done: Option<oneshot::Sender<PromptEnd>>,
     ) -> Result<()> {
         self.ensure_running(sess).await?;
@@ -1456,6 +1527,7 @@ impl Host {
                 seq: messages::next_seq(),
                 blocks,
                 origin,
+                who,
                 done,
             });
             i.paused = false;
@@ -1507,12 +1579,12 @@ impl Host {
     pub async fn message_bot(
         self: &Arc<Self>,
         bot: &Space,
-        caller: &str,
+        who: &Asker,
         draft: &Draft,
     ) -> Result<Result<String>> {
         let _main = self.main_lock(bot).await;
         messages::add(bot, &messages::bot_queue(bot), &draft.to(&bot.label()))?;
-        Ok(self.ensure_main_locked(bot, caller).await)
+        Ok(self.ensure_main_locked(bot, who).await)
     }
 
     /// Start the next turn when none runs.
@@ -1521,7 +1593,7 @@ impl Host {
         sess: &'a Arc<Sess>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            let (conn, gen, request, turn, blocks, origin, meta, record) = {
+            let (conn, gen, request, turn, blocks, origin, meta, whom, record) = {
                 let mut i = sess.inner.lock().await;
                 if i.running.is_some() || i.stopping {
                     return;
@@ -1534,18 +1606,20 @@ impl Host {
                     (Some(p), Some((_, m))) => p.seq < m.seq,
                     (p, _) => p.is_some(),
                 };
-                let (blocks, origin, done, message) = if prompt_first {
+                let (blocks, origin, done, meta, message) = if prompt_first {
                     let p = i.queue.pop_front().expect("a prompt is first");
-                    (p.blocks, p.origin, p.done, None)
+                    let meta = json!({"from": p.who.by, "for": p.who.whom});
+                    (p.blocks, p.origin, p.done, meta, None)
                 } else {
                     let Some((queue, m)) = message else {
                         sess.publish(&i);
                         return;
                     };
                     let blocks = json!([{"type": "text", "text": m.text}]);
-                    (blocks, None, None, Some((queue, m)))
+                    let meta = m.meta();
+                    (blocks, None, None, meta, Some((queue, m)))
                 };
-                let meta = message.as_ref().map(|(_, m)| m.meta()).unwrap_or_default();
+                let whom = meta["for"].as_str().map(str::to_string);
                 // Logged here, and the message removed from its queue, before the lock is given up: whoever looks sees
                 // it waiting or started, never both or neither.
                 let request = conn.prepare(
@@ -1561,6 +1635,7 @@ impl Host {
                 i.running = Some(Running {
                     turn,
                     done,
+                    whom: whom.clone(),
                     follow,
                     told_waiting: false,
                 });
@@ -1573,6 +1648,7 @@ impl Host {
                     blocks,
                     origin,
                     meta,
+                    whom,
                     i.record.clone(),
                 )
             };
@@ -1581,7 +1657,8 @@ impl Host {
                 blocks,
                 meta,
             });
-            events::emit(
+            events::emit_for(
+                whom.clone(),
                 "session.working",
                 Some(&sess.space),
                 Some(&record),
@@ -1611,7 +1688,13 @@ impl Host {
                             Err(e) if agent_gone(e) => Outcome::Lost,
                             Err(e) => Outcome::Failed(format!("{e:#}")),
                         };
-                        host.tell(r.follow.take(), &sess.space, &sess.id, outcome);
+                        host.tell(
+                            r.follow.take(),
+                            r.whom.take(),
+                            &sess.space,
+                            &sess.id,
+                            outcome,
+                        );
                     }
                     if mine {
                         if let Err(e) = &res {
@@ -1638,7 +1721,13 @@ impl Host {
                         PromptEnd::Error(e) => json!({"error": e}),
                     };
                     if record.state == "active" {
-                        events::emit("session.done", Some(&sess.space), Some(&record), data);
+                        events::emit_for(
+                            whom,
+                            "session.done",
+                            Some(&sess.space),
+                            Some(&record),
+                            data,
+                        );
                     }
                     if let Some(d) = r.done.take() {
                         let _ = d.send(end);
@@ -1775,7 +1864,13 @@ impl Host {
         self.end_process(&sess).await;
         let mut i = sess.inner.lock().await;
         if let Some(mut r) = i.running.take() {
-            self.tell(r.follow.take(), &sess.space, id, Outcome::Stopped);
+            self.tell(
+                r.follow.take(),
+                r.whom.take(),
+                &sess.space,
+                id,
+                Outcome::Stopped,
+            );
             if let Some(d) = r.done.take() {
                 let _ = d.send(PromptEnd::Stop("cancelled".into()));
             }
@@ -1805,7 +1900,7 @@ impl Host {
         self: &Arc<Self>,
         space: &Space,
         source: &str,
-        caller: &str,
+        who: &Asker,
     ) -> Result<String> {
         check_sessions_start(space)?;
         let src = self.sess(space, source)?;
@@ -1864,7 +1959,7 @@ impl Host {
                 space,
                 &src_rec.harness,
                 src_rec.launcher.clone(),
-                caller,
+                who,
                 Some(src_rec.id.clone()),
             )
             .await?;
@@ -2109,12 +2204,12 @@ impl Host {
 
     /// Resume or start a bot's main session; returns its ID. A main session in `ended` or `error` counts as none. The
     /// messages waiting for the bot are then delivered.
-    pub async fn ensure_main(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
+    pub async fn ensure_main(self: &Arc<Self>, bot: &Space, who: &Asker) -> Result<String> {
         let _main = self.main_lock(bot).await;
-        self.ensure_main_locked(bot, caller).await
+        self.ensure_main_locked(bot, who).await
     }
 
-    async fn ensure_main_locked(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
+    async fn ensure_main_locked(self: &Arc<Self>, bot: &Space, who: &Asker) -> Result<String> {
         if let Some(id) = bot.main_session() {
             if let Ok(rec) = bot.record(&id) {
                 match rec.state.as_str() {
@@ -2147,12 +2242,12 @@ impl Host {
                 }
             }
         }
-        self.start_main(bot, caller).await
+        self.start_main(bot, who).await
     }
 
     /// Start a new main session, which delivers the messages waiting for the bot. The caller holds the main lock.
-    async fn start_main(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
-        let id = self.start_new(bot, None, caller).await?;
+    async fn start_main(self: &Arc<Self>, bot: &Space, who: &Asker) -> Result<String> {
+        let id = self.start_new(bot, None, who).await?;
         bot.set_main(&id)?;
         self.kick(&self.sess(bot, &id)?).await;
         Ok(id)
@@ -2162,11 +2257,11 @@ impl Host {
     pub async fn bot_start(
         self: &Arc<Self>,
         bot: &Space,
-        caller: &str,
+        who: &Asker,
         prompt: Option<Draft>,
     ) -> Result<String> {
         let _main = self.main_lock(bot).await;
-        let id = self.ensure_main_locked(bot, caller).await?;
+        let id = self.ensure_main_locked(bot, who).await?;
         if let Some(d) = prompt {
             let sess = self.sess(bot, &id)?;
             messages::add(bot, &messages::bot_queue(bot), &d.to(&bot.label()))?;
@@ -2177,14 +2272,14 @@ impl Host {
     }
 
     /// `dk bot clear`.
-    pub async fn bot_clear(self: &Arc<Self>, bot: &Space, caller: &str) -> Result<String> {
+    pub async fn bot_clear(self: &Arc<Self>, bot: &Space, who: &Asker) -> Result<String> {
         let _main = self.main_lock(bot).await;
         if let Some(id) = bot.main_session() {
             if bot.record(&id).is_ok() {
                 self.stop(bot, &id).await?;
             }
         }
-        self.start_main(bot, caller).await
+        self.start_main(bot, who).await
     }
 
     /// Kill every launcher process, for shutting down. Records stay as they are.
