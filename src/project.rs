@@ -124,7 +124,7 @@ pub async fn add(dir: &Path, no_repo: bool) -> Result<Value> {
         std::fs::write(&toml, text)?;
         said.push(format!("wrote docket.toml naming the clone as {name}"));
     } else {
-        let mut text = format!("{HEAD}# harness = \"claude\"\n");
+        let mut text = format!("{HEAD}# harness = {:?}\n", config::DEFAULT_HARNESS);
         let mut names: Vec<String> = Vec::new();
         for f in if no_repo { Vec::new() } else { clones_in(dir) } {
             match source_name(&f) {

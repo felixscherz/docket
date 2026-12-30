@@ -469,6 +469,12 @@ pub fn load_bot(dir: &Path) -> Result<BotConfig> {
     toml::from_str(&s).with_context(|| format!("invalid {}", p.display()))
 }
 
+/// The harness of a session when nothing chooses one.
+pub const DEFAULT_HARNESS: &str = "claude";
+
+/// The harnesses with a built-in launcher. This file is the only one that names any (AGENTS.md, guardrail 5).
+pub const BUILTIN_HARNESSES: &[&str] = &["claude", "opencode"];
+
 /// The built-in launchers.
 /// opencode takes no system prompt over ACP, so its launcher adds the note for bots to its instructions
 /// (docs/specs/awareness.md). A path that would need escaping in JSON is left out.
