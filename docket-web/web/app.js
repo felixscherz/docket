@@ -768,7 +768,12 @@ function Sidebar({ sections, active, open, close, needsCount, up }) {
   const [folded, setFolded] = useState(() => loadNames('dk-folded'));
   useEffect(() => { localStorage.setItem('dk-folded', JSON.stringify(folded)); }, [folded]);
   const [filtered, setFiltered] = useState(() => loadNames('dk-mine')); // the machines where I see only what is mine
-  useEffect(() => { localStorage.setItem('dk-mine', JSON.stringify(filtered)); }, [filtered]);
+  // Saved with the click: an effect runs after the page is drawn, and a reload can come before it.
+  const showOnly = (name, on) => {
+    const next = [...filtered.filter((n) => n !== name), ...(on ? [name] : [])];
+    localStorage.setItem('dk-mine', JSON.stringify(next));
+    setFiltered(next);
+  };
   if (!sections) return html`<div class="side"><div class="row meta">Connecting…</div></div>`;
   const several = sections.length > 1;
   return html`
@@ -783,7 +788,7 @@ function Sidebar({ sections, active, open, close, needsCount, up }) {
       ${sections.map((x) => {
         const only = !!x.snap?.shared && filtered.includes(x.name);
         const pick = (label, on) => html`<button class="mini" aria-pressed=${only === on}
-          onClick=${() => setFiltered(on ? [...filtered.filter((n) => n !== x.name), x.name] : filtered.filter((n) => n !== x.name))}>${label}</button>`;
+          onClick=${() => showOnly(x.name, on)}>${label}</button>`;
         const work = html`${x.snap?.shared && html`<div class="whose" role="group" aria-label="Whose work" data-testid="whose">
             ${pick('Mine', true)}${pick('Everyone’s', false)}</div>`}
           <${Work} snap=${only ? onlyMine(x.snap) : x.snap} machine=${x.machine || null} active=${active} open=${x.away ? () => {} : open}
