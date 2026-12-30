@@ -26,18 +26,19 @@ each one is a sandbox, and how its agent is launched inside it (opencode in a co
 
 Decided: several machines from the start, the laptop one of them, one machine in the first experiments.
 
-- **Topology**: a daemon per machine that clients connect to one by one, or one coordinator that knows every machine?
-  Where does a bot live, and can it create a workspace on another machine?
+Settled in [specs/machines.md](specs/machines.md): the daemons link to each other directly, without a coordinator; a bot
+lives on one machine and can create workspaces on another; work does not move between machines.
+
 - **Going deep remotely**: a terminal and Neovim in a workspace on another machine (ssh, a remote terminal in the UI).
 - **The protocol between clients and machines**: see [protocol-brief.md](research/protocol-brief.md).
   It suggests a host per machine speaking ACP to agents and AHP to clients, with the ADE's own layer beside it.
-- **Moving work**: does a workspace ever move between machines, or does it live where it was created until it is deleted?
 
 ## 3. Bots in more detail
 
 - **Throttling**: "I have to stay the throttle" did not come up again. Does a bot need a limit on work in flight
   (open workspaces, PRs waiting for my review), or is my notification stack enough of a brake?
-- **Conversation mapping**: how does the ADE know a Teams message belongs to an existing bot thread?
+- **Conversation mapping**: settled in the [triggers spec](specs/triggers.md): whoever fires a trigger gives a key, and
+  one key is one session.
 - **Memory guard**: settled in the spaces spec: not guarded. A new bot's `AGENTS.md` asks its sessions to keep
   edits to `memory/` small and to read a file again right before changing it.
 - **Where bot folders live**: settled in the spaces spec: anywhere, found through the inventory of paths and globs,
@@ -82,8 +83,7 @@ PR tracking and a terminal in the GUI were built as spikes on 2026-12-19, to mak
 test drive (see [decisions.md](decisions.md)). Each spike note lists the design questions to revisit once the
 test drive has given feedback:
 
-- [spikes/prs.md](spikes/prs.md): which PRs belong to a workspace, polling against events, what state to show,
-  whether merged means done, forge configuration and credentials, event names.
+- [spikes/prs.md](spikes/prs.md): settled in [specs/prs.md](specs/prs.md), except for credentials of a bot's own.
 - [spikes/terminal.md](spikes/terminal.md): the terminal inside the sandbox, terminals that outlive `dk serve`,
   whether a terminal is a file, who is in it, its environment, `dk term attach`, session TUIs in GUI terminals,
   layout, libghostty on the server.
@@ -110,10 +110,9 @@ bot (new, or forked from its main session). Questions they raise:
 What Orca does that docket may take up later ([research/orca-features.md](research/orca-features.md)); decided
 on 2026-12-19 in [decisions.md](decisions.md).
 
-- **Links and tags on workspaces** (next to design). URLs attached to a workspace and found by reverse lookup, so a
-  PR link finds the workspace that works on it. How are URLs matched (a PR's URL against its branch, normalised
-  forms, GitHub Enterprise hosts)? Are tags the general form, with URLs a kind of tag, and how are they searched?
-  Who attaches them: `dk ws new --ref`, bots, the PR poller? Does `ref` in `workspace.toml` become a list?
+- **Links and tags on workspaces.** For PRs it is settled in [specs/prs.md](specs/prs.md): a PR's link finds the workspace
+  that works on it. Still open for other URLs, such as tickets: are tags the general form, with URLs a kind of tag, and how
+  are they searched? Who attaches them: `dk ws new --ref`, bots? Does `ref` in `workspace.toml` become a list?
 - **Telling agents they run in docket**: settled in the [awareness spec](specs/awareness.md). Bots are told in their
   system prompt; agents elsewhere have the `dk` skill. A status line per workspace is still open, and an agent in a
   workspace would not report one unprompted.
@@ -122,7 +121,7 @@ on 2026-12-19 in [decisions.md](decisions.md).
 - **Searching every session of a harness**, also those started outside docket. ACP has no search, so launchers
   would implement a search interface of their own; it could become a bridge that onboards outside sessions into
   docket (see 5).
-- **Schedules** go with triggers.
+- **Schedules**: settled in the [triggers spec](specs/triggers.md).
 
 ## 11. Group chats
 
@@ -144,8 +143,9 @@ message goes to one bot or to all, and they reply into the chat. Orca has this. 
 1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
 2. Decide the topology of machines (2).
 3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
-   [GUI spec](specs/gui.md), built on one machine. A first try showed it is not yet enough for serious work, so
-   PR tracking and a GUI terminal were added as spikes (9). Next is test-driving it with them, then revisiting
-   the design.
-4. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
+   [GUI spec](specs/gui.md), built on one machine and test-driven since ([feedback.md](feedback.md)).
+4. Build the [triggers spec](specs/triggers.md), with which bots wake on their own.
+5. Build the [pull requests spec](specs/prs.md) in place of its spike, and write one for terminals (9) before more is built
+   on that spike.
+6. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
    gets recorded.
