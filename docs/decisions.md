@@ -318,3 +318,20 @@ From [specs/machines.md](specs/machines.md), accepted today.
 - **A linked machine may do everything on this one unless I say otherwise**, bots included. That way back opens with the
   second phase; until then a machine that was dialled can ask for nothing.
 - **Work stays on the machine it was made on.**
+
+## 2026-12-30, triggers
+
+From [specs/triggers.md](specs/triggers.md), accepted today.
+
+- **A bot's triggers are in its `bot.toml`.** They fire on a schedule, on an event of docket, when a check command prints
+  something new, or when a program runs `dk trigger fire`.
+- **A session can ask to be woken once**, at a time or when a command ends, with `dk wake`. So an agent that waits for CI
+  ends its turn.
+- **What wakes a bot is a message**, delivered at most once. It says that the user did not type it, and which part came
+  from outside. That helps the agent and is no protection.
+- **A schedule missed while the machine slept is made up for once**, and the message says when it was due.
+- **A trigger that starts to fail notifies me once.**
+- **An outside conversation belongs to a bot's session by a key** that whoever fires the trigger gives.
+- **What a script of a handler sends is called a script's message**, not mine. This settles the open question of the
+  messages spec.
+- **How docket learns about pull requests and CI is left to a spec of its own.**
