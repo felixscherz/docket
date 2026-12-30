@@ -19,6 +19,7 @@ it is inspiration, not something to keep or migrate.
   [messages.md](docs/specs/messages.md) for messages between sessions,
   [follow.md](docs/specs/follow.md) for hearing when an agent's turn ends,
   [awareness.md](docs/specs/awareness.md) for how agents know about docket,
+  [terminals.md](docs/specs/terminals.md) for terminals in spaces,
   [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
   [machines.md](docs/specs/machines.md) for several machines,
   [identities.md](docs/specs/identities.md) for several people on one docket,

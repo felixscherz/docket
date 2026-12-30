@@ -14,7 +14,8 @@ each one is a sandbox, and how its agent is launched inside it (opencode in a co
 - **Launch per workspace**: settled in the spaces spec. A harness names a launcher command, set in the user
   configuration, a project or a bot and chosen per session, and a launcher may start a container; docket has
   no container feature of its own. Still open: a sandbox that outlives a session (a container per workspace).
-- **Going deep into a sandbox**: the terminal opens inside the container, not on the host; my editor reaches its files through the mount.
+- **Going deep into a sandbox**: settled for terminals in the [terminals spec](specs/terminals.md): the `terminal` setting
+  opens them inside the container. My editor reaches its files through the mount.
 - **Discovery adapters** must look inside the sandbox to find sessions I start there.
 - **Bots**: a bot's own sessions run somewhere too. If a bot's folder is launched the same way as a workspace,
   bots get sandboxing for free, which argues for bots and workspaces sharing one mechanism (3).
@@ -29,7 +30,8 @@ Decided: several machines from the start, the laptop one of them, one machine in
 Settled in [specs/machines.md](specs/machines.md): the daemons link to each other directly, without a coordinator; a bot
 lives on one machine and can create workspaces on another; work does not move between machines.
 
-- **Going deep remotely**: a terminal and Neovim in a workspace on another machine (ssh, a remote terminal in the UI).
+- **Going deep remotely**: a terminal on another machine, with Neovim in it, is settled in the
+  [terminals spec](specs/terminals.md). An editor on this machine that opens files on another is still open.
 - **The protocol between clients and machines**: see [protocol-brief.md](research/protocol-brief.md).
   It suggests a host per machine speaking ACP to agents and AHP to clients, with the ADE's own layer beside it.
 
@@ -84,9 +86,8 @@ test drive (see [decisions.md](decisions.md)). Each spike note lists the design 
 test drive has given feedback:
 
 - [spikes/prs.md](spikes/prs.md): settled in [specs/prs.md](specs/prs.md), except for credentials of a bot's own.
-- [spikes/terminal.md](spikes/terminal.md): the terminal inside the sandbox, terminals that outlive `dk serve`,
-  whether a terminal is a file, who is in it, its environment, `dk term attach`, session TUIs in GUI terminals,
-  layout, libghostty on the server.
+- [spikes/terminal.md](spikes/terminal.md): settled in [specs/terminals.md](specs/terminals.md), except for the keys that
+  detach `dk term attach`.
 
 The first feedback items ([feedback.md](feedback.md)) were also built on 2026-12-19, outside a spec: the model an
 agent reports and the launcher of each session, a list of harnesses with their launchers (`dk harness ls`),
@@ -145,7 +146,6 @@ message goes to one bot or to all, and they reply into the chat. Orca has this. 
 3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
    [GUI spec](specs/gui.md), built on one machine and test-driven since ([feedback.md](feedback.md)).
 4. Build the [triggers spec](specs/triggers.md), with which bots wake on their own.
-5. Build the [pull requests spec](specs/prs.md) in place of its spike, and write one for terminals (9) before more is built
-   on that spike.
+5. Build the [pull requests spec](specs/prs.md) and the [terminals spec](specs/terminals.md) in place of their spikes.
 6. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
    gets recorded.
