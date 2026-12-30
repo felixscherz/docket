@@ -306,6 +306,19 @@ From [specs/follow.md](specs/follow.md), accepted today, after the test drive.
   reads the session.
 - **A follow is for one turn**, not for a session, so turns I drive myself in the same session wake no bot.
 
+## 2026-12-29, several machines
+
+From [specs/machines.md](specs/machines.md), accepted today.
+
+- **A daemon per machine, linked directly**, without a coordinator. The daemons hold the links, so the page, `dk` and bots
+  reach every machine through the daemon they already talk to.
+- **A link is a command on stdio, mostly `ssh`.** docket opens no port and has no accounts or keys of its own.
+- **Everything belongs to its machine.** Names, IDs and addresses take `@<machine>`, the sidebar has a section per machine,
+  and two projects with the same name are two projects.
+- **A linked machine may do everything on this one unless I say otherwise**, bots included. That way back opens with the
+  second phase; until then a machine that was dialled can ask for nothing.
+- **Work stays on the machine it was made on.**
+
 ## 2026-12-30, guardrails
 
 From going through the vision, the decisions and the code again.
@@ -315,6 +328,7 @@ From going through the vision, the decisions and the code again.
 - **Every new spec says how it fits the vision**, and what is missing under "Now" goes first unless I choose otherwise.
   Until now nothing compared the order of work with the vision: bots that wake on their own are under "Now" since
   2026-12-18, and have no spec yet.
+- **Triggers are designed next, alongside building identities.**
 - **A spike gets a spec before a feature builds on it.** PRs and terminals are still the spikes of 2026-12-19.
 - **docket's own parts speak docket's own requests.** AHP stays the plan for clients that are not docket's. This narrows
   "Build on AHP or something like it" of 2026-12-18 to what has been built.

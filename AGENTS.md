@@ -20,6 +20,8 @@ it is inspiration, not something to keep or migrate.
   [follow.md](docs/specs/follow.md) for hearing when an agent's turn ends,
   [awareness.md](docs/specs/awareness.md) for how agents know about docket,
   [gui.md](docs/specs/gui.md) for the GUI, [office.md](docs/specs/office.md) for its office tab,
+  [machines.md](docs/specs/machines.md) for several machines,
+  [identities.md](docs/specs/identities.md) for several people on one docket,
   [app.md](docs/specs/app.md) for the Mac app, built in the phases of [app-phases.md](docs/specs/app-phases.md),
   [instances.md](docs/specs/instances.md) for working on docket in docket.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
@@ -152,6 +154,8 @@ I update my own docket, outside docket, from a commit whose tests pass.
   Older specs call it the host.
 - **Instance**: what one daemon owns: its state and configuration folders, and the bots, projects and sessions it knows.
   `DOCKET_SOCKET` says which daemon a client talks to.
+- **Machine**: a daemon as others see it, with a name; usually a computer.
+- **Link**: the connection between the daemons of two machines, mostly over `ssh`. The one that starts it dials.
 - **Development build**, **development instance**: a `dk` run from Cargo's target folder, and the instance of its own it
   uses, one per worktree.
 - **App**: docket's Mac app, which shows the GUI in a window of its own; one client of `dk serve` among others.

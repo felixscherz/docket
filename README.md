@@ -77,6 +77,22 @@ default `~/.docket/bots` and `~/.docket/projects`; `--in <folder>` picks another
 Any ACP client can attach to hosted sessions through `dk acp`, for example
 `toad acp "dk acp bot:po"` or `toad acp "dk acp <session id>"`.
 
+## Several machines
+
+docket on my laptop can show and use the dockets on other machines I reach with `ssh`, where docket is installed and
+`dk serve` runs:
+
+```sh
+dk machine add me@server          # the name comes from there; dk machine name sets it
+dk machine ls
+dk --on server ws new fix-login --project acme
+dk session read 0135967329f9@server
+dk --on all session ls
+```
+
+The GUI then has a section per machine. The daemon connects by itself, so the key has to work without being asked for,
+through an ssh agent for example. The design is [docs/specs/machines.md](docs/specs/machines.md).
+
 ## The GUI
 
 `dk-web` is a web UI on localhost: bots and projects in a sidebar with a spinner where agents are working,

@@ -70,9 +70,66 @@ pub struct UserConfig {
     pub on: Vec<Handler>,
     #[serde(default)]
     pub before_delete: Vec<Hook>,
+    /// This machine, to others (docs/specs/machines.md).
+    #[serde(default)]
+    pub machine: ThisMachine,
+    /// The machines to link to, by their names.
+    #[serde(default)]
+    pub machines: Machines,
     /// Spike: how often `dk serve` polls the forge for workspaces' PRs (docs/spikes/prs.md).
     #[serde(default)]
     pub forge: ForgeSettings,
+}
+
+#[derive(Deserialize, Default, Clone, Debug)]
+pub struct ThisMachine {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// `[machines]` in the order of the file.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Machines(pub Vec<(String, MachineConfig)>);
+
+impl Machines {
+    pub fn get(&self, name: &str) -> Option<&MachineConfig> {
+        self.0.iter().find(|(n, _)| n == name).map(|(_, m)| m)
+    }
+}
+
+impl<'de> Deserialize<'de> for Machines {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Machines;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a table of machines")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut m: A,
+            ) -> Result<Machines, A::Error> {
+                let mut out = Vec::new();
+                while let Some(e) = m.next_entry()? {
+                    out.push(e);
+                }
+                Ok(Machines(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// `[machines.<name>]`: how to reach a machine, with `ssh` or with a command of my own.
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct MachineConfig {
+    #[serde(default)]
+    pub ssh: Option<String>,
+    /// The `dk` there, for `ssh`.
+    #[serde(default)]
+    pub dk: Option<String>,
+    #[serde(default)]
+    pub link: Option<Vec<String>>,
 }
 
 /// Spike (docs/spikes/prs.md): `[forge]` in the user configuration.
@@ -535,6 +592,43 @@ pub fn remove_inventory_entry(key: &str, path: &Path) -> Result<bool> {
         Ok(())
     })?;
     Ok(removed)
+}
+
+/// Add `[machines.<name>]` with its ssh destination and `dk`, or remove it.
+pub fn set_machine(name: &str, to: Option<(&str, Option<&str>)>) -> Result<()> {
+    edit_user_config(|doc| {
+        let machines = doc
+            .entry("machines")
+            .or_insert_with(|| {
+                let mut t = toml_edit::Table::new();
+                t.set_implicit(true);
+                toml_edit::Item::Table(t)
+            })
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow!("`machines` in config.toml is not a table"))?;
+        machines.remove(name);
+        if let Some((ssh, dk)) = to {
+            let mut t = toml_edit::Table::new();
+            t["ssh"] = toml_edit::value(ssh);
+            if let Some(d) = dk {
+                t["dk"] = toml_edit::value(d);
+            }
+            machines.insert(name, toml_edit::Item::Table(t));
+        }
+        Ok(())
+    })
+}
+
+pub fn set_machine_name(name: &str) -> Result<()> {
+    edit_user_config(|doc| {
+        let t = doc
+            .entry("machine")
+            .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow!("`machine` in config.toml is not a table"))?;
+        t.insert("name", toml_edit::value(name));
+        Ok(())
+    })
 }
 
 fn edit_user_config(f: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>) -> Result<()> {
