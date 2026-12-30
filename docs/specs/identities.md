@@ -273,5 +273,4 @@ runs the printed `authorized_keys` line against a real `sshd` where there is one
 
 ## Open questions
 
-1. **Do the people on a shared server trust each other with everything there?** The draft assumes so. If not, an account per
-   person has to come first, and most of this builds on something else.
+None. Settled on 2026-12-30: the people on a shared server trust each other with everything there, and share its account.
