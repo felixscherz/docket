@@ -6,6 +6,19 @@ on:
   pull_request:
 
 jobs:
+  # How docs/vision.md and docs/decisions.md may change (AGENTS.md, "Where documents go").
+  docs:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: scripts/check-docs.sh "$BASE" "$HEAD"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+
   # On macOS they run every night (macos.yml).
   test:
     runs-on: ubuntu-latest

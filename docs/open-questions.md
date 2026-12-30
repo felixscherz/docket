@@ -145,8 +145,8 @@ message goes to one bot or to all, and they reply into the chat. Orca has this. 
 1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
 2. Decide the topology of machines (2).
 3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
-   [GUI spec](specs/gui.md), built on one machine. A first try showed it is not yet enough for serious work, so
-   PR tracking and a GUI terminal were added as spikes (9). Next is test-driving it with them, then revisiting
-   the design.
-4. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
+   [GUI spec](specs/gui.md), built on one machine and test-driven since ([feedback.md](feedback.md)).
+4. Build the [triggers spec](specs/triggers.md), with which bots wake on their own.
+5. Specs for the spikes, PR tracking and terminals (9), before more is built on them.
+6. Open, from [decisions.md](decisions.md): with no goal primitive, how what a workspace is for, and when it is done,
    gets recorded.
