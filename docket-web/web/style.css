@@ -68,6 +68,22 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
   font-size: 12px; font-weight: 700;
 }
 .mini { font-size: 12px; padding: 0 7px; }
+/* One machine's part of the sidebar (docs/specs/machines.md). */
+.on { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 6px; }
+.on .heading {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; border: 0; background: none; text-align: left;
+  font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; overflow: hidden;
+}
+.on .heading .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.on .heading .fold { color: var(--dim); }
+.on .heading .how { color: var(--dim); font-weight: 400; text-transform: none; letter-spacing: 0; white-space: nowrap; }
+.on .why { padding: 0 8px 4px 24px; color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.on.away .work, .entry.away { opacity: .45; }
+.on.away .row, .entry.away { cursor: default; }
+.machine {
+  border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--dim); font-size: 11px; font-weight: 400;
+  white-space: nowrap;
+}
 .found summary { padding: 4px 8px; color: var(--dim); font-size: 12px; cursor: pointer; }
 .found .name { color: var(--dim); }
 .row .asking { font-size: 12px; }

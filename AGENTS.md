@@ -119,6 +119,8 @@ I update my own docket, outside docket, from a commit whose tests pass.
   Older specs call it the host.
 - **Instance**: what one daemon owns: its state and configuration folders, and the bots, projects and sessions it knows.
   `DOCKET_SOCKET` says which daemon a client talks to.
+- **Machine**: a daemon as others see it, with a name; usually a computer.
+- **Link**: the connection between the daemons of two machines, mostly over `ssh`. The one that starts it dials.
 - **Development build**, **development instance**: a `dk` run from Cargo's target folder, and the instance of its own it
   uses, one per worktree.
 - **App**: docket's Mac app, which shows the GUI in a window of its own; one client of `dk serve` among others.

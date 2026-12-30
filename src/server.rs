@@ -81,6 +81,7 @@ pub async fn serve() -> Result<()> {
     }
     tokio::spawn(host.clone().deliver_waiting(host.sweep()));
     tokio::spawn(host.clone().send_notices());
+    tokio::spawn(crate::machines::run());
     // Spike (docs/spikes/prs.md): poll the forge for every workspace's PRs.
     tokio::spawn(crate::forge::poller());
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
@@ -93,7 +94,7 @@ pub async fn serve() -> Result<()> {
                     let host = host.clone();
                     let stop_tx = stop_tx.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = connection(host, stream, stop_tx).await {
+                        if let Err(e) = connection(host, stream, stop_tx, None).await {
                             paths::log(&format!("connection: {e:#}"));
                         }
                     });
@@ -125,19 +126,44 @@ async fn write_line(w: &mut (impl AsyncWriteExt + Unpin), v: &Value) -> Result<(
     Ok(())
 }
 
-async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<()>) -> Result<()> {
+/// One request and its answer. `from` is the machine it came from over a link (docs/specs/machines.md).
+pub async fn connection(
+    host: Arc<Host>,
+    stream: UnixStream,
+    stop_tx: mpsc::Sender<()>,
+    from: Option<String>,
+) -> Result<()> {
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
     let Some(first) = lines.next_line().await? else {
         return Ok(());
     };
-    let value = serde_json::from_str::<Value>(&first).map_err(|e| anyhow!("not JSON: {e}"));
+    let mut value = serde_json::from_str::<Value>(&first).map_err(|e| anyhow!("not JSON: {e}"));
+    // The machine that is meant, beside the request itself.
+    let on = value
+        .as_mut()
+        .ok()
+        .and_then(Value::as_object_mut)
+        .and_then(|o| o.remove("on"))
+        .filter(|v| !v.is_null());
     let op = value
         .as_ref()
         .ok()
         .and_then(|v| v["op"].as_str().map(str::to_string))
         .unwrap_or_default();
-    let (ctx, req) = match value.and_then(Request::parse) {
+    let parsed = value.and_then(Request::parse).and_then(|(ctx, req)| {
+        let on = match (on, &from) {
+            (None, _) => None,
+            (Some(_), Some(_)) => bail!("{} passes no requests on", crate::machines::my_name()),
+            (Some(Value::String(m)), None) => Some(m).filter(|m| *m != crate::machines::my_name()),
+            (Some(_), None) => bail!("on is the name of a machine"),
+        };
+        if from.is_some() && matches!(req, Request::Stop | Request::Link) {
+            bail!("another machine cannot do this");
+        }
+        Ok((ctx, req, on))
+    });
+    let (mut ctx, req, on) = match parsed {
         Ok(x) => x,
         // A streamed request that does not parse still ends with one result line.
         Err(e) if crate::protocol::RESULT_STREAMING.contains(&op.as_str()) => {
@@ -151,6 +177,13 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
             return write_line(&mut w, &json!({"ok": false, "error": format!("{e:#}")})).await
         }
     };
+    if let Some(machine) = on {
+        return crate::machines::route(host, &machine, ctx, req, lines, w).await;
+    }
+    match &from {
+        Some(m) => crate::machines::received(&mut ctx, m),
+        None => ctx.sender = None,
+    }
     let req = match req {
         Request::Attach {
             id,
@@ -162,7 +195,11 @@ async fn connection(host: Arc<Host>, stream: UnixStream, stop_tx: mpsc::Sender<(
             let check = check_space.then_some((target, project));
             return attach(host, &ctx, &id, replay, check, lines, w).await;
         }
-        Request::Watch => return watch(host, lines, w).await,
+        // What this machine sees of others is not passed on.
+        Request::Watch { machines } => {
+            return watch(host, machines && from.is_none(), lines, w).await
+        }
+        Request::Link => return crate::machines::accept(host, lines.into_inner(), w).await,
         r @ (Request::WsNew { .. }
         | Request::WsAdd { .. }
         | Request::WsSetup { .. }
@@ -231,6 +268,12 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             "config": paths::config_dir(),
         })),
         Request::Ping => data("pong"),
+        Request::MachineLs => data(crate::machines::ls()),
+        Request::MachineAdd { name, ssh, dk } => {
+            data(crate::machines::add(&name, &ssh, dk.as_deref())?)
+        }
+        Request::MachineRm { name } => data(crate::machines::rm(&name)?),
+        Request::MachineName { name } => data(crate::machines::name(name.as_deref())?),
         Request::ProjectAdd { path, no_repo } => {
             let dir = paths::absolute(&ctx.cwd, &paths::expand_tilde(&path));
             let added = crate::project::add(&dir, no_repo).await?;
@@ -627,7 +670,8 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         }
         Request::Stop
         | Request::Attach { .. }
-        | Request::Watch
+        | Request::Watch { .. }
+        | Request::Link
         | Request::TermAttach { .. }
         | Request::WsNew { .. }
         | Request::WsAdd { .. }
@@ -838,16 +882,26 @@ async fn draft(
     if text.trim().is_empty() {
         bail!("nothing to send");
     }
-    let sender = match ctx.session.as_deref().filter(|s| !s.is_empty()) {
-        None => Sender::Me,
-        Some(id) => match host.find_session(&user()?, id).await {
-            Ok((space, record)) if record.id == id => Sender::Session {
-                main: space.main_session().as_deref() == Some(id),
-                space,
-                record: Box::new(record),
+    if ctx.machine.is_some() && (reply_to.is_some() || follow) {
+        bail!("--reply-to and --follow do not work across machines yet");
+    }
+    let sender = if let (Some(m), Some(s)) = (&ctx.machine, &ctx.sender) {
+        Sender::Remote {
+            address: format!("{}@{m}", s.address),
+            who: format!("{} on machine {m}", s.who),
+        }
+    } else {
+        match ctx.session.as_deref().filter(|s| !s.is_empty()) {
+            None => Sender::Me,
+            Some(id) => match host.find_session(&user()?, id).await {
+                Ok((space, record)) if record.id == id => Sender::Session {
+                    main: space.main_session().as_deref() == Some(id),
+                    space,
+                    record: Box::new(record),
+                },
+                _ => bail!("DOCKET_SESSION names no session: {id}"),
             },
-            _ => bail!("DOCKET_SESSION names no session: {id}"),
-        },
+        }
     };
     if follow {
         match &sender {
@@ -866,15 +920,17 @@ async fn draft(
     }
     let reply_to = match reply_to {
         None => None,
-        Some(a) => Some(match address(host, &a).await? {
-            Address::Bot(b) => b.label(),
-            Address::Session(_, r) if crate::messages::refuses(&r.state) => bail!(
-                "session {} is {} and cannot take the reply",
-                host::handle_of(&r.id),
-                r.state
-            ),
-            Address::Session(_, r) => r.id,
-        }),
+        Some(a) => Some(
+            match address(host, &crate::machines::local_address(&a, "--reply-to")?).await? {
+                Address::Bot(b) => b.label(),
+                Address::Session(_, r) if crate::messages::refuses(&r.state) => bail!(
+                    "session {} is {} and cannot take the reply",
+                    host::handle_of(&r.id),
+                    r.state
+                ),
+                Address::Session(_, r) => r.id,
+            },
+        ),
     };
     Ok(Draft {
         sender,
@@ -1475,6 +1531,7 @@ fn replay(path: &Path) -> Vec<Value> {
 /// `watch`: a snapshot, then every event, and a new snapshot after changes (at most one per 100 ms).
 async fn watch(
     host: Arc<Host>,
+    machines: bool,
     mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
     mut w: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
@@ -1486,6 +1543,15 @@ async fn watch(
         &json!({"type": "snapshot", "snapshot": snapshot(&host).await}),
     )
     .await?;
+    // The linked machines' lines, each naming its machine (docs/specs/machines.md).
+    let mut others = None;
+    if machines {
+        let (first, rx) = crate::machines::subscribe();
+        for l in first {
+            write_line(&mut w, &l).await?;
+        }
+        others = Some(rx);
+    }
     let mut last = tokio::time::Instant::now();
     let mut dirty = false;
     loop {
@@ -1507,6 +1573,23 @@ async fn watch(
                 let v = json!({"type": "snapshot", "snapshot": snapshot(&host).await});
                 if write_line(&mut w, &v).await.is_err() {
                     break;
+                }
+            }
+            m = async { others.as_mut().expect("checked").recv().await }, if others.is_some() => {
+                let lines = match m {
+                    Ok(l) => vec![l],
+                    // Fell behind: start again from what is known now.
+                    Err(RecvError::Lagged(_)) => {
+                        let (first, rx) = crate::machines::subscribe();
+                        others = Some(rx);
+                        first
+                    }
+                    Err(RecvError::Closed) => break,
+                };
+                for l in lines {
+                    if write_line(&mut w, &l).await.is_err() {
+                        return Ok(());
+                    }
                 }
             }
             l = lines.next_line() => match l {

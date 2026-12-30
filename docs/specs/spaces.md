@@ -132,7 +132,7 @@ and [`spikes/ahp.md`](../spikes/ahp.md). They explain why; this spec says what t
   `created`, `port_offset`, and `[repos.<repo>]` with `base` (the base branch) and `base_commit` (the commit the
   worktree was created from).
 - `~/.config/docket/config.toml` (the user configuration; see the host for its folder): `bots`, `projects`
-  (see Inventory), `harness`, `[launchers]`, `[[on]]`, `[[before_delete]]`.
+  (see Inventory), `harness`, `[launchers]`, `[[on]]`, `[[before_delete]]`, `[machine]` and `[machines]` ([machines.md](machines.md)).
 - `bot.toml`: `name`, and optionally `project` (a project name or path), `harness`, `[launchers]`, `[[on]]`,
   `[[before_delete]]`. Later specs add settings (credentials, triggers).
 - A session record (`<id>.toml`): `id`, `harness`, `launcher` (the launcher it was started with, `acp` and `tui`), `acp_session_id`,
@@ -681,6 +681,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2026-12-29, with [machines.md](machines.md): `[machine]` and `[machines]`, `dk machine`, and `--on` and `@<machine>` for
+  what is on another machine.
 - 2026-12-27, with [follow.md](follow.md): `--follow`; `followed_by` in `dk session show`.
 - 2026-12-26, from the test drive: `dk ws show` works outside any project ([projects.md](projects.md)).
 - 2026-12-23, with [awareness.md](awareness.md): bots get a note in their system prompt; `DOCKET_NOTE`; the built-in

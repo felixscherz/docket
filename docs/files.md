@@ -9,7 +9,7 @@ to the build.
 id = "0135967329f9"
 harness = "claude"
 acp_session_id = "bb4253f6-…"      # the agent's ID; empty until session/new answers
-started_by = "me"                  # or "bot:<name>"
+started_by = "me"                  # or "bot:<name>", with "@<machine>" when it is on another one
 forked_from = "…"                  # only for a fork
 created = "2026-12-18T22:14:31Z"
 ended = "…"                        # set when state becomes ended or error
@@ -111,6 +111,9 @@ base_commit = "…"
   removal goes on from there instead of stopping sessions, exporting and running hooks again.
 - `$DOCKET_STATE_DIR/bin/dk`: a symlink to the binary `dk serve` runs from, first on the `PATH` of launchers and TUIs.
 - `$DOCKET_STATE_DIR/dk.sock` and `serve.log`: the socket of `dk serve` and its log.
+- `$DOCKET_STATE_DIR/machine-id`: this instance's ID for other machines ([specs/machines.md](specs/machines.md)).
+- `$DOCKET_STATE_DIR/machines/<name>.json`: the last snapshot of a linked machine, `{"as_of", "snapshot"}`, shown while it is
+  away. Deleted by `dk machine rm`.
 - `$DOCKET_STATE_DIR/app.sock` (mode 0600): where the Mac app takes events from `dk __notify`, one JSON line with the
   event, answered by `{"answer": "handled"}` when `osascript` is not to show it ([specs/app.md](specs/app.md)). It is
   left behind when the app quits; nothing answers on it then.

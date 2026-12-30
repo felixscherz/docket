@@ -54,6 +54,11 @@ pub enum Sender {
         record: Box<SessionRecord>,
         main: bool,
     },
+    /// A session on another machine (docs/specs/machines.md): its address with the machine, and how a header names it.
+    Remote {
+        address: String,
+        who: String,
+    },
 }
 
 /// A message before it has an address: who sends it, what it says, and where the reply goes when not to the sender.
@@ -99,7 +104,7 @@ pub fn refuses(state: &str) -> bool {
 }
 
 /// A session as a header names it.
-fn describe(space: &Space, id: &str) -> String {
+pub fn describe(space: &Space, id: &str) -> String {
     let project = || {
         space
             .project
@@ -171,6 +176,8 @@ fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, O
             let own = (!refuses(&record.state)).then(|| address.clone());
             (describe(space, id), address, own)
         }
+        // Nothing here can deliver to another machine yet.
+        Sender::Remote { address, who } => (who.clone(), address.clone(), None),
     };
     let reply = reply_to.map(str::to_string).or(own);
     if matches!(sender, Sender::Me) && reply.is_none() {
@@ -179,7 +186,7 @@ fn header(sender: &Sender, reply_to: Option<&str>) -> (Option<String>, String, O
     // An agent easily takes a prompt for the user's and answers in its chat. The wording was measured
     // (docs/specs/messages.md, "Reasoning"); a change to it needs measuring again.
     let (who, answer) = match sender {
-        Sender::Session { .. } => (
+        Sender::Session { .. } | Sender::Remote { .. } => (
             format!("another agent, {who}, not from the user"),
             "It does not see this chat: the only way to answer it is to run",
         ),

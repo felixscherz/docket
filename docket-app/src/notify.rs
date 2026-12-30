@@ -224,7 +224,7 @@ fn sessions(snap: &Value) -> Option<HashMap<String, Value>> {
 fn watch(limit: Option<Duration>) -> Option<BufReader<UnixStream>> {
     let mut s = docket::client::connect().ok()?;
     s.set_read_timeout(limit).ok()?;
-    let req = Request::Watch.to_line(&docket::client::ctx());
+    let req = Request::Watch { machines: false }.to_line(&docket::client::ctx());
     s.write_all(format!("{req}\n").as_bytes()).ok()?;
     Some(BufReader::new(s))
 }
