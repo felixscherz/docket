@@ -69,11 +69,14 @@ Never sit in your turn and wait: messages cannot reach you, and a turn that ends
 docket to wake you, then **end your turn**:
 
 ```sh
-dk wake --after "sleep 30; gh pr checks 12 --watch" "PR 12 has its checks: fix what failed"  # when the command has ended
-dk wake --in 30m "Look at the deploy again"                                                 # or --at 17:30
+dk wake --after "dk pr wait" "PR 12 has its checks: fix what failed"  # when the command has ended
+dk wake --in 30m "Look at the deploy again"                          # or --at 17:30
 ```
 
-The command runs in the current folder. The `sleep` is there because right after a push no check has started yet.
+The command runs in the current folder. `dk pr wait` ends when the checks of the workspace's open PRs are done, those of
+runs you started by hand too; `dk pr wait <url>` waits for one PR. It exits with 0 when they passed, 2 when one failed, and
+3 when there is nothing to wait for. Run it after the push. docket finds the PRs you open from the branch in your workspace
+by itself, and `dk pr ls` shows them.
 A new turn then starts with `[docket: the wake-up you asked for at …]`, your text, and the command's exit status and
 the end of its output. Write the text for a reader who has forgotten why.
 When it says that the command was lost, run `dk wake` again if you still need it. `dk wake ls` shows what you wait for,

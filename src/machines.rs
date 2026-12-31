@@ -25,7 +25,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// Changes with every change to requests, replies or snapshots that an older docket would misread.
-pub const LINK_VERSION: u32 = 3;
+pub const LINK_VERSION: u32 = 4;
 const HELLO: &str = "docket-link ";
 /// What a shell may print before the hello.
 const NOISE: usize = 64 * 1024;
@@ -954,8 +954,9 @@ pub async fn route(
             return Ok(w.write_all(format!("{l}\n").as_bytes()).await?);
         }
     };
-    let open_ended =
-        protocol::is_streaming(&op) && !protocol::RESULT_STREAMING.contains(&op.as_str());
+    // `pr_wait` ends with its client too, though it gives one answer.
+    let open_ended = op == "pr_wait"
+        || protocol::is_streaming(&op) && !protocol::RESULT_STREAMING.contains(&op.as_str());
     let (r, mut to) = tokio::io::split(stream.compat());
     let mut from = BufReader::new(r);
     let up = async {

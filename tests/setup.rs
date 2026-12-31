@@ -658,7 +658,7 @@ fn pr_polling_follows_the_states() {
         v[0]["error"]
             .as_str()
             .unwrap_or("")
-            .contains("no longer active"),
+            .contains("workspace w is setting_up"),
         "{v}"
     );
     rm(&e, "setup-hang");

@@ -108,7 +108,7 @@ A new streaming operation on the socket, and a CLI command over it.
   `state`, `activity`, `space`, `main`, `model`, `launcher`), plus `request`: the open request as
   `{"rid", "method", "params"}`, or `null`. `model` is the model the session's agent last reported, as
   `{"id", "name"}`, or `null` (see "Harness and model"); `launcher` is the `acp` command the session was started with.
-  The spikes add `prs` to a workspace ([`docs/spikes/prs.md`](../spikes/prs.md)) and `terminals` to a workspace,
+  A workspace also has `prs` ([prs.md](prs.md), "The record"). The spike of terminals adds `terminals` to a workspace,
   a bot and an available project ([`docs/spikes/terminal.md`](../spikes/terminal.md)); they are not part of this spec.
   Sessions in `ended` are left out. A project whose folder is missing has `available` `false` and no workspaces. A bot that is unavailable or in conflict has `status` `unavailable` or `conflict`,
   a `reason`, and no sessions. A workspace's `state` is one of [projects.md](projects.md)'s states (`creating`, `setting_up`, `active`,
@@ -345,9 +345,8 @@ The spikes' operations
 ### Not in this spec
 
 Search, a file tree, desktop notifications from the browser, the handover from the GUI, changing a session's model,
-and reaching the GUI from another machine. A terminal in a workspace and forge PR status are spikes
-([`docs/spikes/terminal.md`](../spikes/terminal.md), [`docs/spikes/prs.md`](../spikes/prs.md)), to be designed
-after the test drive.
+and reaching the GUI from another machine. Terminals and PRs have specs of their own
+([terminals.md](terminals.md), [prs.md](prs.md)).
 
 ## Open questions
 

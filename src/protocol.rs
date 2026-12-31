@@ -424,7 +424,6 @@ pub enum Request {
         #[serde(default)]
         to: Option<String>,
     },
-    /// Spike (docs/spikes/prs.md).
     PrLs {
         #[serde(default)]
         workspace: Option<String>,
@@ -432,6 +431,14 @@ pub enum Request {
         project: Option<String>,
         #[serde(default)]
         refresh: bool,
+    },
+    /// Until the checks of a workspace's PRs, or of the one with this URL, are done (docs/specs/prs.md, "Commands").
+    PrWait {
+        /// A workspace or a URL; the workspace of the current folder when left out.
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
     },
     /// Spike (docs/spikes/terminal.md). The size defaults to 80x24 until a client attaches and resizes it.
     TermNew {
@@ -573,6 +580,14 @@ impl Request {
                 .into_iter()
                 .flatten()
                 .collect(),
+            // An `@` in a URL is no machine's.
+            PrWait { target, project } => [
+                target.as_mut().filter(|t| !t.contains("://")),
+                project.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             TermNew { space, project, .. } => [Some(space), project.as_mut()]
                 .into_iter()
                 .flatten()

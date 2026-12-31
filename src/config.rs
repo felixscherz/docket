@@ -107,7 +107,7 @@ pub struct UserConfig {
     /// The people of this docket besides its owner, and settings of the owner's (docs/specs/identities.md).
     #[serde(default)]
     pub people: BTreeMap<String, PersonConfig>,
-    /// Spike: how often `dk serve` polls the forge for workspaces' PRs (docs/spikes/prs.md).
+    /// How often `dk serve` looks for workspaces' PRs (docs/specs/prs.md).
     #[serde(default)]
     pub forge: ForgeSettings,
 }
@@ -186,10 +186,11 @@ pub struct MachineConfig {
     pub allow: Option<Allow>,
 }
 
-/// Spike (docs/spikes/prs.md): `[forge]` in the user configuration.
+/// `[forge]` in the user configuration (docs/specs/prs.md, "Looking").
 #[derive(Deserialize, Default, Clone, Debug)]
 pub struct ForgeSettings {
-    /// Seconds between polls; 0 turns polling off. Default 60.
+    /// Seconds between looks at a workspace where something is about to happen, a fifth as often elsewhere; 0 turns
+    /// looking off. Default 60.
     #[serde(default)]
     pub interval: Option<u64>,
 }
@@ -228,7 +229,7 @@ pub struct ProjectConfig {
     /// The setup command, run through `sh -c` in each new workspace.
     #[serde(default)]
     pub setup: Option<String>,
-    /// Spike: the forge CLI for every repository of the project (`gh`, `glab` or `none`).
+    /// The forge CLI for every repository of the project (`gh`, `glab` or `none`).
     #[serde(default)]
     pub forge: Option<String>,
     #[serde(default)]

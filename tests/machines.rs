@@ -516,14 +516,14 @@ fn links_that_are_refused() {
             "echo Welcome",
             &format!("docket-link {}", hello(99, true))
         ),
-        "old has link version 99, this docket 3; update docket on laptop"
+        "old has link version 99, this docket 4; update docket on laptop"
     );
     assert_eq!(
         answer("older", "", &format!("docket-link {}", hello(0, true))),
-        "old has link version 0, this docket 3; update docket on old"
+        "old has link version 0, this docket 4; update docket on old"
     );
     assert_eq!(
-        answer("installed", "", &format!("docket-link {}", hello(3, false))),
+        answer("installed", "", &format!("docket-link {}", hello(4, false))),
         "a development docket and an installed one do not link"
     );
     assert!(answer(

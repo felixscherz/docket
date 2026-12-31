@@ -205,7 +205,7 @@ details.msg.tool[open] summary::after { content: '▾'; }
 .entry .where { color: var(--dim); font-size: 12px; }
 .entry .what { margin-top: 3px; }
 
-/* Spike: PRs (docs/spikes/prs.md) */
+/* PRs (docs/specs/prs.md) */
 .prs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 4px 54px; }
 .pr {
   font-size: 11px; border: 1px solid var(--line); border-radius: 9px; padding: 0 7px;

@@ -92,6 +92,7 @@ fn a_single_repository_workspace_is_the_worktree() {
         std::fs::Permissions::from_mode(0o755),
     )
     .unwrap();
+    e.append_config("\n[forge]\ninterval = 0\n");
     e.kill_serve();
     let path = e.path_with(&e.root().join("bin"));
     e.start_serve_with(&[("PATH", &path)]);
