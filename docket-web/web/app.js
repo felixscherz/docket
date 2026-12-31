@@ -453,7 +453,8 @@ function App() {
     return () => { alive = false; clearTimeout(timer); ws && ws.close(); };
   }, []);
 
-  useEffect(() => {
+  // Before the page is drawn: after that, a reload can come first and lose the tab.
+  useLayoutEffect(() => {
     localStorage.setItem('dk-tabs', JSON.stringify({ tabs, active }));
   }, [tabs, active]);
 
