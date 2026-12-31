@@ -286,6 +286,19 @@ fn data(v: impl Into<Value>) -> Result<Reply> {
     Ok(Reply::Data(v.into()))
 }
 
+/// The workspace a PR is added to or taken from: the one named, else that of the caller's folder.
+fn pr_workspace(name: Option<String>, project: Option<String>, ctx: &Ctx) -> Result<Space> {
+    let cfg = user()?;
+    let sp = match name {
+        Some(w) => space::parse_space(&cfg, &w, project.as_deref(), &ctx.cwd)?,
+        None => space::space_at(&cfg, &ctx.cwd)?,
+    };
+    if sp.kind != Kind::Workspace {
+        bail!("{} is not a workspace", sp.label());
+    }
+    Ok(sp)
+}
+
 fn user() -> Result<UserConfig> {
     config::load_user()
 }
@@ -716,6 +729,24 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                 bail!("only workspaces have PRs");
             }
             data(crate::prs::ls(spaces, refresh).await?)
+        }
+        Request::PrShow { url } => data(crate::prs::show(&user()?, &url)?),
+        Request::PrAdd {
+            url,
+            workspace,
+            project,
+        } => {
+            let sp = pr_workspace(workspace, project, ctx)?;
+            data(json!(crate::prs::add(&sp, &url).await?))
+        }
+        Request::PrRm {
+            url,
+            workspace,
+            project,
+        } => {
+            let sp = pr_workspace(workspace, project, ctx)?;
+            crate::prs::rm(&sp, &url).await?;
+            data(format!("{} no longer has {url}", sp.name))
         }
         Request::PrWait { target, project } => {
             let cfg = user()?;
@@ -1632,9 +1663,12 @@ async fn project_show(project: &Path) -> Result<Value> {
                 .and_then(crate::forge::detect)
                 .map(|f| format!("{f} (from the remote)"))
         });
+        // Why no PRs are looked for (docs/specs/prs.md, "Forge and login").
+        let setting = rc.forge.as_deref().or(pc.forge.as_deref());
+        let note = crate::forge::forge_of(setting, remote.as_deref()).err();
         repos.push(
             json!({"name": n, "path": path, "remote": remote, "url": rc.url,
-            "base": rc.base, "forge": forge, "checkout": pc.checkout(n), "cloned": cloned,
+            "base": rc.base, "forge": forge, "forge_note": note.map(|e| e.to_string()), "checkout": pc.checkout(n), "cloned": cloned,
             "include": rc.include}),
         );
     }
@@ -1927,6 +1961,8 @@ async fn snapshot(host: &Arc<Host>, ctx: &Ctx) -> Value {
     // Who the page is on this machine, and everybody's names (docs/specs/identities.md).
     let you = ctx.person.clone().unwrap_or_else(crate::people::owner);
     json!({"bots": bots, "found_bots": found_bots, "projects": projects, "new_in": new_in,
+        // How old what is known of a PR can be when all is well (docs/specs/prs.md, "The page").
+        "prs_every": crate::prs::at_the_latest(),
         "you": you, "people": crate::people::list(&cfg), "mistakes": cfg.mistakes()})
 }
 

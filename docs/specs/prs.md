@@ -1,6 +1,6 @@
 # Pull requests: which ones a workspace has, and what becomes of them
 
-Status: Accepted; phase 1 is implemented (see Phases and Changes)
+Status: Implemented (see Changes)
 Date: 2026-12-30
 
 docket knows the pull requests of a workspace, shows them, and says when one is opened or merged, reviewed, or its checks
@@ -149,6 +149,7 @@ A workspace has a PR once one of these holds, and keeps it until the workspace i
 | `checks` | `pass`, `fail`, `pending`, or `null` when there are none |
 | `review` | `approved`, `changes_requested`, `review_required`, or `null` |
 | `source` | `found`, `created_from` or `added` |
+| `created` | when it was opened, as on the forge |
 | `seen` | when the forge last answered for it |
 
 **Checks** are `fail` when one failed, else `pending` when one is not done, else `pass`.
@@ -221,9 +222,9 @@ Guidance:
 ```
 dk pr ls [<workspace>] [--project <p>] [--refresh] [--json]
 dk pr show <url> [--json]
-dk pr add <url> [<workspace>]
-dk pr rm <url> [<workspace>]
-dk pr wait [<workspace> | <url>]
+dk pr add <url> [<workspace>] [--project <p>]
+dk pr rm <url> [<workspace>] [--project <p>]
+dk pr wait [<workspace> | <url>] [--project <p>]
 ```
 
 - Without a workspace, `add`, `rm` and `wait` mean the one of the current folder, and `ls` means all.
@@ -282,7 +283,8 @@ dk pr wait [<workspace> | <url>]
 ```json
 { "prs": [ { "url": "https://github.com/acme/api/pull/12", "repo": "api", "number": 12, "title": "Fix the login",
              "branch": "fix-login", "head": "…", "state": "open", "draft": false, "checks": "pass", "review": null,
-             "source": "found", "seen": "2026-12-30T10:00:00Z",
+             "source": "found", "created": "2026-12-30T09:40:00Z",
+             "seen": "2026-12-30T10:00:00Z",
              "outcome": { "head": "…", "checks": "pass", "since": "2026-12-30T09:59:20.000Z", "told": "pass" },
              "error": null } ],
   "repos": { "api": { "forge": "gh", "branch": "fix-login", "looked": "2026-12-30T10:00:00Z", "error": null,
@@ -293,7 +295,8 @@ dk pr wait [<workspace> | <url>]
   another head clears it.
 - `error` says why the last look got no answer for this PR or repository, and `note` why nothing is asked for a repository.
 - A file that cannot be read counts as none, and is logged. The spike's files are such files.
-- The `watch` snapshot has its content as `prs` on each workspace.
+- The `watch` snapshot has its content as `prs` on each workspace, and `prs_every`: the seconds after which even a quiet
+  workspace is looked at again, or `null` when looking is off.
 
 ### Teaching agents
 
@@ -322,7 +325,7 @@ The `dk` skill gains:
 
 1. **The record and the events.** Implemented 2026-12-30. Belonging, looking, checks, events, `ls` and `wait`, with today's chips on the new record.
    Done when the first and fourth success criteria hold with a handler. Triggers on PRs need only this.
-2. **Links and the page.** `add`, `rm`, `show`, the chips, errors per project, ⌘K. Done when the second and third hold.
+2. **Links and the page.** Implemented 2026-12-31. `add`, `rm`, `show`, the chips, errors per project, ⌘K. Done when the second and third hold.
 
 ### How it is verified
 
@@ -376,3 +379,15 @@ Before building, by hand with the real tools, since the design rests on it and c
   - `dk pr show`, `add` and `rm`, the page beyond the chips, and `--on all` for `show` are phase 2.
   - The three things to check by hand with the real tools are still to be checked. The code does not depend on the first two:
     runs started by hand are asked for either way, and a review decision that GitHub leaves out gives no event.
+- 2026-12-31, phase 2 implemented. Additions and readings:
+  - A PR has `created` in the record and in events, since "newest first" needs it, and the snapshot has `prs_every`, since
+    the page cannot tell what is late without knowing how often docket looks. The page learns of each look that saw a PR.
+  - `dk pr add` looks at the workspace first. A PR that its branch tells of is then found, with its events, and not added.
+  - An added PR whose branch is checked out later counts as found from then on, so `rm` refuses it: the next look would
+    bring it back.
+  - `dk pr add` refuses a PR whose repository has another `forge` in `docket.toml` than the URL's, as `--pr` does.
+  - `dk pr show` also names workspaces that are not looked at, such as one that is being deleted, and shows the PR as the
+    workspace that saw it last has it.
+  - ⌘K takes a number (`#12` or `12`), words of the title, or a link. What a place's own name matches comes first.
+  - The project's mark also shows errors of single PRs, and names the workspaces.
+  - The workspace's tab has "Remove" for a PR that was added.

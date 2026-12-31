@@ -76,7 +76,9 @@ dk wake --in 30m "Look at the deploy again"                          # or --at 1
 The command runs in the current folder. `dk pr wait` ends when the checks of the workspace's open PRs are done, those of
 runs you started by hand too; `dk pr wait <url>` waits for one PR. It exits with 0 when they passed, 2 when one failed, and
 3 when there is nothing to wait for. Run it after the push. docket finds the PRs you open from the branch in your workspace
-by itself, and `dk pr ls` shows them.
+by itself, and `dk pr ls` shows them. For one from a branch that you do not check out there, run `dk pr add <url>`.
+`dk pr show <url>` finds the workspace that works on a PR.
+
 A new turn then starts with `[docket: the wake-up you asked for at …]`, your text, and the command's exit status and
 the end of its output. Write the text for a reader who has forgotten why.
 When it says that the command was lost, run `dk wake` again if you still need it. `dk wake ls` shows what you wait for,

@@ -432,6 +432,26 @@ pub enum Request {
         #[serde(default)]
         refresh: bool,
     },
+    /// A PR by its URL, and the workspaces that have it.
+    PrShow {
+        url: String,
+    },
+    /// Record a PR that a workspace's branch does not tell; the workspace of the current folder when left out.
+    PrAdd {
+        url: String,
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    /// Take back a `PrAdd`.
+    PrRm {
+        url: String,
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        project: Option<String>,
+    },
     /// Until the checks of a workspace's PRs, or of the one with this URL, are done (docs/specs/prs.md, "Commands").
     PrWait {
         /// A workspace or a URL; the workspace of the current folder when left out.
@@ -574,7 +594,14 @@ impl Request {
             | TermAttach { id } => vec![id],
             // Where the reply goes is for the receiver, and says nothing about where the message goes.
             Send { to, .. } => vec![to],
+            PrShow { .. } => vec![],
             PrLs {
+                workspace, project, ..
+            }
+            | PrAdd {
+                workspace, project, ..
+            }
+            | PrRm {
                 workspace, project, ..
             } => [workspace.as_mut(), project.as_mut()]
                 .into_iter()

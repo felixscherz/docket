@@ -549,6 +549,151 @@ fn a_wait_that_is_killed_looks_no_more_and_one_without_a_forge_fails() {
     );
 }
 
+const LINK: &str = "https://github.com/o/app/pull";
+
+#[test]
+fn add_records_a_pr_the_branch_does_not_tell_and_rm_takes_it_back() {
+    let f = Forge::new(0);
+    let link = |n: u64| format!("{LINK}/{n}");
+    let add = |url: &str| f.e.dk_in(&f.ws, &["pr", "add", url]);
+    f.has("feat", &[&pr(7, "feat", "OPEN")]);
+    f.look();
+    f.tells(&["pr.opened"]);
+
+    // Nothing is recorded when the forge does not know it, or cannot be asked.
+    let o = add(&link(9));
+    assert_eq!(o.code, 1);
+    assert!(
+        o.stderr
+            .contains(&format!("cannot read {}: gh failed", link(9))),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(f.record()["prs"].as_array().unwrap().len(), 1);
+    assert!(add("https://github.com/o/app/issues/9")
+        .stderr
+        .contains("is not a PR URL"));
+
+    // From another branch, and with failed checks: where it starts is no news.
+    let nine = checked(pr(9, "other", "OPEN"), "FAILURE");
+    f.write("view-9.json", &nine);
+    let o = add(&format!("{}/files#diff", link(9)));
+    o.ok();
+    assert!(o.stdout.contains("checks fail"), "{}", o.stdout);
+    let p = f.record()["prs"][1].clone();
+    assert_eq!(
+        (&p["source"], &p["repo"], &p["url"]),
+        (&json!("added"), &json!("app"), &json!(link(9)))
+    );
+    assert_eq!(p["created"], "2999-01-01T00:00:00Z");
+    let before = f.record()["prs"].as_array().unwrap().len();
+    add(&link(9)).ok();
+    assert_eq!(f.record()["prs"].as_array().unwrap().len(), before);
+    std::thread::sleep(Duration::from_secs(2));
+    f.look();
+    f.tells(&["pr.opened"]);
+    // What happens to it then is.
+    f.write("view-9.json", &with(nine, &[("state", json!("MERGED"))]));
+    f.look();
+    f.tells(&["pr.opened", "pr.merged"]);
+
+    let rm = |url: &str| {
+        let args = ["pr", "rm", url, "feat"];
+        f.e.dk_in(&f.project, &args)
+    };
+    let o = rm(&link(7));
+    assert_eq!(o.code, 1);
+    let refused = format!("{} belongs to feat by its branch", link(7));
+    assert!(o.stderr.contains(&refused), "{}", o.stderr);
+    rm(&link(9)).ok();
+    assert_eq!(f.record()["prs"].as_array().unwrap().len(), 1);
+    assert!(rm(&link(9)).stderr.contains("does not have"));
+    f.look();
+    assert_eq!(f.record()["prs"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_added_pr_whose_branch_is_checked_out_belongs_by_it_and_one_not_seen_yet_is_found_first() {
+    let f = Forge::new(0);
+    f.has("feat", &[&pr(7, "feat", "OPEN")]);
+    // The branch tells of it, so it is news although it was added before docket looked.
+    f.e.dk_in(&f.ws, &["pr", "add", &format!("{LINK}/7")]).ok();
+    assert_eq!(f.record()["prs"][0]["source"], "found");
+    f.tells(&["pr.opened"]);
+    f.has("next", &[&pr(8, "next", "OPEN")]);
+    f.e.dk_in(&f.ws, &["pr", "add", &format!("{LINK}/8")]).ok();
+    assert_eq!(f.record()["prs"][1]["source"], "added");
+    git(&f.ws.join("app"), &["checkout", "-q", "-b", "next"]);
+    f.look();
+    assert_eq!(f.record()["prs"][1]["source"], "found");
+    f.tells(&["pr.opened"]);
+}
+
+#[test]
+fn a_pr_is_added_only_through_the_forge_its_repository_has() {
+    let f = Forge::new(0);
+    let toml = f.project.join("docket.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("forge = \"gh\"", "forge = \"none\"")).unwrap();
+    f.write("view-9.json", &pr(9, "other", "OPEN"));
+    let o = f.e.dk_in(&f.ws, &["pr", "add", &format!("{LINK}/9")]);
+    assert_eq!(o.code, 1);
+    assert!(o.stderr.contains("app's forge is none"), "{}", o.stderr);
+    assert_eq!(f.asked(), 0);
+    let show = f.e.dk_in(&f.project, &["project", "show"]);
+    show.ok();
+    let note = show.json()["repos"][0]["forge_note"].clone();
+    assert!(note.as_str().unwrap().contains("none"), "{note}");
+}
+
+#[test]
+fn show_finds_every_workspace_that_has_a_pr() {
+    let f = Forge::new(0);
+    let new = ["ws", "new", "two", "--repo", "app"];
+    f.e.dk_in(&f.project, &new).ok();
+    f.has("feat", &[&pr(7, "feat", "OPEN")]);
+    let url = format!("{LINK}/7");
+    let missing = f.e.dk(&["pr", "show", &url]);
+    assert_eq!(missing.code, 1);
+    assert!(
+        missing.stderr.contains("no workspace on ") && missing.stderr.contains(&url),
+        "{}",
+        missing.stderr
+    );
+    f.look();
+    let args = ["pr", "add", &url, "two"];
+    f.e.dk_in(&f.project, &args).ok();
+    // Adding to one says nothing in the other.
+    f.tells(&["pr.opened"]);
+    let asked = f.asked();
+    let from_elsewhere = f.e.dk(&["pr", "show", &format!("{url}/files"), "--json"]);
+    let v = from_elsewhere.ok().json();
+    assert_eq!(f.asked(), asked, "it shows what is known");
+    assert_eq!(v["pr"]["title"], "PR 7");
+    let mut had: Vec<_> = v["workspaces"].as_array().unwrap().clone();
+    had.sort_by_key(|w| w["workspace"].to_string());
+    assert_eq!(had.len(), 2);
+    assert_eq!(
+        (&had[0]["workspace"], &had[0]["source"]),
+        (&json!("feat"), &json!("found"))
+    );
+    assert_eq!(
+        (&had[1]["workspace"], &had[1]["source"]),
+        (&json!("two"), &json!("added"))
+    );
+    let text = f.e.dk(&["pr", "show", &url]).ok().stdout.clone();
+    assert!(
+        text.contains("PR 7") && text.contains("feat") && text.contains("two"),
+        "{text}"
+    );
+    // On every machine; there is only this one.
+    f.e.dk(&["--on", "all", "pr", "show", &url]).ok();
+    let o =
+        f.e.dk(&["--on", "all", "pr", "show", &format!("{LINK}/99")]);
+    assert_eq!(o.code, 1);
+    assert!(o.stderr.contains("no workspace on "), "{}", o.stderr);
+}
+
 #[test]
 fn a_look_that_ends_after_its_workspace_is_deleted_writes_nothing() {
     let f = Forge::new(0);

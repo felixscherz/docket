@@ -64,6 +64,9 @@ pub struct Pr {
     pub checks: Option<Checks>,
     pub review: Option<Review>,
     pub source: Source,
+    /// When it was opened, as the forge writes it; empty until it has answered.
+    #[serde(default)]
+    pub created: String,
     /// When the forge last answered for it; never, for one a workspace was just made from.
     pub seen: Option<String>,
     /// Why the forge did not answer for it the last time.
@@ -128,6 +131,7 @@ pub fn created_from(sp: &Space, url: &str, repo: &str, number: u64, branch: &str
         checks: None,
         review: None,
         source: Source::CreatedFrom,
+        created: String::new(),
         seen: None,
         error: None,
         outcome: None,
@@ -161,6 +165,7 @@ fn update(pr: &mut Pr, a: &Answer, now: DateTime<Utc>) -> Vec<(&'static str, Val
     pr.draft = a.draft;
     pr.checks = a.checks;
     pr.review = a.review;
+    pr.created = a.created.clone();
     pr.seen = Some(time.clone());
     pr.error = None;
     let mut out = Vec::new();
@@ -228,10 +233,10 @@ fn is_settled(since: &str, now: DateTime<Utc>) -> bool {
 }
 
 impl Pr {
-    fn found(repo: &str) -> Pr {
+    fn new(repo: Option<String>, source: Source) -> Pr {
         Pr {
             url: String::new(),
-            repo: Some(repo.into()),
+            repo,
             number: 0,
             title: String::new(),
             branch: String::new(),
@@ -240,7 +245,8 @@ impl Pr {
             draft: false,
             checks: None,
             review: None,
-            source: Source::Found,
+            source,
+            created: String::new(),
             seen: None,
             error: None,
             outcome: None,
@@ -250,8 +256,8 @@ impl Pr {
     fn event_data(&self, previous: Value) -> Value {
         json!({"url": self.url, "repo": self.repo, "number": self.number, "title": self.title,
             "branch": self.branch, "head": self.head, "state": self.state, "draft": self.draft,
-            "checks": self.checks, "review": self.review, "source": self.source, "seen": self.seen,
-            "previous": previous})
+            "checks": self.checks, "review": self.review, "source": self.source,
+            "created": self.created, "seen": self.seen, "previous": previous})
     }
 
     /// Something about its checks is about to be known.
@@ -299,6 +305,11 @@ fn interval() -> u64 {
         .ok()
         .and_then(|c| c.forge.interval)
         .unwrap_or(DEFAULT_INTERVAL)
+}
+
+/// The seconds after which even a quiet workspace is looked at again; none when looking is off.
+pub fn at_the_latest() -> Option<u64> {
+    Some(interval() * u64::from(QUIET)).filter(|s| *s > 0)
 }
 
 /// The states in which a workspace is looked at (docs/specs/projects.md, "States").
@@ -566,9 +577,15 @@ async fn look_now(sp: &Space, w: &Watched) -> Result<Record> {
         let k = key(&a.url);
         match new.prs.iter_mut().find(|p| key(&p.url) == k) {
             Some(pr) if pr.state == State::Merged => {}
-            Some(pr) => take(pr, a),
+            Some(pr) => {
+                // One that was added belongs here by its branch as well by now, so it stays whatever is taken back.
+                if pr.source == Source::Added && belongs(a, &ws) {
+                    pr.source = Source::Found;
+                }
+                take(pr, a)
+            }
             None => {
-                let mut pr = Pr::found(repo);
+                let mut pr = Pr::new(Some(repo.clone()), Source::Found);
                 take(&mut pr, a);
                 match &pr.error {
                     // It is found again when the forge answers in full.
@@ -589,16 +606,7 @@ async fn look_now(sp: &Space, w: &Watched) -> Result<Record> {
             None => {}
         }
     }
-    // The workspace may be gone, going, or another one with its name by now: then nothing is written, and its folder is
-    // never made again.
-    let is_same = |sp: &Space| {
-        sp.workspace_toml()
-            .is_ok_and(|x| x.id == ws.id && is_looked_at(&x.state))
-    };
-    if !is_same(sp) || !sp.docket_dir().is_dir() {
-        bail!("{} is no longer active", sp.label());
-    }
-    save(sp, &new)?;
+    save_if_same(sp, &ws, &new)?;
     {
         let mut p = w.pace.lock().unwrap();
         let head = |r: &Record, url: &str| {
@@ -624,11 +632,22 @@ async fn look_now(sp: &Space, w: &Watched) -> Result<Record> {
     Ok(new)
 }
 
-/// A record without the times of looks, to tell whether there is anything new to show.
+/// Save what was asked for a workspace. By now it may be gone, going, or another one with its name: then nothing is
+/// written, and its folder is never made again.
+fn save_if_same(sp: &Space, ws: &WorkspaceToml, r: &Record) -> Result<()> {
+    let is_same = sp
+        .workspace_toml()
+        .is_ok_and(|x| x.id == ws.id && is_looked_at(&x.state));
+    if !is_same || !sp.docket_dir().is_dir() {
+        bail!("{} is no longer active", sp.label());
+    }
+    save(sp, r)
+}
+
+/// A record without what only docket needs, to tell whether there is anything new to show. When a PR was seen is shown.
 fn shown(r: &Record) -> Record {
     let mut r = r.clone();
     for p in &mut r.prs {
-        p.seen = None;
         p.outcome = None;
     }
     for x in r.repos.values_mut() {
@@ -638,6 +657,12 @@ fn shown(r: &Record) -> Record {
 }
 
 impl Record {
+    fn find(&self, key: &str) -> Option<&Pr> {
+        self.prs
+            .iter()
+            .find(|p| self::key(&p.url).as_deref() == Some(key))
+    }
+
     /// Why something in the last look was not answered.
     fn failure(&self) -> Option<&str> {
         self.prs
@@ -673,15 +698,134 @@ pub async fn ls(spaces: Vec<Space>, refresh: bool) -> Result<Value> {
     Ok(json!(out))
 }
 
+/// `pr_show`: a PR as last known, and the workspaces that have it.
+pub fn show(cfg: &UserConfig, url: &str) -> Result<Value> {
+    let u = parse(url)?;
+    let mut newest: Option<Pr> = None;
+    let mut workspaces = Vec::new();
+    let projects = inventory::projects(cfg);
+    for sp in projects
+        .into_iter()
+        .filter(|p| p.available)
+        .flat_map(|p| space::project_workspaces(&p.path))
+    {
+        let Some(pr) = load(&sp).ok().and_then(|r| r.find(&u.key()).cloned()) else {
+            continue;
+        };
+        workspaces.push(
+            json!({"project": sp.project, "workspace": sp.name, "state": sp.state(), "source": pr.source}),
+        );
+        // Times are written alike, so they compare as text.
+        if newest.as_ref().is_none_or(|n| pr.seen > n.seen) {
+            newest = Some(pr);
+        }
+    }
+    let Some(pr) = newest else {
+        bail!("{}", nobody_has(url));
+    };
+    let mut pr = json!(pr);
+    // These are each workspace's own.
+    if let Some(o) = pr.as_object_mut() {
+        o.remove("source");
+        o.remove("outcome");
+    }
+    Ok(json!({"pr": pr, "workspaces": workspaces}))
+}
+
+fn nobody_has(url: &str) -> String {
+    format!("no workspace on {} has {url}", crate::machines::my_name())
+}
+
+fn parse(url: &str) -> Result<forge::PrUrl> {
+    forge::pr_url(url).ok_or_else(|| anyhow!("{url} is not a PR URL"))
+}
+
+/// `pr_add`: record a PR that the workspace's branch does not tell. The PR as it is now.
+pub async fn add(sp: &Space, url: &str) -> Result<Pr> {
+    let u = parse(url)?;
+    let k = u.key();
+    // It may be there already, or be about to be found, which is news where an added one is not.
+    if let Some(pr) = look(sp).await?.find(&k) {
+        return Ok(pr.clone());
+    }
+    let w = watched(sp);
+    let _looking = w.looking.lock().await;
+    let ws = sp.workspace_toml()?;
+    let project = sp
+        .project
+        .clone()
+        .ok_or_else(|| anyhow!("{} is not a workspace", sp.label()))?;
+    let (pc, repo) = repo_of(&project, &ws, &u).await?;
+    let setting = repo
+        .as_ref()
+        .and_then(|r| pc.repos.get(r))
+        .and_then(|r| r.forge.as_deref())
+        .or(pc.forge.as_deref().filter(|_| repo.is_some()));
+    if let (Some(r), Some(f)) = (&repo, setting.filter(|f| *f != u.forge)) {
+        bail!("cannot read {url}: {r}'s forge is {f}");
+    }
+    let read = async {
+        let mut a = forge::one(&project, &u.url(), &u).await?;
+        if a.state == State::Open {
+            forge::complete(&project, &mut a).await?;
+        }
+        anyhow::Ok(a)
+    };
+    let a = read.await.with_context(|| format!("cannot read {url}"))?;
+    // Others may have been recorded or taken back since.
+    let mut r = load(sp).unwrap_or_default();
+    if let Some(pr) = r.find(&k).or_else(|| r.find(&key(&a.url)?)) {
+        return Ok(pr.clone());
+    }
+    let mut pr = Pr::new(repo, Source::Added);
+    update(&mut pr, &a, Utc::now());
+    r.prs.push(pr.clone());
+    save_if_same(sp, &ws, &r)?;
+    {
+        let mut p = w.pace.lock().unwrap();
+        p.stirred = Some(Instant::now());
+        p.moving |= pr.is_moving();
+    }
+    events::changed();
+    Ok(pr)
+}
+
+/// The project's repository a PR is in: one that the workspace has first.
+async fn repo_of(
+    project: &Path,
+    ws: &WorkspaceToml,
+    u: &forge::PrUrl,
+) -> Result<(config::ProjectConfig, Option<String>)> {
+    let pc = config::load_project(project)?;
+    let of = crate::workspaces::repos_at(project, &pc, &u.repo()).await;
+    let here = of.iter().find(|r| ws.repos.contains_key(*r));
+    let repo = here.or(of.first()).cloned();
+    Ok((pc, repo))
+}
+
+/// `pr_rm`: take back an `add`.
+pub async fn rm(sp: &Space, url: &str) -> Result<()> {
+    let k = parse(url)?.key();
+    let w = watched(sp);
+    // A look that is under way would write it again.
+    let _looking = w.looking.lock().await;
+    let mut r = load(sp).unwrap_or_default();
+    match r.find(&k).map(|p| p.source) {
+        None => bail!("{} does not have {url}", sp.label()),
+        Some(Source::Added) => {}
+        Some(_) => bail!("{url} belongs to {} by its branch", sp.name),
+    }
+    r.prs.retain(|p| key(&p.url).as_ref() != Some(&k));
+    save(sp, &r)?;
+    events::changed();
+    Ok(())
+}
+
 /// The workspace on this machine that has a PR: an active one first.
 fn workspace_of(cfg: &UserConfig, key: &str) -> Option<Space> {
-    active_workspaces(cfg).into_iter().find(|sp| {
-        load(sp).is_ok_and(|r| {
-            r.prs
-                .iter()
-                .any(|p| self::key(&p.url).as_deref() == Some(key))
-        })
-    })
+    active_workspaces(cfg)
+        .into_iter()
+        .find(|sp| load(sp).is_ok_and(|r| r.find(key).is_some()))
 }
 
 /// How a wait ended: the exit status, and what became of each PR.
@@ -700,13 +844,7 @@ pub async fn wait(cfg: &UserConfig, target: Option<&str>, at: Option<Space>) -> 
                 look(&here).await?;
                 sp = workspace_of(cfg, &u.key());
             }
-            let none = || {
-                anyhow!(
-                    "no workspace on {} has {}",
-                    crate::machines::my_name(),
-                    target.unwrap_or_default()
-                )
-            };
+            let none = || anyhow!(nobody_has(target.unwrap_or_default()));
             (sp.ok_or_else(none)?, Some(u.key()))
         }
     };
@@ -864,7 +1002,7 @@ mod tests {
             with(Some(Fail), "h3"),
             with(Some(Fail), "h3"),
         ];
-        let got = story(&mut Pr::found("a"), &looks);
+        let got = story(&mut Pr::new(Some("a".into()), Source::Found), &looks);
         let (p, f) = ("pr.checks_passed", "pr.checks_failed");
         let want: Vec<Vec<&str>> = vec![
             vec!["pr.opened"],
@@ -896,10 +1034,10 @@ mod tests {
             with(Some(Pass), "h1"),
             with(Some(Pass), "h2"),
         ];
-        let got = story(&mut Pr::found("a"), &looks);
+        let got = story(&mut Pr::new(Some("a".into()), Source::Found), &looks);
         assert_eq!(got, [vec!["pr.opened"], vec![], vec![], vec![]]);
         // Nor when the two looks are too close.
-        let mut pr = Pr::found("a");
+        let mut pr = Pr::new(Some("a".into()), Source::Found);
         let now = Utc::now();
         update(&mut pr, &looks[0], now);
         let soon = now + chrono::Duration::from_std(settle() / 2).unwrap();
@@ -914,7 +1052,7 @@ mod tests {
             ..answer()
         };
         let got = story(
-            &mut Pr::found("a"),
+            &mut Pr::new(Some("a".into()), Source::Found),
             &[
                 review(Review::ReviewRequired),
                 review(Review::ChangesRequested),
@@ -939,7 +1077,10 @@ mod tests {
         );
         // One that was over when it was found is only that.
         assert_eq!(
-            story(&mut Pr::found("a"), &[state(State::Merged)]),
+            story(
+                &mut Pr::new(Some("a".into()), Source::Found),
+                &[state(State::Merged)]
+            ),
             [["pr.merged"]]
         );
     }
@@ -948,7 +1089,7 @@ mod tests {
     fn one_that_was_given_starts_where_it_is() {
         let mut pr = Pr {
             source: Source::CreatedFrom,
-            ..Pr::found("a")
+            ..Pr::new(Some("a".into()), Source::Found)
         };
         let approved = |checks| Answer {
             review: Some(Review::Approved),

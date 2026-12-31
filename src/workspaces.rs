@@ -629,6 +629,22 @@ async fn setup_then_activate(
 }
 
 /// `dk ws new`.
+/// A project's repositories whose origin is `<host>/<path>`.
+pub async fn repos_at(project: &Path, pc: &config::ProjectConfig, key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in pc.repos.keys() {
+        // A clone's own origin, else the url docket.toml gives.
+        let origin = match raw_origin(&pc.repo_path(project, name)).await {
+            Some(o) => Some(o),
+            None => pc.repos[name].url.clone(),
+        };
+        if origin.and_then(|o| forge::reduce_remote(&o)).as_deref() == Some(key) {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
 pub async fn ws_new(project: &Path, args: NewArgs, who: &Asker, out: Out) -> Result<Value> {
     let caller = who.by.as_str();
     // Step 1: refuse, making nothing.
@@ -662,17 +678,7 @@ pub async fn ws_new(project: &Path, args: NewArgs, who: &Asker, out: Out) -> Res
     if let Some(url) = &args.pr {
         let u = forge::pr_url(url).ok_or_else(|| anyhow!("cannot read {url}: not a PR URL"))?;
         let key = u.repo();
-        let mut matches = Vec::new();
-        for name in pc.repos.keys() {
-            // A clone's own origin, else the url docket.toml gives.
-            let origin = match raw_origin(&pc.repo_path(project, name)).await {
-                Some(o) => Some(o),
-                None => pc.repos[name].url.clone(),
-            };
-            if origin.and_then(|o| forge::reduce_remote(&o)).as_deref() == Some(key.as_str()) {
-                matches.push(name.clone());
-            }
-        }
+        let mut matches = repos_at(project, &pc, &key).await;
         let repo = match matches.len() {
             0 => bail!("no repository of {} is {key}", project.display()),
             1 => matches.remove(0),

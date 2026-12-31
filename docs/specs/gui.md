@@ -108,7 +108,7 @@ A new streaming operation on the socket, and a CLI command over it.
   `state`, `activity`, `space`, `main`, `model`, `launcher`), plus `request`: the open request as
   `{"rid", "method", "params"}`, or `null`. `model` is the model the session's agent last reported, as
   `{"id", "name"}`, or `null` (see "Harness and model"); `launcher` is the `acp` command the session was started with.
-  A workspace also has `prs` ([prs.md](prs.md), "The record"). The spike of terminals adds `terminals` to a workspace,
+  A workspace also has `prs`, and the snapshot `prs_every` ([prs.md](prs.md), "The record"). The spike of terminals adds `terminals` to a workspace,
   a bot and an available project ([`docs/spikes/terminal.md`](../spikes/terminal.md)); they are not part of this spec.
   Sessions in `ended` are left out. A project whose folder is missing has `available` `false` and no workspaces. A bot that is unavailable or in conflict has `status` `unavailable` or `conflict`,
   a `reason`, and no sessions. A workspace's `state` is one of [projects.md](projects.md)'s states (`creating`, `setting_up`, `active`,
@@ -276,13 +276,17 @@ Every operation of the core, and where it is in the GUI.
 | `ws_show` | `dk ws show` | the workspace tab, for its record and the end of `setup.log` |
 | `repo_clone` | `dk repo clone` | "Clone" in the project tab, on a repository that is not cloned |
 | `ws_rm` | `dk ws rm` | "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
+| `pr_ls` | `dk pr ls` | the chips under a workspace (from `watch`); "Look now" in the workspace tab is its `--refresh` |
+| `pr_add`, `pr_rm` | `dk pr add/rm` | "Add a PR", and "Remove" on one that was added, in the workspace tab |
+| `pr_show` | `dk pr show` | "Go to", which finds a workspace by a PR's number, title or link |
+| `pr_wait` | `dk pr wait` | no: it is for agents |
 | `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
 | `machine_ls` | `dk machine ls` | the sidebar's sections (from `watch`) |
 | `machine_add`, `machine_rm`, `machine_name` | `dk machine add/rm/name` | no: `ssh` may have to ask in a terminal |
 | `acp_*`, `ping`, `stop` | `dk acp`, `dk serve stop` | no |
 
 The **workspace tab** is opened by clicking a workspace. It shows its slug, title, folder, who created it,
-its repositories with their checkout path, branch and base, its sessions, the end of `setup.log`, and the
+its repositories with their checkout path, branch and base, its PRs ([prs.md](prs.md), "The page"), its sessions, the end of `setup.log`, and the
 operations above. How they work:
 
 - The workspace tab is read again (`ws_show`) each time it is shown and when the workspace's state or repositories
@@ -354,6 +358,8 @@ None for this build.
 
 ## Changes
 
+- 2026-12-31, with phase 2 of [prs.md](prs.md): a workspace's PRs in its tab, one mark for a forge that does not answer on
+  the project's row, and "Go to" by a PR.
 - 2026-12-30, with phase 2 of [identities.md](identities.md): "Needs you", its count and ⌘J have what waits for me or for
   everyone, and what waits for others is folded below; ending or deleting what is for somebody else names them first.
 - 2026-12-30, with [identities.md](identities.md): the snapshot has `you`, `people`, `mistakes` and `for`; on a shared docket

@@ -130,7 +130,7 @@ focus, so keys without ⌘ always reach the shell.
 
 | Shortcut | What it does |
 | --- | --- |
-| ⌘K | Go to: type part of a name, choose a bot, project, workspace, session or terminal |
+| ⌘K | Go to: type part of a name, choose a bot, project, workspace, session or terminal; a PR's number, title or link finds its workspace ([prs.md](prs.md)) |
 | ⌘J | Go to the next entry of "Needs you" |
 | ⌘1 to ⌘8, ⌘9 | the tab at that place, the last tab |
 | ⌘⇧[ and ⌘⇧] | the tab to the left, to the right |

@@ -102,6 +102,18 @@ test('the banner shows when dk serve dies, and the page reconnects when it is ba
   await expect(page.getByTestId('chat')).toContainText('echo: kept while down');
 });
 
+test('a tab I just opened is there after a reload, however soon that comes', async ({ page }) => {
+  await page.goto(d.url);
+  await expect(page.getByTestId('ws-w')).toBeVisible();
+  await Promise.all([page.waitForNavigation(), page.evaluate(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid=workspace-view]')) location.reload();
+    }).observe(document.body, { childList: true, subtree: true });
+    document.querySelector('[data-testid=ws-w]').click();
+  })]);
+  await expect(page.getByTestId('workspace-view')).toBeVisible();
+});
+
 test('a new session starts from the workspace and opens in a tab', async ({ page }) => {
   await page.goto(d.url);
   await page.getByTestId('ws-w').hover();

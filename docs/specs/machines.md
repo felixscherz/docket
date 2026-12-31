@@ -155,7 +155,7 @@ dk machine name [<name>]              # show or set this machine's name
   address may all end in `@<machine>`: `docket@server`, `fix-login@server`, `bot:po@server`, `0135967329f9@server`. A command
   that takes one goes to that machine without `--on`, and fails when its arguments name different machines.
   `@` with this machine's own name is the same as none.
-- `--on all` works for `dk bot ls`, `dk project ls`, `dk ws ls`, `dk session ls` and `dk pr ls`, and adds the machine to each row.
+- `--on all` works for `dk bot ls`, `dk project ls`, `dk ws ls`, `dk session ls`, `dk pr ls` and `dk pr show`, and adds the machine to each row.
   Machines that are away are named on stderr.
 - A name without a machine means this machine, or the one in `--on`. `dk` never looks for it on the others, and says so
   when it finds nothing: `no workspace fix-login on laptop`.
@@ -175,7 +175,7 @@ In the protocol, a request may have `on` beside `ctx`. The daemon opens a stream
 - The machine that was dialled allows everything except stopping its daemon.
 - The machine that dialled allows what `allow` says, checked before the request runs:
   - `full`, the default: everything except stopping its daemon.
-  - `see`: what only reads (the `ls`, `show` and `read` operations, `session_wait`, `watch`, icons, PRs), and `send`.
+  - `see`: what only reads (the `ls`, `show` and `read` operations, `session_wait`, `watch`, icons, `pr_wait`), and `send`.
     Anything else fails: `<this machine> does not let <machine> do this (allow = "see")`.
 - `dk machine add` says what it allows: `server can do everything on laptop while linked; --allow see limits it`.
 

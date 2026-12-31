@@ -154,6 +154,7 @@ I update my own docket, outside docket, from a commit whose tests pass.
 - **Session**: one ACP session in a space.
 - **Message**: text one session, or I, send to an address (a session or `bot:<name>`) with `dk send`; it says who sent
   it and where to reply.
+- **PR**: a pull request on GitHub or a merge request on GitLab. A workspace has those opened from its branches.
 - **Wake-up**: a message a session asked docket with `dk wake` to send it once, at a time or when a command has ended.
 - **Note**: the fixed text docket adds to a bot's system prompt, saying that it runs in docket and has `dk`.
 - **Launcher**: the command that starts an ACP agent for a session; a harness is a launcher's name.

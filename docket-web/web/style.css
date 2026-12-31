@@ -216,7 +216,10 @@ details.msg.tool[open] summary::after { content: '▾'; }
 .pr.draft { color: var(--dim); }
 .pr.merged { color: #b48cff; border-color: #4b3a6b; }
 .pr.closed { color: var(--bad); border-color: #6b2f2f; }
-.pr.err { color: var(--bad); cursor: help; }
+.pr.late, tr.late td { opacity: .5; }
+h3 .mini + .mini { margin-left: 6px; }
+button.pr { background: none; font-family: inherit; cursor: pointer; }
+.trouble { color: var(--bad); cursor: help; }
 .pr .checks.fail { color: var(--bad); }
 .pr .checks.pending { color: var(--wait); }
 
