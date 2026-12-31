@@ -308,6 +308,32 @@ enum PrCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Show a PR as last known, and the workspaces that have it.
+    Show {
+        /// The PR's URL.
+        url: String,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record a PR that a workspace works on, when it is not from the branch checked out there.
+    Add {
+        /// The PR's URL.
+        url: String,
+        /// A workspace slug; the workspace of the current folder when left out.
+        workspace: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Take back what dk pr add recorded.
+    Rm {
+        /// The PR's URL.
+        url: String,
+        /// A workspace slug; the workspace of the current folder when left out.
+        workspace: Option<String>,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Wait until the checks of a workspace's PRs, or of one PR, are done. Exits with 0 when they passed, 2 when one
     /// failed, and 3 when there is nothing to wait for.
     Wait {
@@ -622,6 +648,8 @@ fn on_machine(cli: Cli) -> Result<i32> {
     }
     let machines = request(Request::MachineLs)?;
     let mut code = 1;
+    // Which machines do not have a PR matters only when none has it.
+    let mut without = Vec::new();
     for m in machines.as_array().into_iter().flatten() {
         let name = m["name"].as_str().unwrap_or("");
         if m["dialled_this"] == true {
@@ -674,13 +702,25 @@ fn on_machine(cli: Cli) -> Result<i32> {
                 refresh: *refresh,
                 json: false,
             }),
+            Cmd::Pr {
+                cmd: PrCmd::Show { url, json: false },
+            } => pr(PrCmd::Show {
+                url: url.clone(),
+                json: false,
+            }),
             _ => bail!(
-                "--on all goes with dk bot ls, dk project ls, dk ws ls, dk session ls and dk pr ls"
+                "--on all goes with dk bot ls, dk project ls, dk ws ls, dk session ls, dk pr ls and dk pr show"
             ),
         };
         match ls {
             Ok(_) => code = 0,
+            Err(e) if e.to_string().starts_with("no workspace on ") => without.push(e),
             Err(e) => eprintln!("dk: {e:#}"),
+        }
+    }
+    if code != 0 {
+        for e in without {
+            eprintln!("dk: {e:#}");
         }
     }
     Ok(code)
@@ -1362,6 +1402,55 @@ fn pr(cmd: PrCmd) -> Result<i32> {
             }
             return Ok(code.unwrap_or(0));
         }
+        PrCmd::Show { url, json } => {
+            let v = request(Request::PrShow { url })?;
+            if json {
+                print_data(&v);
+                return Ok(0);
+            }
+            println!("{}", pr_line(&v["pr"]));
+            if let Some(e) = v["pr"]["error"].as_str() {
+                println!("  error: {e}");
+            }
+            for w in v["workspaces"].as_array().into_iter().flatten() {
+                let how = match text(&w["source"]) {
+                    "added" => "added",
+                    "created_from" => "made from it",
+                    _ => "by its branch",
+                };
+                println!(
+                    "  {:<24} {:<12} {how:<14} {}",
+                    q(&w["workspace"]),
+                    text(&w["state"]).replace('_', " "),
+                    text(&w["project"])
+                );
+            }
+            return Ok(0);
+        }
+        PrCmd::Add {
+            url,
+            workspace,
+            project,
+        } => {
+            let v = request(Request::PrAdd {
+                url,
+                workspace,
+                project,
+            })?;
+            println!("{}", pr_line(&v));
+            return Ok(0);
+        }
+        PrCmd::Rm {
+            url,
+            workspace,
+            project,
+        } => {
+            return simple(Request::PrRm {
+                url,
+                workspace,
+                project,
+            })
+        }
     };
     let v = request(Request::PrLs {
         workspace,
@@ -1379,25 +1468,7 @@ fn pr(cmd: PrCmd) -> Result<i32> {
         }
         let prs = w["prs"].as_array().cloned().unwrap_or_default();
         for p in &prs {
-            let state = match text(&p["state"]) {
-                "open" if p["draft"] == true => "draft",
-                s => s,
-            };
-            let mut more: Vec<String> = Vec::new();
-            if p["state"] == "open" {
-                let checks = p["checks"].as_str().map(|c| format!("checks {c}"));
-                more.extend(checks);
-                more.extend(p["review"].as_str().map(|r| r.replace('_', " ")));
-            }
-            println!(
-                "  {:<12} #{:<5} {state:<7} {:<32} {}  {}  (seen {})",
-                p["repo"].as_str().unwrap_or("-"),
-                p["number"],
-                more.join(", "),
-                text(&p["title"]),
-                text(&p["url"]),
-                p["seen"].as_str().map(clock).unwrap_or("never".into()),
-            );
+            println!("  {}", pr_line(p));
             if let Some(e) = p["error"].as_str() {
                 println!("  {:<12} error: {e}", "");
             }
@@ -1417,6 +1488,27 @@ fn pr(cmd: PrCmd) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+fn pr_line(p: &Value) -> String {
+    let state = match text(&p["state"]) {
+        "open" if p["draft"] == true => "draft",
+        s => s,
+    };
+    let mut more: Vec<String> = Vec::new();
+    if p["state"] == "open" {
+        more.extend(p["checks"].as_str().map(|c| format!("checks {c}")));
+        more.extend(p["review"].as_str().map(|r| r.replace('_', " ")));
+    }
+    format!(
+        "{:<12} #{:<5} {state:<7} {:<32} {}  {}  (seen {})",
+        p["repo"].as_str().unwrap_or("-"),
+        p["number"],
+        more.join(", "),
+        text(&p["title"]),
+        text(&p["url"]),
+        p["seen"].as_str().map(clock).unwrap_or("never".into()),
+    )
 }
 
 fn text(v: &Value) -> &str {

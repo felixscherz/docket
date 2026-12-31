@@ -40,6 +40,9 @@ dk repo add git@github.com:acme/docs.git   # one more repository, named [repos.d
 dk ws new fix-login --repo api             # workspaces/fix-login/api on a new branch fix-login, then setup
 dk ws new --pr https://github.com/acme/api/pull/42   # pr-42, on the PR's branch
 
+dk pr ls                                   # the PRs of every workspace, with their checks and reviews
+dk pr show https://github.com/acme/api/pull/42       # which workspace works on it
+
 dk session new fix-login --prompt "Find why login fails on Safari"
 dk session ls
 dk session wait <id>; dk session read <id>

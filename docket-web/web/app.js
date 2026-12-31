@@ -152,7 +152,7 @@ function placed(snap, m, away) {
     bots: snap.bots.map((b) => ({ ...b, ...held(b), machine: m, away, path: onMachine(b.path, m), main: onMachine(b.main, m) })),
     found_bots: snap.found_bots?.map((b) => ({ ...b, path: onMachine(b.path, m) })),
     projects: snap.projects.map((p) => ({
-      ...p, ...held(p), machine: m, away, path: onMachine(p.path, m),
+      ...p, ...held(p), machine: m, away, path: onMachine(p.path, m), prs_every: snap.prs_every,
       workspaces: p.workspaces.map((w) => ({ ...w, ...whose(w), ...held(w), created_by: here(w.created_by, m) })),
     })),
   };
@@ -704,7 +704,7 @@ function places(snap) {
     for (const t of p.terminals || []) terminal(t, [p.name], owner);
     for (const w of p.workspaces) {
       const key = wsKey(p.path, w.slug);
-      list.push({ id: key, key, kind: 'workspace', where: [p.name, w.slug], owner, space: startsIn(w.state) && { space: w.slug, project: p.path } });
+      list.push({ id: key, key, kind: 'workspace', where: [p.name, w.slug], owner, prs: w.prs?.prs, space: startsIn(w.state) && { space: w.slug, project: p.path } });
       for (const s of w.sessions) session(s, [p.name, w.slug], owner);
       for (const t of w.terminals || []) terminal(t, [p.name, w.slug], owner);
     }
@@ -713,16 +713,27 @@ function places(snap) {
   return list;
 }
 
-// The places whose path has every word of `text`; first those whose own name starts with it, then has it.
+// The places whose path has every word of `text`; first those whose own name starts with it, then has it. After them the
+// workspaces with a PR that has the words in its number or title, or whose link `text` is.
 function matching(list, text) {
   const q = text.trim().toLowerCase();
   const words = q.split(/\s+/);
+  const link = prKey(q);
+  const has = (text) => { const t = text.toLowerCase(); return words.every((w) => t.includes(w)); };
+  const byPr = [];
+  for (const p of list) {
+    const path = [...p.where, p.machine].join(' ');
+    if (!q || !p.prs || has(path)) continue;
+    const pr = link ? p.prs.find((x) => prKey(x.url) === link)
+      : byAge(p.prs).find((x) => q.replace(/^#/, '') === String(x.number)) || byAge(p.prs).find((x) => has(`${path} #${x.number} ${x.title}`));
+    if (pr) byPr.push({ ...p, more: `#${pr.number} ${pr.title}`, exact: link || String(pr.number) === q.replace(/^#/, '') });
+  }
+  byPr.sort((a, b) => !!b.exact - !!a.exact);
   const rank = ({ where }) => {
     const name = where[where.length - 1].toLowerCase();
     return name.startsWith(q) ? 0 : name.includes(q) ? 1 : 2;
   };
-  return list.filter(({ where, machine }) => { const path = [...where, machine].join(' ').toLowerCase(); return words.every((w) => path.includes(w)); })
-    .sort((a, b) => rank(a) - rank(b));
+  return [...list.filter(({ where, machine }) => has([...where, machine].join(' '))).sort((a, b) => rank(a) - rank(b)), ...byPr];
 }
 
 function GoTo({ snap, spaces, go }) {
@@ -740,7 +751,7 @@ function GoTo({ snap, spaces, go }) {
   };
   return html`
     <input role="combobox" aria-expanded="true" aria-controls="places" aria-activedescendant=${found.length ? `place-${at}` : null}
-      placeholder="Part of a name" value=${text} data-testid="goto"
+      placeholder=${spaces ? 'Part of a name' : 'Part of a name, or a PR'} value=${text} data-testid="goto"
       onInput=${(e) => { setText(e.target.value); setPicked(null); }} onKeyDown=${onKey} />
     <div class="places" id="places" role="listbox" ref=${list}>
       ${found.map((p, i) => html`<div class=${`place ${i === at ? 'on' : ''}`} key=${p.id} id=${`place-${i}`} role="option"
@@ -857,6 +868,7 @@ function Work({ snap, machine, active, open, close, up }) {
             <${Icon} owner=${projectOwner(p)} size=${18} />
             <span class="name">${p.name}</span>
             ${!p.available && html`<span class="meta">unavailable</span>`}
+            <${PrTrouble} project=${p} />
             ${p.available && html`<span class="acts"><${TermButton} req=${{ space: `project:${p.path}` }} up=${up} open=${open} />
               <button class="mini" disabled=${!up} title="New workspace" data-testid="new-workspace-button"
                 onClick=${(e) => { e.stopPropagation(); setForm(form === `ws:${p.path}` ? null : `ws:${p.path}`); }}>+</button></span>`}
@@ -878,7 +890,7 @@ function Work({ snap, machine, active, open, close, up }) {
                   <button class="mini" disabled=${!up} title="New session"
                     onClick=${(e) => { e.stopPropagation(); setForm(form === `${p.path}/${w.slug}` ? null : `${p.path}/${w.slug}`); }}>+</button></span>`}
               </div>
-              <${Prs} prs=${w.prs} />
+              <${Prs} prs=${w.prs} every=${p.prs_every} />
               ${form === `${p.path}/${w.slug}` && html`<${NewSession} project=${p.path} slug=${w.slug} up=${up}
                   done=${(id) => { setForm(null); open(id); }} />`}
               ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="l3" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}
@@ -988,22 +1000,125 @@ function BotRows({ b, active, open, close, up, formOpen, toggleForm, closeForm }
 
 // ---------- PRs (docs/specs/prs.md) ----------
 
-function Prs({ prs }) {
-  const repos = Object.entries(prs?.repos || {});
-  const items = repos.filter(([, r]) => r.error).map(([repo, r]) =>
-    html`<span class="pr err" title=${r.error} key=${repo}>${repo}: forge error</span>`);
-  for (const pr of prs?.prs || []) {
-    const state = pr.draft && pr.state === 'open' ? 'draft' : pr.state;
-    const open = pr.state === 'open';
-    const checks = open && { pass: '✓', fail: '✗', pending: '…' }[pr.checks];
-    const label = repos.length > 1 && pr.repo ? `${pr.repo}#${pr.number}` : `#${pr.number}`;
-    const words = [state, open && pr.review?.replace('_', ' '), checks && `checks ${pr.checks}`].filter(Boolean).join(' · ');
-    const seen = pr.seen ? `seen ${new Date(pr.seen).toLocaleString()}` : 'not seen yet';
-    items.push(html`<a class=${`pr ${state}`} href=${pr.url} target="_blank" rel="noopener" key=${pr.url} data-testid="pr"
-        title=${[pr.title, words, seen, pr.error].filter(Boolean).join('\n')}>${label} ${state}${checks && html` <span class=${`checks ${pr.checks}`}>${checks}</span>`}</a>`);
+// What two links to the same PR have in common, as the core has it (src/forge.rs, `pr_url`), or null.
+function prKey(url) {
+  const m = /^https?:\/\/([^?#]+?)\/(pull|-\/merge_requests)\/(\d+)(?=[/?#]|$)/i.exec(url);
+  return m && `${m[1]}#${m[3]}`.toLowerCase();
+}
+
+// The newest first, by when they were opened. One that docket has not asked about yet has no time and comes first.
+const byAge = (prs) => [...prs].sort((a, b) => (Date.parse(b.created) || Infinity) - (Date.parse(a.created) || Infinity) || b.number - a.number);
+
+const CHECKS = { pass: '✓', fail: '✗', pending: '…' };
+const REVIEWS = { approved: '👍', changes_requested: '✎' };
+const stateOf = (pr) => (pr.draft && pr.state === 'open' ? 'draft' : pr.state);
+// All of a PR in words, but its title.
+const prWords = (pr) => [stateOf(pr), pr.state === 'open' && pr.checks && `checks ${pr.checks}`,
+  pr.state === 'open' && pr.review?.replace('_', ' ')].filter(Boolean).join(', ');
+const prSeen = (pr) => (pr.seen ? `seen ${clock(pr.seen)}` : 'not seen yet');
+// Not answered for in 10 minutes more than the longest docket waits; `every` is null when it only looks when told to.
+const isLate = (pr, every) => !!every && !!pr.seen && pr.state !== 'merged' && Date.now() - Date.parse(pr.seen) > (every + 600) * 1000;
+
+// Draws again every minute, since a PR gets late without anything happening.
+function useMinutes() {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 60000); return () => clearInterval(t); }, []);
+}
+
+function Prs({ prs, every }) {
+  const [all, setAll] = useState(false);
+  useMinutes();
+  const list = byAge(prs?.prs || []);
+  if (list.length === 0) return null;
+  const several = Object.keys(prs.repos || {}).length > 1;
+  const open = list.filter((p) => p.state === 'open');
+  const over = list.filter((p) => p.state !== 'open');
+  return html`<div class="prs">
+    ${[...open, ...(all ? over : over.slice(0, 1))].map((pr) => html`<${PrChip} pr=${pr} several=${several} every=${every} key=${pr.url} />`)}
+    ${over.length > 1 && html`<button class="pr more" aria-expanded=${all} onClick=${() => setAll(!all)} data-testid="more-prs"
+        title=${all ? 'Show fewer' : 'Older PRs that are merged or closed'}>${all ? '−' : `+${over.length - 1}`}</button>`}
+  </div>`;
+}
+
+function PrChip({ pr, several, every }) {
+  const state = stateOf(pr);
+  const checks = pr.state === 'open' && CHECKS[pr.checks];
+  const review = pr.state === 'open' && REVIEWS[pr.review];
+  return html`<a class=${`pr ${state} ${isLate(pr, every) ? 'late' : ''}`} href=${pr.url} target="_blank" rel="noopener" data-testid="pr"
+      title=${[pr.title, prWords(pr), prSeen(pr), pr.error].filter(Boolean).join('\n')}>${several && pr.repo}#${pr.number}${state !== 'open' && ` ${state}`}
+    ${checks && html` <span class=${`checks ${pr.checks}`} aria-label=${`checks ${pr.checks}`}>${checks}</span>`}
+    ${review && html` <span class="review" aria-label=${pr.review.replace('_', ' ')}>${review}</span>`}</a>`;
+}
+
+// What the forge did not answer in a project, once each, with the workspaces it was asked for.
+function forgeTrouble(project) {
+  const by = new Map();
+  const add = (w, repo, e) => { if (e) by.set(e, (by.get(e) || new Set()).add(repo ? `${w} (${repo})` : w)); };
+  for (const w of project.workspaces || []) {
+    for (const [repo, r] of Object.entries(w.prs?.repos || {})) add(w.slug, repo, r.error);
+    for (const pr of w.prs?.prs || []) if (pr.state !== 'merged') add(w.slug, pr.repo, pr.error);
   }
-  if (items.length === 0) return null;
-  return html`<div class="prs">${items}</div>`;
+  return [...by].map(([e, at]) => `${[...at].join(', ')}: ${e}`);
+}
+
+// The forge errors of one repository, as its workspaces had them.
+function forgeErrors(project, repo) {
+  const all = (project?.workspaces || []).flatMap((w) => [w.prs?.repos?.[repo]?.error,
+    ...(w.prs?.prs || []).filter((pr) => pr.repo === repo && pr.state !== 'merged').map((pr) => pr.error)]);
+  return [...new Set(all.filter(Boolean))];
+}
+
+// One mark for a project, however many of its workspaces the forge did not answer for.
+function PrTrouble({ project }) {
+  const said = forgeTrouble(project);
+  return said.length > 0 && html`<span class="trouble" role="img" aria-label="The forge did not answer" data-testid="forge-error"
+      title=${['The forge did not answer.', ...said].join('\n')}>⚠</span>`;
+}
+
+// The PRs of a workspace in full, in its tab.
+function PrList({ w, project, up, every }) {
+  const [busy, setBusy] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [url, setUrl] = useState('');
+  const [err, setErr] = useState('');
+  useMinutes();
+  const act = async (what, req) => {
+    setBusy(what); setErr('');
+    const r = await op({ workspace: w.slug, project, ...req });
+    setBusy('');
+    // `pr_ls` gives a look that failed with the workspace.
+    const e = r.ok ? what === 'look' && r.data[0]?.error : r.error;
+    if (e) setErr(e);
+    return !e;
+  };
+  const add = async (e) => {
+    e.preventDefault();
+    if (await act('add', { op: 'pr_add', url: url.trim() })) { setUrl(''); setAdding(false); }
+  };
+  const list = byAge(w.prs?.prs || []);
+  const shown = [...list.filter((p) => p.state === 'open'), ...list.filter((p) => p.state !== 'open')];
+  const repos = Object.entries(w.prs?.repos || {});
+  if (!startsIn(w.state) && !shown.length) return null;
+  return html`<div data-testid="workspace-prs">
+    <h3>Pull requests ${startsIn(w.state) && html`
+      <button class="mini" disabled=${!up || !!busy} onClick=${() => act('look', { op: 'pr_ls', refresh: true })} data-testid="look-now">${busy === 'look' ? 'Looking…' : 'Look now'}</button>
+      <button class="mini" disabled=${!up || !!busy} onClick=${() => setAdding(!adding)} data-testid="add-pr-button">Add a PR</button>`}</h3>
+    ${adding && html`<form class="inline" onSubmit=${add} data-testid="add-pr">
+      <input placeholder="Link to a pull request" value=${url} onInput=${(e) => setUrl(e.target.value)} data-testid="pr-url" />
+      <button class="primary" disabled=${!up || !!busy || !url.trim()}>${busy === 'add' ? 'Adding…' : 'Add'}</button></form>`}
+    ${err && html`<div class="state error" data-testid="pr-error">${err}</div>`}
+    ${repos.filter(([, r]) => r.error || r.note).map(([repo, r]) => html`<div class=${r.error ? 'state' : 'hint'} key=${repo}>${repo}: ${r.error || r.note}</div>`)}
+    ${shown.length === 0 && html`<div class="hint">None.</div>`}
+    ${shown.length > 0 && html`<table class="list">
+      <tr><th>PR</th><th>Title</th><th>State</th><th>Branch</th><th>Seen</th><th></th></tr>
+      ${shown.map((pr) => html`<tr key=${pr.url} class=${isLate(pr, every) ? 'late' : ''} data-testid=${`pr-${pr.number}`}>
+        <td><a href=${pr.url} target="_blank" rel="noopener">${pr.repo}#${pr.number}</a></td>
+        <td>${pr.title}${pr.error && html`<div class="state">${pr.error}</div>`}</td><td>${prWords(pr)}</td>
+        <td><code>${pr.branch}</code></td><td>${pr.seen ? clock(pr.seen) : 'not yet'}</td>
+        <td>${pr.source === 'added' && html`<button class="mini" disabled=${!up || !!busy} title="Added by hand: take it back"
+          onClick=${() => act('rm', { op: 'pr_rm', url: pr.url })} data-testid="pr-rm">Remove</button>`}</td></tr>`)}
+    </table>`}
+  </div>`;
 }
 
 // ---------- a spike: terminals (docs/spikes/terminal.md) ----------
@@ -1432,7 +1547,8 @@ function ProjectView({ path, up, visible, open }) {
           <td><code>${r.path}</code>${r.cloned ? '' : html` <span class="state">(not cloned)</span>
             ${r.url && html`<button class="mini" disabled=${!up || !!cloning} onClick=${() => clone(r.name)} data-testid=${`clone-${r.name}`}>${cloning === r.name ? 'Cloning…' : 'Clone'}</button>`}`}</td>
           <td><code>${r.remote || r.url || '—'}</code></td><td><code>${r.checkout}</code></td>
-          <td>${r.base || 'default branch'}</td><td>${r.forge || '—'}</td></tr>`)}
+          <td>${r.base || 'default branch'}</td><td data-testid="forge">${r.forge || '—'}
+            ${[r.forge_note, ...forgeErrors(project, r.name)].filter(Boolean).map((e) => html`<div class="state" key=${e}>${e}</div>`)}</td></tr>`)}
       </table>
       <h3>docket.toml</h3>
       <pre>${info.config_text}</pre>
@@ -1524,6 +1640,7 @@ function WorkspaceView({ project, slug, up, visible, active, open, close }) {
           ${Object.entries(rec.repos || {}).map(([n, r]) => html`<tr key=${n} data-testid=${`ws-repo-${n}`}>
             <td>${n}</td><td><code>${r.checkout}</code></td><td><code>${r.branch || '—'}</code></td><td>${r.base ? html`<code>${r.base}</code>` : '—'}</td></tr>`)}
         </table>`}
+      ${w && html`<${PrList} w=${w} project=${project} up=${up} every=${p.prs_every} />`}
       ${w && html`<h3>Sessions</h3>
         ${w.sessions.length === 0 && html`<div class="hint">None.</div>`}
         ${w.sessions.map((s) => html`<${SessionRow} s=${s} cls="" active=${active} open=${open} close=${close} up=${up} key=${s.id} />`)}`}
