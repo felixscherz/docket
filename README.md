@@ -63,6 +63,15 @@ An agent that waits for something ends its turn and has docket wake it:
 `dk wake --after "dk pr wait" "The checks are done"`, or `--in 30m` or `--at 17:30`
 ([docs/specs/triggers.md](docs/specs/triggers.md)).
 
+Several bots can work on something together in a group chat. Only who is mentioned wakes up, and gets what was said since it
+last looked ([docs/specs/groups.md](docs/specs/groups.md)):
+
+```sh
+dk group new new-api backend frontend
+dk send group:new-api "@backend @frontend move both projects to the new API"
+dk group read new-api
+```
+
 A bot is told in its system prompt that it runs in docket, and reads the skill with `dk skill`. Agents in workspaces and
 project folders are told nothing, so install the skill for them; without it they can answer a message, but do not know
 how to start an agent. From a clone of this repository:

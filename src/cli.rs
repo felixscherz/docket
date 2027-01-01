@@ -57,6 +57,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: BotCmd,
     },
+    /// Group chats with several bots.
+    Group {
+        #[command(subcommand)]
+        cmd: GroupCmd,
+    },
     /// The machines this docket is linked to.
     Machine {
         #[command(subcommand)]
@@ -84,9 +89,10 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TermCmd,
     },
-    /// Send a message to a session or a bot; it waits while a turn runs. Prints the ID of the session it went to.
+    /// Send a message to a session or a bot; it waits while a turn runs. Prints the ID of the session it went to. To a
+    /// group, post in it: that wakes the bots it mentions with @<name>, and prints the entry's number.
     Send {
-        /// A session ID or handle, or bot:<name> for the bot's main session, started if needed.
+        /// A session ID or handle, bot:<name> for the bot's main session, started if needed, or group:<name>.
         address: String,
         /// The text; `-` reads it from standard input.
         #[arg(required = true, allow_hyphen_values = true)]
@@ -434,6 +440,66 @@ struct WakeWhen {
 }
 
 #[derive(Subcommand)]
+enum GroupCmd {
+    /// Make a group of these bots. A bot that makes one is in it too.
+    New { name: String, bots: Vec<String> },
+    /// List the groups: name, members and last entry.
+    Ls {
+        /// Closed ones too.
+        #[arg(long)]
+        all: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The members, each with its session for the group and what it is doing.
+    Show {
+        name: String,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print what was said.
+    Read {
+        name: String,
+        /// Only what came after this entry.
+        #[arg(long, default_value_t = 0, value_name = "NUMBER")]
+        since: u64,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add bots.
+    Add {
+        name: String,
+        #[arg(required = true)]
+        bots: Vec<String>,
+    },
+    /// Take bots out, and end their sessions for the group.
+    Drop {
+        name: String,
+        #[arg(required = true)]
+        bots: Vec<String>,
+    },
+    /// End the bots' sessions for the group, and take no more entries.
+    Close {
+        name: String,
+        /// Also when it is for another person.
+        #[arg(long)]
+        theirs: bool,
+    },
+    /// Take entries again in a closed group.
+    Reopen { name: String },
+    /// Delete the group and what was said in it, and end the bots' sessions for it.
+    Rm {
+        name: String,
+        /// Also when it is for another person.
+        #[arg(long)]
+        theirs: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum BotCmd {
     /// Create a bot folder and add it to the inventory.
     New {
@@ -674,8 +740,14 @@ fn on_machine(cli: Cli) -> Result<i32> {
                 refresh: *refresh,
                 json: false,
             }),
+            Cmd::Group {
+                cmd: GroupCmd::Ls { all, json: false },
+            } => group(GroupCmd::Ls {
+                all: *all,
+                json: false,
+            }),
             _ => bail!(
-                "--on all goes with dk bot ls, dk project ls, dk ws ls, dk session ls and dk pr ls"
+                "--on all goes with dk bot ls, dk group ls, dk project ls, dk ws ls, dk session ls and dk pr ls"
             ),
         };
         match ls {
@@ -956,6 +1028,7 @@ fn run(cli: Cli) -> Result<i32> {
             text: text.join(" "),
         }),
         Cmd::Watch { machines } => watch(machines),
+        Cmd::Group { cmd } => group(cmd),
         Cmd::Machine { cmd } => machine(cmd),
         Cmd::Person { cmd } => person(cmd),
         Cmd::Link { as_ } => crate::machines::far_end(as_),
@@ -1014,6 +1087,28 @@ fn send(
         reply_to,
         follow,
     })?;
+    if let Some(n) = v["n"].as_u64() {
+        println!("{n}");
+        let names = |k: &str| -> Vec<String> {
+            let l = v[k].as_array().into_iter().flatten();
+            l.filter_map(|b| b.as_str().map(str::to_string)).collect()
+        };
+        let woke = match names("woke").as_slice() {
+            [] => "nobody".to_string(),
+            l => l.join(", "),
+        };
+        eprintln!(
+            "posted to {} as {n}; woke {woke}",
+            crate::client::named(&format!("group:{}", v["group"].as_str().unwrap_or("")))
+        );
+        if !names("told").is_empty() {
+            eprintln!("notified {}", names("told").join(", "));
+        }
+        for note in names("notes") {
+            eprintln!("{note}");
+        }
+        return Ok(0);
+    }
     match v["id"].as_str() {
         // The ID alone is on stdout, for scripts.
         Some(id) => {
@@ -1605,6 +1700,105 @@ fn project(cmd: ProjectCmd) -> Result<i32> {
             }
             Ok(0)
         }
+    }
+}
+
+fn group(cmd: GroupCmd) -> Result<i32> {
+    let print_json = |v: &Value| -> Result<i32> {
+        println!("{}", serde_json::to_string_pretty(v)?);
+        Ok(0)
+    };
+    let members = |v: Value| -> Result<i32> {
+        let l: Vec<&str> = v.as_array().into_iter().flatten().map(text).collect();
+        println!("{}", l.join(" "));
+        Ok(0)
+    };
+    match cmd {
+        GroupCmd::New { name, bots } => simple(Request::GroupNew {
+            name,
+            members: bots,
+        }),
+        GroupCmd::Ls { all, json } => {
+            let v = request(Request::GroupLs { all })?;
+            if json {
+                return print_json(&v);
+            }
+            for g in v.as_array().into_iter().flatten() {
+                let name = crate::client::named(text(&g["name"]));
+                if let Some(e) = g["error"].as_str() {
+                    println!("{name:<16} {e}");
+                    continue;
+                }
+                let l: Vec<&str> = g["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(text)
+                    .collect();
+                let last = match g["last"]["n"].as_u64() {
+                    Some(n) => format!(
+                        "#{n} {} {}",
+                        text(&g["last"]["from"]),
+                        clock(text(&g["last"]["time"]))
+                    ),
+                    None => "nothing said yet".into(),
+                };
+                let closed = if g["closed"] == true { "  closed" } else { "" };
+                println!("{name:<16} {}  {last}{closed}", l.join(" "));
+            }
+            Ok(0)
+        }
+        GroupCmd::Show { name, json } => {
+            let v = request(Request::GroupShow { name })?;
+            if json {
+                return print_json(&v);
+            }
+            println!("{}  {}", q(&v["name"]), text(&v["path"]));
+            if v["closed"] == true {
+                println!("closed");
+            }
+            for m in v["members"].as_array().into_iter().flatten() {
+                let what = match (m["unavailable"].as_str(), m["session"].as_str()) {
+                    (Some(e), _) => e.to_string(),
+                    (None, Some(id)) => format!(
+                        "{} {} {}",
+                        crate::client::named(id),
+                        text(&m["state"]),
+                        text(&m["activity"])
+                    ),
+                    _ => "not woken yet".into(),
+                };
+                println!("{:<16} {what}", q(&m["name"]));
+            }
+            Ok(0)
+        }
+        GroupCmd::Read { name, since, json } => {
+            let v = request(Request::GroupRead { name, since })?;
+            if json {
+                return print_json(&v);
+            }
+            for e in v.as_array().into_iter().flatten() {
+                println!(
+                    "#{} {}, {}\n{}\n",
+                    e["n"],
+                    text(&e["from"]),
+                    clock(text(&e["time"])),
+                    text(&e["text"])
+                );
+            }
+            Ok(0)
+        }
+        GroupCmd::Add { name, bots } => members(request(Request::GroupAdd {
+            name,
+            members: bots,
+        })?),
+        GroupCmd::Drop { name, bots } => members(request(Request::GroupDrop {
+            name,
+            members: bots,
+        })?),
+        GroupCmd::Close { name, theirs } => simple(Request::GroupClose { name, theirs }),
+        GroupCmd::Reopen { name } => simple(Request::GroupReopen { name }),
+        GroupCmd::Rm { name, theirs } => simple(Request::GroupRm { name, theirs }),
     }
 }
 

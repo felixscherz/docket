@@ -125,15 +125,7 @@ on 2026-12-19 in [decisions.md](decisions.md).
 
 ## 11. Group chats
 
-I want a chat with several bots, for example of different projects for a cross-project task. Drafted in
-[specs/groups.md](specs/groups.md), which answers what was open here. Settled with me on 2027-01-01:
-
-- A group is one chat, without threads.
-- A message that mentions nobody wakes nobody, for now.
-- A bot's session for a group starts with its role, its memory and the group so far, not as a copy of its main session.
-- Bots may create groups, as they may do everything else with `dk`.
-
-Still open, in the spec: can a group have bots of several machines?
+Settled in the [groups spec](specs/groups.md). Still open there: can a group have bots of several machines?
 
 ## Next steps
 

@@ -84,7 +84,10 @@ pub async fn serve() -> Result<()> {
     if let Err(e) = crate::awareness::write_note() {
         paths::log(&format!("cannot write the note for bots: {e}"));
     }
-    tokio::spawn(host.clone().deliver_waiting(host.sweep()));
+    let waiting = host.sweep();
+    let to_wake = crate::groups::recover();
+    tokio::spawn(host.clone().deliver_waiting(waiting));
+    tokio::spawn(crate::groups::wake_all(host.clone(), to_wake));
     tokio::spawn(host.clone().send_notices());
     tokio::spawn(crate::wakes::run(host.clone()));
     tokio::spawn(crate::machines::run());
@@ -582,6 +585,12 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
             reply_to,
             follow,
         } => {
+            if let Some(group) = to.strip_prefix("group:") {
+                if reply_to.is_some() || follow {
+                    bail!("--reply-to and --follow do not work with a group; mention who should answer");
+                }
+                return data(crate::groups::post(host, ctx, group, text).await?);
+            }
             let draft = draft(host, ctx, text, reply_to, follow).await?;
             match address(host, &to).await? {
                 Address::Session(sp, r) => {
@@ -599,6 +608,39 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
                     })
                 }
             }
+        }
+        Request::GroupNew { name, members } => {
+            data(crate::groups::new(host, ctx, &name, members).await?)
+        }
+        Request::GroupLs { all } => data(crate::groups::ls(all)?),
+        Request::GroupShow { name } => data(crate::groups::show(host, &name)?),
+        Request::GroupRead { name, since } => data(crate::groups::read(&name, since)?),
+        Request::GroupAdd { name, members } => data(crate::groups::add(&name, members)?),
+        Request::GroupDrop { name, members } => {
+            data(crate::groups::drop(host, ctx, &name, members).await?)
+        }
+        Request::GroupClose { name, theirs } => {
+            if !theirs {
+                not_theirs(ctx, &name, crate::groups::whom(&name)?.as_deref(), "closes")?;
+            }
+            crate::groups::close(host, ctx, &name).await?;
+            data(format!("closed group:{name}"))
+        }
+        Request::GroupReopen { name } => {
+            crate::groups::reopen(&name)?;
+            data(format!("reopened group:{name}"))
+        }
+        Request::GroupRm { name, theirs } => {
+            if !theirs {
+                not_theirs(
+                    ctx,
+                    &name,
+                    crate::groups::whom(&name)?.as_deref(),
+                    "deletes",
+                )?;
+            }
+            crate::groups::rm(host, ctx, &name).await?;
+            data(format!("deleted group:{name}"))
         }
         Request::Wake {
             r#in,
@@ -984,6 +1026,9 @@ enum Address {
 async fn address(host: &Arc<Host>, a: &str) -> Result<Address> {
     let cfg = user()?;
     let none = || anyhow!("no session or bot {a}");
+    if a.starts_with("group:") {
+        bail!("{a} is a group, which cannot be replied to; post there yourself");
+    }
     if let Some(name) = a.strip_prefix("bot:") {
         return match space::find_bot_space(&cfg, name) {
             Ok(b) => Ok(Address::Bot(b)),

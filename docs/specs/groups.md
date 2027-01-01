@@ -1,6 +1,6 @@
 # Group chats: several bots working on something together
 
-Status: Draft
+Status: Accepted; phase 1 is implemented (see Phases and Changes)
 Date: 2027-01-01
 
 A group is a chat of mine with several bots. I say what I want, the bots exchange messages and split up the work, and each
@@ -30,9 +30,9 @@ channels and threads, has answers to the questions that were open. What this tak
   - *Built-in behaviour.* Who leads, how work is split and when a bot should mention another is for the bots' roles and
     the skill.
 - **Guardrails it bends:** 10, "docket stays out of conversations". A bot that is woken gets what was said in the group
-  since it last looked, under a header. That needs a decision, and is the one this spec asks for.
+  since it last looked, under a header. That is decided with this spec.
 - **Order:** the vision does not name group chats, and bots that wake on their own (phase 1 of
-  [triggers.md](triggers.md)) are under "Now" and not built. Guardrail 1 puts them first unless I choose otherwise.
+  [triggers.md](triggers.md)) are under "Now" and not built. I chose to build groups first.
 
 ## Goals and non-goals
 
@@ -162,8 +162,9 @@ dk send group:<name> <text>|-            # posts an entry
   `group` in its record. It starts with the bot's role and memory, as `dk session new bot:<name>` does. One in `ended`,
   `error` or `handed_over` counts as none, and the next mention starts another.
 - **At most one wake waits** for a group session. A mention while one waits adds none.
-- **Its text is made when its turn starts**: the header and every entry after the last one the session has seen, without the
-  bot's own. The session has then seen them. When there is nothing new, the wake is dropped.
+- **Its text is made when its turn starts**: the header and every entry after the last one the session has seen, without what
+  that session wrote itself. The session has then seen them. When no mention is left that
+  the bot has not seen, the wake is dropped.
 - A new group session has seen nothing. It gets the latest entries, at most 50 and 20,000 characters, with a line that says
   how many came before and that `dk group read` has them. The same limit holds for a member that missed a lot.
 - A wake is for the person whom the newest entry that mentions the bot is for.
@@ -177,14 +178,14 @@ dk send group:<name> <text>|-            # posts an entry
 ```
 [docket: you were mentioned in group new-api, with bot:frontend and felix, a user. They do not see this chat: the only way to write to them is to run dk send group:new-api "<text>". Only @<name> in it wakes a bot.]
 
-#11 felix (user), 14:02
+#11 felix (user), 2027-01-01 14:02
 The old endpoint has to stay until Friday.
 
-#12 bot:frontend, 14:05
+#12 bot:frontend, 2027-01-01 14:05
 @backend which version has the new endpoint?
 ```
 
-- Everything after the header's line is what others wrote. Control characters other than line breaks and tabs are removed.
+- Everything after the header's line is what was said in the group, and a line that says how much was left out. Control characters other than line breaks and tabs are removed.
 - Guidance: the wording is a first guess. messages.md found that agents often answer in their own chat, and that small
   changes of the header matter. Try this one in the same way, with Claude Code and opencode.
 
@@ -278,9 +279,25 @@ By hand, with Claude Code and with opencode: the first and third success criteri
 
 ## Changes
 
-None yet.
+- 2027-01-01, accepted. Bots may create groups. Groups are built before triggers. Members stay bots of one machine for now.
+- 2027-01-01, phase 1 implemented. Adaptations and readings:
+  - Whether a member has to wake follows from the entries and from what it was shown, so nothing about it is kept twice. When a
+    bot cannot run or its session does not start, the mention is tried again at the next mention and when `dk serve` starts.
+  - A wake is dropped when no unseen mention is left, not only when nothing is new: a refused post can have shown the mention, and
+    what came after it may mention nobody.
+  - "Without the bot's own" means what the same session wrote. What the bot posted from its main session, or from an earlier
+    session for the group, is shown with `(you)`, since the session does not know it.
+  - A time has its date, since a bot may wake days later.
+  - Ending a group session by hand while a wake waits means that the bot is not woken for it again. There is no event
+    `message.undelivered` for a wake, because the entry is still in the group.
+  - A group session that cannot be resumed is replaced at once, as a bot's main session is, and not only at the next mention.
+  - `@bot:<name>` is a mention too, as the prompt names members that way, and capitals do not matter. A bot called `all` cannot be
+    a member.
+  - `drop`, `close` and `rm` run by a group session of the same group do not wait for it to end.
+  - A person's message is written down with the person on every docket, not only on a shared one, as `felix (user)`.
+  - The header was not tried with real agents yet. That is part of the first success criterion, by hand.
 
 ## Open questions
 
-1. **Bots of several machines in one group.** This draft leaves it out. It would need the links to carry wakes and the entries
+1. **Bots of several machines in one group.** Left out for now. It would need the links to carry wakes and the entries
    before them, which is best decided once messages between machines are settled.

@@ -15,6 +15,7 @@ pub mod events;
 pub mod fake_agent;
 pub mod forge;
 pub mod git;
+pub mod groups;
 pub mod host;
 pub mod icon;
 pub mod instance;

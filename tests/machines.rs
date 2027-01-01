@@ -660,3 +660,44 @@ fn a_stream_that_ends_by_itself_is_no_lost_connection() {
         .unwrap();
     assert_eq!((&last["type"], &last["code"]), (&json!("exit"), &json!(3)));
 }
+
+#[test]
+fn a_group_on_another_machine() {
+    let (laptop, server) = two();
+    server.bot("po");
+    laptop.bot("mine");
+    laptop.dk(&["group", "new", "plan@server", "po"]).ok();
+    assert!(laptop.dk(&["group", "ls"]).ok().stdout.is_empty());
+    assert!(laptop
+        .dk(&["--on", "all", "group", "ls"])
+        .ok()
+        .stdout
+        .contains("plan@server"));
+    let o = laptop.dk(&["send", "group:plan@server", "@po hello"]);
+    assert!(
+        o.ok()
+            .stderr
+            .contains("posted to group:plan@server as 1; woke po"),
+        "{}",
+        o.stderr
+    );
+    server.until("the wake", || {
+        let v = server.dk(&["group", "show", "plan", "--json"]).ok().json();
+        v["members"][0]["activity"] == "idle" && v["members"][0]["state"] == "active"
+    });
+    // Members are bots of its own machine.
+    fails_with(
+        &laptop.dk(&["group", "add", "plan@server", "mine@laptop"]),
+        "different machines",
+    );
+    let id = Env::id(laptop.dk(&["bot", "start", "mine"]).ok());
+    let o = laptop.dk_env(
+        &laptop.root(),
+        &[("DOCKET_SESSION", &id), ("DOCKET_BOT_ID", "mine")],
+        &["send", "group:plan@server", "hi"],
+    );
+    fails_with(
+        &o,
+        "bot:mine@laptop is not in group plan: members are bots on this machine",
+    );
+}

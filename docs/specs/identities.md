@@ -311,6 +311,7 @@ runs the printed `authorized_keys` line against a real `sshd` where there is one
 
 ## Changes
 
+- 2027-01-01, with [groups.md](groups.md): `--theirs` for `dk group close` and `dk group rm`. Everybody is in every group.
 - 2026-12-30, phase 1 implemented. Adaptations and readings:
   - `DOCKET_FOR` in terminals, setups, hooks and handlers has whom they work for, empty for nobody. Sessions do not have it:
     whom their work is for changes with every turn, so docket looks it up by `DOCKET_SESSION`.
