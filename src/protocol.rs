@@ -398,6 +398,11 @@ pub enum Request {
         #[serde(default)]
         since: u64,
     },
+    /// Whom a text would wake and tell if the caller posted it; posts nothing.
+    GroupWakes {
+        name: String,
+        text: String,
+    },
     GroupAdd {
         name: String,
         members: Vec<String>,
@@ -595,6 +600,7 @@ impl Request {
             | BotClear { name }
             | GroupShow { name }
             | GroupRead { name, .. }
+            | GroupWakes { name, .. }
             | GroupClose { name, .. }
             | GroupReopen { name }
             | GroupRm { name, .. } => vec![name],

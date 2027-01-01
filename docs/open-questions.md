@@ -125,7 +125,7 @@ on 2026-12-19 in [decisions.md](decisions.md).
 
 ## 11. Group chats
 
-Settled in the [groups spec](specs/groups.md). Still open there: can a group have bots of several machines?
+Settled and built: the [groups spec](specs/groups.md). Still open there: can a group have bots of several machines?
 
 ## Next steps
 

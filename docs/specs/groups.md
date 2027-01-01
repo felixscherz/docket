@@ -1,6 +1,6 @@
 # Group chats: several bots working on something together
 
-Status: Accepted; phase 1 is implemented (see Phases and Changes)
+Status: Implemented
 Date: 2027-01-01
 
 A group is a chat of mine with several bots. I say what I want, the bots exchange messages and split up the work, and each
@@ -127,6 +127,7 @@ dk group new <name> <bot>...             # a bot that runs it becomes a member t
 dk group ls [--all]                      # name, members, last entry; --all: closed ones too
 dk group show <name>                     # members, each with its session and what it is doing
 dk group read <name> [--since <n>]       # the entries
+dk group wakes <name> <text>              # whom a text would wake and tell; posts nothing
 dk group add <name> <bot>...
 dk group drop <name> <bot>...            # no longer a member; ends its group session
 dk group close <name>                    # ends its group sessions; takes no entries until reopened
@@ -279,6 +280,14 @@ By hand, with Claude Code and with opencode: the first and third success criteri
 
 ## Changes
 
+- 2027-01-01, phase 2 implemented. Adaptations and readings:
+  - The page asks the core whom a text wakes, with `group_wakes`, so that it has no reading of mentions of its own. By guardrail 7
+    that is a command too, `dk group wakes`.
+  - `watch` has every group with its members, closed ones too. The sidebar folds the closed ones.
+  - `dk group show` and the page name a group session in `error`, until another one takes over.
+  - "Entries I have not seen" are kept in the browser, per group. What I wrote is never one.
+  - What a bot posts is shown as Markdown, what a person wrote as it is. An entry says whom it woke.
+  - A session for a group is named after it, `backend in new-api`, in the sidebar, its tab and "Needs you". ⌘K finds groups.
 - 2027-01-01, accepted. Bots may create groups. Groups are built before triggers. Members stay bots of one machine for now.
 - 2027-01-01, phase 1 implemented. Adaptations and readings:
   - Whether a member has to wake follows from the entries and from what it was shown, so nothing about it is kept twice. When a

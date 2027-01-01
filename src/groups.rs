@@ -585,6 +585,17 @@ pub async fn post(host: &Arc<Host>, ctx: &Ctx, name: &str, text: String) -> Resu
     Ok(json!({"group": name, "n": n, "woke": m.bots, "told": m.people, "notes": notes}))
 }
 
+/// Whom a text would wake and tell if it was posted now.
+pub async fn wakes(host: &Arc<Host>, ctx: &Ctx, name: &str, text: &str) -> Result<Value> {
+    let cfg = config::load_user()?;
+    let (from, _) = writer(host, &cfg, name, ctx).await?;
+    let known = people::state(&cfg).1;
+    let _files = files();
+    let group = Group::load(&cfg, name)?;
+    let m = mentions(text, &from, &group.toml.members, &known);
+    Ok(json!({"wakes": m.bots, "tells": m.people, "notes": m.notes}))
+}
+
 // ---------- Waking ----------
 
 /// One at a time for a member of a group, so that it gets one session.
@@ -605,6 +616,15 @@ fn session_of(bot: &Space, group: &str) -> Option<SessionRecord> {
         .into_iter()
         .filter(|r| r.group.as_deref() == Some(group) && !messages::refuses(&r.state))
         .max_by(|a, b| a.created.cmp(&b.created))
+}
+
+/// The session of a bot for a group that failed, when none came after it.
+fn failed(bot: &Space, group: &str) -> Option<SessionRecord> {
+    bot.records()
+        .into_iter()
+        .filter(|r| r.group.as_deref() == Some(group))
+        .max_by(|a, b| a.created.cmp(&b.created))
+        .filter(|r| r.state == "error")
 }
 
 /// Whom the turn is for that a member has to wake for; None when it does not have to.
@@ -805,16 +825,32 @@ pub fn ls(all: bool) -> Result<Value> {
         .collect())
 }
 
+/// Every group as `show` has it, closed ones too, for `watch`.
+pub fn snapshot(host: &Host, cfg: &UserConfig) -> Vec<Value> {
+    all_names(cfg)
+        .unwrap_or_default()
+        .iter()
+        .map(|n| {
+            described(host, cfg, n).unwrap_or_else(
+                |e| json!({"name": n, "closed": false, "members": [], "error": format!("{e:#}")}),
+            )
+        })
+        .collect()
+}
+
 pub fn show(host: &Host, name: &str) -> Result<Value> {
-    let cfg = config::load_user()?;
-    let mut v = summary(&cfg, name)?;
+    described(host, &config::load_user()?, name)
+}
+
+fn described(host: &Host, cfg: &UserConfig, name: &str) -> Result<Value> {
+    let mut v = summary(cfg, name)?;
     let members: Vec<Value> = v["members"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|b| match space::find_bot_space(&cfg, b) {
-            Ok(space) => match session_of(&space, name) {
+        .map(|b| match space::find_bot_space(cfg, b) {
+            Ok(space) => match session_of(&space, name).or_else(|| failed(&space, name)) {
                 Some(r) => json!({"name": b, "session": r.id, "state": r.state,
                     "activity": host.activity(&r.id)}),
                 None => json!({"name": b, "session": null}),

@@ -583,3 +583,47 @@ fn what_is_for_somebody_else_is_closed_only_when_i_say_so() {
     x.e.dk(&["group", "close", "hers", "--theirs"]).ok();
     x.e.dk(&["group", "rm", "hers", "--theirs"]).ok();
 }
+
+#[test]
+fn whom_a_text_would_wake_is_told_without_posting() {
+    let x = world();
+    x.e.append_config("\n[people.anna]\n");
+    let o =
+        x.e.dk(&["group", "wakes", "api", "@backend, @anna and @who"]);
+    assert_eq!(o.ok().stdout, "bot:backend\nuser:anna\n");
+    assert_eq!(o.stderr.trim(), "@who is nobody in this group");
+    assert_eq!(
+        x.e.dk(&["group", "wakes", "api", "@all"]).ok().stdout,
+        "bot:backend\nbot:frontend\n"
+    );
+    assert!(x.entries().is_empty() && x.sessions("backend").is_empty());
+}
+
+#[test]
+fn watch_shows_every_group_and_what_its_members_do() {
+    let x = world();
+    x.e.dk(&["group", "new", "old", "backend"]).ok();
+    x.e.dk(&["group", "close", "old"]).ok();
+    let id = x.woken_session("backend");
+    let mut s = std::os::unix::net::UnixStream::connect(x.e.root().join("state/dk.sock")).unwrap();
+    std::io::Write::write_all(&mut s, b"{\"op\":\"watch\"}\n").unwrap();
+    let mut l = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(s), &mut l).unwrap();
+    let v: Value = serde_json::from_str(&l).unwrap();
+    let g = &v["snapshot"]["groups"];
+    assert_eq!(
+        (text(&g[0]["name"]), g[0]["last"]["n"].as_u64()),
+        ("api", Some(1)),
+        "{g}"
+    );
+    let m = &g[0]["members"];
+    assert_eq!(
+        (text(&m[0]["session"]), text(&m[0]["activity"])),
+        (id.as_str(), "idle")
+    );
+    assert!(m[1]["session"].is_null());
+    assert_eq!(
+        (text(&g[1]["name"]), g[1]["closed"].as_bool()),
+        ("old", Some(true))
+    );
+}

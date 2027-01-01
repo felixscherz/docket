@@ -615,6 +615,9 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         Request::GroupLs { all } => data(crate::groups::ls(all)?),
         Request::GroupShow { name } => data(crate::groups::show(host, &name)?),
         Request::GroupRead { name, since } => data(crate::groups::read(&name, since)?),
+        Request::GroupWakes { name, text } => {
+            data(crate::groups::wakes(host, ctx, &name, &text).await?)
+        }
         Request::GroupAdd { name, members } => data(crate::groups::add(&name, members)?),
         Request::GroupDrop { name, members } => {
             data(crate::groups::drop(host, ctx, &name, members).await?)
@@ -1897,7 +1900,7 @@ async fn snapshot(host: &Arc<Host>, ctx: &Ctx) -> Value {
     let cfg = match user() {
         Ok(c) => c,
         Err(e) => {
-            return json!({"bots": [], "found_bots": [], "projects": [], "new_in": {"bots": null, "projects": null},
+            return json!({"bots": [], "found_bots": [], "groups": [], "projects": [], "new_in": {"bots": null, "projects": null},
                 "error": format!("{e:#}")})
         }
     };
@@ -1971,7 +1974,7 @@ async fn snapshot(host: &Arc<Host>, ctx: &Ctx) -> Value {
         "projects": cfg.new_in(config::NewIn::Projects).ok()});
     // Who the page is on this machine, and everybody's names (docs/specs/identities.md).
     let you = ctx.person.clone().unwrap_or_else(crate::people::owner);
-    json!({"bots": bots, "found_bots": found_bots, "projects": projects, "new_in": new_in,
+    json!({"bots": bots, "found_bots": found_bots, "groups": crate::groups::snapshot(host, &cfg), "projects": projects, "new_in": new_in,
         "you": you, "people": crate::people::list(&cfg), "mistakes": cfg.mistakes()})
 }
 

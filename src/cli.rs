@@ -469,6 +469,12 @@ enum GroupCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Say whom a text would wake, without posting it.
+    Wakes {
+        name: String,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
     /// Add bots.
     Add {
         name: String,
@@ -1745,6 +1751,19 @@ fn group(cmd: GroupCmd) -> Result<i32> {
                 };
                 let closed = if g["closed"] == true { "  closed" } else { "" };
                 println!("{name:<16} {}  {last}{closed}", l.join(" "));
+            }
+            Ok(0)
+        }
+        GroupCmd::Wakes { name, text: said } => {
+            let v = request(Request::GroupWakes { name, text: said })?;
+            for l in v["notes"].as_array().into_iter().flatten() {
+                eprintln!("{}", text(l));
+            }
+            for b in v["wakes"].as_array().into_iter().flatten() {
+                println!("bot:{}", text(b));
+            }
+            for p in v["tells"].as_array().into_iter().flatten() {
+                println!("user:{}", text(p));
             }
             Ok(0)
         }

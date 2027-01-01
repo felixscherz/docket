@@ -69,7 +69,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-si
 }
 .mini { font-size: 12px; padding: 0 7px; }
 /* One machine's part of the sidebar (docs/specs/machines.md). */
-.on { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 6px; }
+section.on { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 6px; }
 .on .heading {
   display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; border: 0; background: none; text-align: left;
   font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; overflow: hidden;
@@ -357,3 +357,24 @@ dialog.popup .meta, dialog.popup .launcher { color: var(--dim); font-size: 12px;
 .place:hover { background: var(--raised); }
 .place.on { background: #2a3446; }
 .place .name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+
+/* Groups (docs/specs/groups.md) */
+.news { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--accent); }
+.group-head { flex-wrap: wrap; }
+.group-head .title { font-weight: 600; }
+.group-head .members { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.group-head .members select { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; font-size: 12px; }
+.group-head .acts { display: flex; gap: 4px; }
+.member { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); font-size: 13px; }
+.member button { background: none; border: 0; padding: 2px 6px; border-radius: 14px; }
+.member .who { display: inline-flex; align-items: center; gap: 6px; padding-left: 4px; }
+.member .who:disabled { opacity: 1; }
+.member .x { opacity: .5; padding-left: 0; }
+.member .x:hover:not(:disabled) { opacity: 1; }
+.member .meta, .said .meta { color: var(--dim); font-size: 12px; }
+.said { margin: 0 0 16px; overflow-wrap: anywhere; }
+.said .from { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
+.said .text { white-space: pre-wrap; }
+.said .msg { margin: 0; }
+.said.mine { background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin-left: 15%; }
+.compose > .state { white-space: pre-wrap; margin-bottom: 4px; }
