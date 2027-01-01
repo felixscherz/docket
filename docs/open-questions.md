@@ -125,18 +125,14 @@ on 2026-12-19 in [decisions.md](decisions.md).
 
 ## 11. Group chats
 
-I want a chat with several bots, for example of different projects for a cross-project task, where I choose whether a
-message goes to one bot or to all, and they reply into the chat. Orca has this. It would build on
-[specs/messages.md](specs/messages.md), as an address `group:<name>`. Open:
+I want a chat with several bots, for example of different projects for a cross-project task. Drafted in
+[specs/groups.md](specs/groups.md), which answers what was open here. Settled with me on 2027-01-01:
 
-- **Directions so far** (2026-12-23, not yet designed): a bot takes part with a separate session per group. A bot wakes
-  another by tagging it in its reply, `@other-bot`, as in Slack or Teams; a reply without a tag wakes nobody.
-- **No limit in docket on bots waking each other.** The skill tells bots to tag another only when they need an answer
-  from it or need it to act. To revisit if bots still keep each other going.
-- What does a tagged bot get: only the reply that tags it, or everything in the chat since it was last woken?
-- Does a bot's session for a group start empty, with the bot's role and memory, or as a fork of its main session?
-- What counts as a tag: only names of members, and not in code (`@property`)? Does `@all` exist for bots?
-- Where does a group live, as a file, and can a bot create one?
+- A group is one chat, without threads.
+- A message that mentions nobody wakes nobody, for now.
+- A bot's session for a group starts with its role, its memory and the group so far, not as a copy of its main session.
+
+Still open, in the spec: may a bot create a group, and can a group have bots of several machines?
 
 ## Next steps
 
