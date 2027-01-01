@@ -368,7 +368,8 @@ pub enum Request {
         #[serde(default)]
         all: bool,
     },
-    /// A message to a session (an ID or handle) or to `bot:<name>` (docs/specs/messages.md).
+    /// A message to a session (an ID or handle) or to `bot:<name>` (docs/specs/messages.md), or an entry in
+    /// `group:<name>` (docs/specs/groups.md).
     Send {
         to: String,
         text: String,
@@ -377,6 +378,53 @@ pub enum Request {
         /// Tell the sender what becomes of the turn this starts (docs/specs/follow.md).
         #[serde(default)]
         follow: bool,
+    },
+    /// A group chat with these bots (docs/specs/groups.md).
+    GroupNew {
+        name: String,
+        members: Vec<String>,
+    },
+    /// `all`: closed ones too.
+    GroupLs {
+        #[serde(default)]
+        all: bool,
+    },
+    GroupShow {
+        name: String,
+    },
+    /// Its entries after `since`.
+    GroupRead {
+        name: String,
+        #[serde(default)]
+        since: u64,
+    },
+    /// Whom a text would wake and tell if the caller posted it; posts nothing.
+    GroupWakes {
+        name: String,
+        text: String,
+    },
+    GroupAdd {
+        name: String,
+        members: Vec<String>,
+    },
+    /// These bots are no longer members; their sessions for the group end.
+    GroupDrop {
+        name: String,
+        members: Vec<String>,
+    },
+    GroupClose {
+        name: String,
+        /// Also when it is for another person.
+        #[serde(default)]
+        theirs: bool,
+    },
+    GroupReopen {
+        name: String,
+    },
+    GroupRm {
+        name: String,
+        #[serde(default)]
+        theirs: bool,
     },
     /// Wake the calling session once: `in` a duration, `at` a time, or `after` a command has ended
     /// (docs/specs/triggers.md, "Wake-ups"). Exactly one of the three.
@@ -519,6 +567,7 @@ impl Request {
             | ProjectLs
             | WakeLs
             | TermLs => vec![],
+            GroupLs { .. } => vec![],
             // A session wakes itself.
             Wake { .. } => vec![],
             MachineAdd { .. } | MachineRm { .. } | MachineName { .. } | Watch { .. } => vec![],
@@ -546,7 +595,21 @@ impl Request {
                 .flatten()
                 .collect(),
             IconShow { space } | IconRead { space } | IconSet { space, .. } => vec![space],
-            BotRm { name, .. } | BotStart { name, .. } | BotClear { name } => vec![name],
+            BotRm { name, .. }
+            | BotStart { name, .. }
+            | BotClear { name }
+            | GroupShow { name }
+            | GroupRead { name, .. }
+            | GroupWakes { name, .. }
+            | GroupClose { name, .. }
+            | GroupReopen { name }
+            | GroupRm { name, .. } => vec![name],
+            // Members are bots on the group's machine.
+            GroupNew { name, members }
+            | GroupAdd { name, members }
+            | GroupDrop { name, members } => {
+                std::iter::once(name).chain(members.iter_mut()).collect()
+            }
             HarnessLs { space, project, .. } | SessionLs { space, project, .. } => {
                 [space.as_mut(), project.as_mut()]
                     .into_iter()

@@ -394,3 +394,18 @@ From [specs/identities.md](specs/identities.md), accepted today.
   one" of 2026-12-29 to machines that are mine alone.
 - **The server uses a login of the team's.** Tokens of one's own are left for later, with the options in the spec.
 - **Phase 2 lets an agent see who spoke**, with a line before what a person wrote on a shared docket.
+
+## 2027-01-01, group chats
+
+From [specs/groups.md](specs/groups.md), accepted today, with ideas from [cookout](https://github.com/mattpocock/cookout).
+
+- **A group is one chat with several bots, without threads.** I coordinate bots there, and they exchange messages and delegate.
+- **Only a mention wakes a bot.** What mentions nobody wakes nobody, for now. Only people can wake everyone, with `@all`.
+- **A bot has a session of its own per group**, which starts with its role, its memory and the group so far, not as a copy of
+  its main session.
+- **A bot that wakes gets what was said since it last looked.** This narrows "docket stays out of conversations" by one more
+  header and the entries after it.
+- **A bot cannot post past entries it has not seen**, so that two bots do not answer the same thing.
+- **There is one way to wake a bot**: a group uses the queues and sessions of messages.
+- **Bots may create groups**, as they have `dk`. docket has no limit on bots that wake each other; closing a group stops them.
+- **Groups are built before triggers**, although bots that wake on their own are under "Now" in the vision.

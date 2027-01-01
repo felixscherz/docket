@@ -254,6 +254,9 @@ Every operation of the core, and where it is in the GUI.
 | `session_read` | `dk session read` | what a session last said, in the office |
 | `session_ls`, `session_wait`, `send` | `dk session ls/wait`, `dk send` | not as such: the sidebar and the chat show and send the same |
 | `wake`, `wake_ls`, `wake_rm` | `dk wake`, `dk wake ls/rm` | no: they are for agents; the chat shows the message that wakes |
+| `group_new`, `group_add`, `group_drop`, `group_close`, `group_reopen`, `group_rm` | `dk group …` | "New group" in the sidebar, and a group's tab ([groups.md](groups.md)) |
+| `group_read`, `group_wakes` | `dk group read/wakes` | the entries in a group's tab, and whom its message box says it wakes |
+| `group_ls`, `group_show` | `dk group ls/show` | not as such: `watch` has the same |
 | `session_show` | `dk session show` | no: it is for agents; the sidebar and the chat show the same |
 | `session_open` | `dk session open` | no: the handover is a one-way escape to a TUI in another window; revisit with the terminal spike |
 | `session_export` | `dk session export` | no: an export is a file for scripts |
@@ -354,6 +357,8 @@ None for this build.
 
 ## Changes
 
+- 2027-01-01, with [groups.md](groups.md): "Groups" in the sidebar, a tab per group, and `groups` in the snapshot, each as
+  `group_show` gives it.
 - 2026-12-30, with phase 2 of [identities.md](identities.md): "Needs you", its count and ⌘J have what waits for me or for
   everyone, and what waits for others is folded below; ending or deleting what is for somebody else names them first.
 - 2026-12-30, with [identities.md](identities.md): the snapshot has `you`, `people`, `mistakes` and `for`; on a shared docket

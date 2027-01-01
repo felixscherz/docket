@@ -86,6 +86,9 @@ pub struct UserConfig {
     pub bots_dir: Option<String>,
     #[serde(default)]
     pub projects_dir: Option<String>,
+    /// Where group chats are (docs/specs/groups.md).
+    #[serde(default)]
+    pub groups_dir: Option<String>,
     #[serde(default)]
     pub bots: Vec<String>,
     #[serde(default)]
@@ -457,19 +460,21 @@ pub struct BotConfig {
     pub icon: Option<toml::Value>,
 }
 
-/// Where new bots and projects go (docs/specs/onboarding.md).
+/// Where new bots and projects go (docs/specs/onboarding.md), and where groups are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NewIn {
     Bots,
     Projects,
+    Groups,
 }
 
 impl UserConfig {
-    /// `bots_dir` or `projects_dir`, absolute.
+    /// `bots_dir`, `projects_dir` or `groups_dir`, absolute.
     pub fn new_in(&self, what: NewIn) -> Result<PathBuf> {
         let (key, set, default) = match what {
             NewIn::Bots => ("bots_dir", &self.bots_dir, BOTS_DIR),
             NewIn::Projects => ("projects_dir", &self.projects_dir, PROJECTS_DIR),
+            NewIn::Groups => ("groups_dir", &self.groups_dir, GROUPS_DIR),
         };
         let instance = crate::instance::current();
         if let (None, Some(dev)) = (set, &instance.dev) {
@@ -489,6 +494,7 @@ impl UserConfig {
 
 const BOTS_DIR: &str = "~/.docket/bots";
 const PROJECTS_DIR: &str = "~/.docket/projects";
+const GROUPS_DIR: &str = "~/.docket/groups";
 
 fn read_toml<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T> {
     match std::fs::read_to_string(path) {

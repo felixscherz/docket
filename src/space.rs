@@ -106,6 +106,9 @@ pub struct SessionRecord {
     pub whom: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// The group chat it is its bot's session for (docs/specs/groups.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub created: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,

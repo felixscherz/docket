@@ -31,6 +31,9 @@ pub struct Message {
     /// The address told what becomes of the turn this starts (docs/specs/follow.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<String>,
+    /// It wakes a session for what is new in this group; its text is made when its turn starts (docs/specs/groups.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Whether the text's first line is a header.
     #[serde(default)]
     pub header: bool,
@@ -116,6 +119,7 @@ impl Draft {
             from,
             whom: self.whom.clone(),
             reply_to,
+            group: None,
             header: header.is_some(),
             text: match header {
                 Some(h) => format!("{h}\n{}", self.text),

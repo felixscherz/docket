@@ -227,9 +227,10 @@ fn what_cannot_be_sent_is_refused_with_its_reason() {
         assert_eq!((o.code, o.stdout.as_str()), (1, ""));
         assert!(o.stderr.trim_end().ends_with(what), "{what}: {}", o.stderr);
     };
-    for a in ["bot:nobody", "ffffffffffff", "group:g", "w"] {
+    for a in ["bot:nobody", "ffffffffffff", "w"] {
         says(e.dk(&["send", a, "x"]), &format!("no session or bot {a}"));
     }
+    says(e.dk(&["send", "group:g", "x"]), "no group g");
     says(e.dk(&["send", &s, "  "]), "nothing to send");
     says(dk_as(&e, &s, &["send", &s, "x"]), "that is this session");
     says(

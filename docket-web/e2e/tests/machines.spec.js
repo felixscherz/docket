@@ -172,3 +172,22 @@ test('a terminal comes back with its link, shell and all', async ({ page }) => {
   const file = path.join(server.project, 'workspaces/w/mark');
   await expect.poll(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8')).toContain('kept');
 });
+
+test('a group on another machine works from its section', async ({ page }) => {
+  for (const d of [laptop, server]) {
+    d.dk(['bot', 'new', 'po', '--in', path.join(d.root, 'bots')]);
+    d.dk(['group', 'new', 'plan', 'po']);
+  }
+  await page.goto(laptop.url);
+  await on(page, 'server').getByTestId('group-plan').click();
+  await expect(page.getByTestId('group-header').getByTestId('machine')).toHaveText('server');
+  await page.getByTestId('group-prompt').fill('@po hello');
+  await expect(page.getByTestId('group-wakes')).toHaveText('wakes po');
+  await page.getByTestId('group-send').click();
+  await expect(page.getByTestId('group-entry')).toHaveText(/^you.*@po hellowoke po$/);
+  expect(laptop.dk(['group', 'read', 'plan'])).toBe('');
+  await page.getByTestId('member-po').getByTitle('Open po’s session for this group').click();
+  await expect(page.getByTestId('chat-where')).toHaveText('po › in plan');
+  await page.getByTestId('msg-from').getByRole('link', { name: 'group:plan@server' }).click();
+  await expect(page.getByTestId('group-entry')).toHaveCount(1);
+});

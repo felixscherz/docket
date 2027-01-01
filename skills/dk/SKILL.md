@@ -1,6 +1,6 @@
 ---
 name: dk
-description: Use when running in a docket session (`DOCKET_SESSION` is set) and asked to create a workspace, start an agent, message or report back to another agent or a bot, or find out what other sessions are doing; before waiting for CI, a long command or a time; when a prompt starts with `[docket: message from` or `[docket: the wake-up`; and when the user names docket or `dk`. Not for worktrees, terminals or agents managed by Orca (orca-cli).
+description: Use when running in a docket session (`DOCKET_SESSION` is set) and asked to create a workspace, start an agent, message or report back to another agent or a bot, or find out what other sessions are doing; before waiting for CI, a long command or a time; when a prompt starts with `[docket: message from`, `[docket: the wake-up` or `[docket: you were mentioned in group`; and when the user names docket or `dk`. Not for worktrees, terminals or agents managed by Orca (orca-cli).
 ---
 
 # dk
@@ -45,6 +45,22 @@ EOF
 ```
 
 Put large content in a file and name its absolute path in the message.
+
+## In a group
+
+A group is a chat of several bots and the user. You are in it with a session of its own, and wake only when somebody writes
+`@<your name>`. You then get everything said since you last looked. Your chat stays yours: write to the group with the
+`dk send group:<name>` the first line gives.
+
+- Post what the others need: a result, a question, a decision. Not that you are starting, and no thanks.
+- Write `@<name>` only for a bot that has to do or answer something: every mention costs it a turn. Without it, they read your
+  post when they next wake. Mention the user only for what needs them.
+- Do the work as always: start agents in workspaces with `--follow`, and post the outcome.
+- `not posted: … new entries` means that somebody wrote meanwhile. Read what it prints first; often nothing is left to say. Else
+  send again.
+
+`dk group new <name> <bot>...` makes a group with you in it, for work that needs several bots; `dk bot ls` shows them. `dk group
+read <name>` shows what was said, and `dk group close <name>` ends it when the work is done.
 
 ## Starting an agent
 

@@ -418,6 +418,14 @@ fn undelivered(host: &Host, space: &Space, record: &SessionRecord, deleting: boo
     crate::wakes::drop_session(space, &record.id);
     let queue = messages::session_queue(space, &record.id);
     for m in messages::waiting(&queue) {
+        // What was said in a group is still there. One that failed is woken for it again, one that was ended is not.
+        if let Some(g) = &m.group {
+            messages::remove(&queue, &HashSet::from([m.id.clone()]));
+            if record.state != "error" {
+                crate::groups::let_go(space, g);
+            }
+            continue;
+        }
         log_entry(
             &space.log_path(&record.id),
             "out",
@@ -1298,6 +1306,7 @@ impl Host {
         launcher: Launcher,
         who: &Asker,
         forked_from: Option<String>,
+        group: Option<&str>,
     ) -> Result<SessionRecord> {
         if space.kind == Kind::Project {
             // Checked before the lock too, so a start in an unavailable project makes nothing.
@@ -1314,6 +1323,7 @@ impl Host {
             started_by: who.by.clone(),
             whom: who.whom.clone(),
             forked_from,
+            group: group.map(str::to_string),
             created: paths::now_rfc3339(),
             ended: None,
             state: "starting".into(),
@@ -1351,10 +1361,30 @@ impl Host {
         harness: Option<&str>,
         who: &Asker,
     ) -> Result<String> {
+        self.start(space, harness, who, None).await
+    }
+
+    /// A bot's session for a group chat (docs/specs/groups.md).
+    pub async fn start_in_group(
+        self: &Arc<Self>,
+        bot: &Space,
+        who: &Asker,
+        group: &str,
+    ) -> Result<String> {
+        self.start(bot, None, who, Some(group)).await
+    }
+
+    async fn start(
+        self: &Arc<Self>,
+        space: &Space,
+        harness: Option<&str>,
+        who: &Asker,
+        group: Option<&str>,
+    ) -> Result<String> {
         let harness = resolve_harness(space, harness)?;
         let launcher = resolve_launcher(space, &harness)?;
         let r = self
-            .new_record(space, &harness, launcher.clone(), who, None)
+            .new_record(space, &harness, launcher.clone(), who, None, group)
             .await?;
         let sess = self.sess(space, &r.id)?;
         let start = async {
@@ -1646,6 +1676,21 @@ impl Host {
         Ok(())
     }
 
+    /// Accept a group's wake for a session, unless one waits there already.
+    pub async fn accept_wake(&self, space: &Space, id: &str, m: &Message) -> Result<()> {
+        let sess = self.sess(space, id)?;
+        let i = sess.inner.lock().await;
+        if messages::refuses(&i.record.state) {
+            return Err(Self::state_error(id, &i.record.state));
+        }
+        let queue = messages::session_queue(space, id);
+        if !messages::waiting(&queue).iter().any(|w| w.group == m.group) {
+            messages::add(space, &queue, m)?;
+            sess.publish(&i);
+        }
+        Ok(())
+    }
+
     /// The same for `bot:<name>`; `ensure_main` then delivers it.
     pub async fn accept_for_bot(&self, bot: &Space, m: &Message) -> Result<()> {
         let _main = self.main_lock(bot).await;
@@ -1679,11 +1724,24 @@ impl Host {
                 let Some(proc) = &i.proc else { return };
                 let (conn, gen) = (proc.conn.clone(), proc.gen);
                 // The oldest of the clients' prompts and the messages; messages wait while paused.
-                let message = if i.paused { None } else { sess.next_message() };
+                let mut message = if i.paused { None } else { sess.next_message() };
                 let prompt_first = match (i.queue.front(), &message) {
                     (Some(p), Some((_, m))) => p.seq < m.seq,
                     (p, _) => p.is_some(),
                 };
+                // A group's wake gets its text now, or is dropped when nothing is left to wake for.
+                let mut shown = None;
+                while let Some((queue, m)) =
+                    message.take_if(|(_, m)| !prompt_first && m.group.is_some())
+                {
+                    if let Some((m, n)) = crate::groups::compose(&sess.space, &sess.id, &m) {
+                        shown = m.group.clone().map(|g| (g, n));
+                        message = Some((queue, m));
+                        break;
+                    }
+                    messages::remove(&queue, &HashSet::from([m.id]));
+                    message = sess.next_message();
+                }
                 let (blocks, origin, done, meta, message) = if prompt_first {
                     let p = i.queue.pop_front().expect("a prompt is first");
                     let meta = json!({"from": p.who.by, "for": p.who.whom, "header": p.header});
@@ -1694,7 +1752,10 @@ impl Host {
                         return;
                     };
                     let blocks = json!([{"type": "text", "text": m.text}]);
-                    let meta = m.meta();
+                    let mut meta = m.meta();
+                    if let Some((_, n)) = &shown {
+                        meta["group_seen"] = json!(n);
+                    }
                     (blocks, None, None, meta, Some((queue, m)))
                 };
                 let whom = meta["for"].as_str().map(str::to_string);
@@ -1709,6 +1770,9 @@ impl Host {
                     messages::remove(&queue, &HashSet::from([m.id]));
                     m.follow
                 });
+                if let Some((group, n)) = shown {
+                    crate::groups::shown(&sess.space, &sess.id, &group, n);
+                }
                 let turn = self.next_turn.fetch_add(1, Ordering::SeqCst);
                 i.running = Some(Running {
                     turn,
@@ -2041,6 +2105,7 @@ impl Host {
                 src_rec.launcher.clone(),
                 who,
                 Some(src_rec.id.clone()),
+                None,
             )
             .await?;
         let src_log = space.log_path(&src_rec.id);

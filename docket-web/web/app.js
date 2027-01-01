@@ -89,7 +89,7 @@ const READ_ONLY = {
 // `bot:po@server`. What is on this machine is written without one, so tabs saved before stay good. `op` and `stream`
 // take it off again and send the request there.
 let OWN = ''; // this machine's name
-const PLACE = /^((?:project|ws|term):)?([a-z0-9][a-z0-9._-]*)\|/;
+const PLACE = /^((?:project|ws|term|group):)?([a-z0-9][a-z0-9._-]*)\|/;
 const machineOf = (key) => PLACE.exec(key || '')?.[2] || null;
 const plain = (key) => (key || '').replace(PLACE, '$1');
 const onMachine = (x, m) => (m && x ? `${m}|${x}` : x);
@@ -99,7 +99,7 @@ function here(address, m) {
   const i = address.lastIndexOf('@');
   const [name, at] = i > 0 ? [address.slice(0, i), address.slice(i + 1)] : [address, m];
   if (!at || at === OWN) return name;
-  return /^(bot|user):/.test(name) ? `${name}@${at}` : onMachine(name, at);
+  return /^(bot|user|group):/.test(name) ? `${name}@${at}` : onMachine(name, at);
 }
 const botAt = (b) => (b.machine ? `${b.name}@${b.machine}` : b.name);
 
@@ -151,6 +151,10 @@ function placed(snap, m, away) {
     people: people.map((p) => ({ name: p.name, address: here(`user:${p.name}`, m), shown: p.shown, me: p.name === snap.you })),
     bots: snap.bots.map((b) => ({ ...b, ...held(b), machine: m, away, path: onMachine(b.path, m), main: onMachine(b.main, m) })),
     found_bots: snap.found_bots?.map((b) => ({ ...b, path: onMachine(b.path, m) })),
+    groups: (snap.groups || []).map((g) => ({
+      ...g, ...whose(g), machine: m, away, key: `group:${onMachine(g.name, m)}`,
+      members: g.members.map((b) => ({ ...b, session: onMachine(b.session, m) })),
+    })),
     projects: snap.projects.map((p) => ({
       ...p, ...held(p), machine: m, away, path: onMachine(p.path, m),
       workspaces: p.workspaces.map((w) => ({ ...w, ...whose(w), ...held(w), created_by: here(w.created_by, m) })),
@@ -265,6 +269,7 @@ function textOn(hex) {
 const botOwner = (b) => ({ kind: 'bot', space: `bot:${botAt(b)}`, name: b.name || plain(b.path), icon: b.icon });
 const projectOwner = (p) => ({ kind: 'project', space: `project:${p.path}`, name: p.name, icon: p.icon });
 const findBot = (snap, name) => (snap?.bots || []).find((b) => botAt(b) === name && b.status === 'ok');
+const findGroup = (snap, key) => (snap?.groups || []).find((g) => g.key === key);
 const findProject = (snap, path) => (snap?.projects || []).find((p) => p.path === path);
 
 function iconUrl(space, v) {
@@ -325,7 +330,10 @@ function indexSessions(snap) {
   const map = {};
   if (!snap) return map;
   for (const b of snap.bots || []) {
-    for (const s of b.sessions || []) map[s.id] = { ...s, bot: botAt(b), owner: botOwner(b), where: [b.name, s.handle], title: s.main ? b.name : `${b.name} · ${s.handle}` };
+    for (const s of b.sessions || []) {
+      map[s.id] = { ...s, bot: botAt(b), owner: botOwner(b), where: [b.name, s.group ? `in ${s.group}` : s.handle],
+        title: s.main ? b.name : s.group ? `${b.name} in ${s.group}` : `${b.name} · ${s.handle}` };
+    }
   }
   for (const p of snap.projects || []) {
     for (const s of p.sessions || []) map[s.id] = { ...s, project: p.path, owner: projectOwner(p), where: [p.name, s.handle], title: `${p.name} · ${s.handle}` };
@@ -360,7 +368,8 @@ const wsKey = (project, slug) => `ws:${project}/${slug}`;
 const isWs = (k) => k && k.startsWith('ws:');
 const wsOf = (k) => { const i = k.lastIndexOf('/'); return { project: k.slice(3, i), slug: k.slice(i + 1) }; };
 const isProject = (k) => k && k.startsWith('project:');
-const isChat = (k) => !!k && k !== 'needs' && k !== 'office' && !isTerm(k) && !isWs(k) && !isProject(k);
+const isGroup = (k) => k && k.startsWith('group:');
+const isChat = (k) => !!k && k !== 'needs' && k !== 'office' && !isTerm(k) && !isWs(k) && !isProject(k) && !isGroup(k);
 // The space a tab is about, as the core's requests name it, or null for "Needs you", the office and what is gone.
 function spaceOf(k, sessions, terminals) {
   if (isWs(k)) { const { project, slug } = wsOf(k); return { space: slug, project }; }
@@ -468,7 +477,7 @@ function App() {
   // Everything on every machine. What is on another one names it, so nothing is mixed up.
   const snap = useMemo(() => own && {
     bots: sections.flatMap((x) => x.snap?.bots || []), projects: sections.flatMap((x) => x.snap?.projects || []),
-    people: sections.flatMap((x) => x.snap?.people || []),
+    people: sections.flatMap((x) => x.snap?.people || []), groups: sections.flatMap((x) => x.snap?.groups || []),
   }, [sections]);
   const sessions = useMemo(() => indexSessions(snap), [snap]);
   const terminals = useMemo(() => indexTerminals(snap), [snap]);
@@ -581,9 +590,9 @@ function App() {
     addEventListener('keydown', key, true);
     return () => removeEventListener('keydown', key, true);
   }, []);
-  // A chat and a terminal take the focus themselves; in any other tab it is on the pane, so that Tab goes on in it.
+  // A chat, a group and a terminal take the focus themselves; in any other tab it is on the pane, so that Tab goes on in it.
   useEffect(() => {
-    if (!aim || isTerm(active) || isChat(active)) return;
+    if (!aim || isTerm(active) || isChat(active) || isGroup(active)) return;
     const entry = aim.notice && [...pane.current.querySelectorAll('.entry')].find((e) => e.dataset.key === aim.notice);
     (entry || pane.current).focus();
   }, [aim]);
@@ -626,6 +635,7 @@ function App() {
                 : k === 'office' ? 'Office'
                 : isTerm(k) ? html`<${Icon} owner=${terminals[k]?.owner} size=${15} /> <span class="termicon">${'>_'}</span> ${terminals[k]?.title || `terminal ${plain(k).slice(5)}`}`
                 : isWs(k) ? html`<${Icon} owner=${projectOf(wsOf(k).project)} size=${15} /> ${wsOf(k).slug}`
+                : isGroup(k) ? html`<${Activity} activity=${busiest(findGroup(snap, k)?.members || [])} /> ${plain(k).slice(6)}`
                 : isProject(k) ? html`<${Icon} owner=${projectOf(k.slice(8))} size=${15} /> ${k.slice(8).split('/').pop()}`
                 : html`<${Icon} owner=${sessions[k]?.owner} size=${15} /> <${Activity} activity=${sessions[k]?.activity} /> ${sessions[k]?.title || plain(k).slice(0, 8)}`}
               <${Machine} name=${machineOf(k)} />
@@ -644,6 +654,8 @@ function App() {
                 ? html`<${TerminalView} id=${k.slice(5)} visible=${k === active} aim=${k === active ? aim : null} up=${upOn(k)} close=${() => close(k)} />`
                 : isWs(k)
                 ? html`<${WorkspaceView} ...${wsOf(k)} up=${upOn(k)} visible=${k === active} active=${active} open=${open} close=${close} />`
+                : isGroup(k)
+                ? html`<${GroupView} id=${k} group=${findGroup(snap, k)} aim=${k === active ? aim : null} up=${upOn(k)} away=${awayOf(k)} visible=${k === active} open=${open} close=${() => close(k)} />`
                 : isProject(k)
                 ? html`<${ProjectView} path=${k.slice(8)} up=${upOn(k)} visible=${k === active} open=${open} />`
                 : html`<${Chat} id=${k} info=${sessions[k]} aim=${k === active ? aim : null} up=${upOn(k)} away=${awayOf(k)} close=${() => close(k)} doneTick=${done[k]?.n || 0} doneData=${done[k]?.data} />`}
@@ -692,8 +704,11 @@ function places(snap) {
     const owner = botOwner(b);
     list.push({ id: `bot:${botAt(b)}`, key: main?.id, start: botAt(b), kind: 'bot', where: [b.name], owner, activity: main?.activity,
       more: main ? '' : 'starts its main session', space: { space: `bot:${botAt(b)}` } });
-    for (const s of b.sessions) if (!s.main) session(s, [b.name], owner);
+    for (const s of b.sessions) if (!s.main) session(s, s.group ? [b.name, `in ${s.group}`] : [b.name], owner);
     for (const t of b.terminals || []) terminal(t, [b.name], owner);
+  }
+  for (const g of snap?.groups || []) {
+    if (!g.away) list.push({ id: g.key, key: g.key, kind: 'group', where: [g.name], activity: busiest(g.members), more: g.closed ? 'closed' : '' });
   }
   for (const p of snap?.projects || []) {
     if (p.away) continue;
@@ -763,6 +778,7 @@ const onlyMine = (snap) => {
   return {
     ...snap,
     bots: snap.bots.map((b) => ({ ...b, sessions: b.sessions?.filter((s) => s.main || s.mine), terminals: b.terminals?.filter(mine) })),
+    groups: snap.groups.filter(mine),
     projects: snap.projects.map((p) => ({
       ...p, sessions: p.sessions?.filter(mine), terminals: p.terminals?.filter(mine),
       workspaces: p.workspaces.filter((w) => w.mine || w.sessions.some(mine) || w.terminals?.some(mine)),
@@ -843,6 +859,15 @@ function Work({ snap, machine, active, open, close, up }) {
           formOpen=${form === `bot:${b.name}`} toggleForm=${() => setForm(form === `bot:${b.name}` ? null : `bot:${b.name}`)}
           closeForm=${() => setForm(null)} close=${close} />`)}
       ${snap.found_bots?.length > 0 && html`<${FoundBots} found=${snap.found_bots} dir=${snap.new_in?.bots} first=${snap.bots.length === 0} up=${up} />`}
+      ${(snap.bots.length > 0 || snap.groups.length > 0) && html`
+        <h3>Groups <button class="mini" disabled=${!up} title="New group" data-testid="new-group-button"
+          onClick=${() => setForm(form === 'new-group' ? null : 'new-group')}>+</button></h3>`}
+      ${form === 'new-group' && html`<${NewGroup} on=${machine} bots=${snap.bots} up=${up}
+          done=${(name) => { setForm(null); open(`group:${onMachine(name, machine)}`); }} />`}
+      ${snap.groups.filter((g) => !g.closed).map((g) => html`<${GroupRow} g=${g} active=${active} open=${open} key=${g.name} />`)}
+      ${snap.groups.some((g) => g.closed) && html`<details class="found" data-testid="closed-groups">
+        <summary>${snap.groups.filter((g) => g.closed).length} closed</summary>
+        ${snap.groups.filter((g) => g.closed).map((g) => html`<${GroupRow} g=${g} active=${active} open=${open} key=${g.name} />`)}</details>`}
       <h3>Projects <button class="mini" disabled=${!up} title="New project" data-testid="new-project-button"
           onClick=${() => setForm(form === 'new-project' ? null : 'new-project')}>+</button></h3>
       ${form === 'new-project' && html`<${NewProject} on=${machine} parent=${snap.new_in?.projects} up=${up}
@@ -901,7 +926,7 @@ function SessionRow({ s, cls, active, open, close, up, label }) {
     <div class=${`row ${cls} ${active === s.id ? 'active' : ''}`} onClick=${() => open(s.id)} data-testid=${`session-${s.id}`}
         title=${`${s.harness}${s.model ? ` · ${modelName(s.model)}` : ''} · started by ${calledFor(snap, s.started_by, s)}\n${(s.launcher || []).join(' ')}`}>
       <${Activity} activity=${s.activity} />
-      <span class="name">${label || s.handle}</span>
+      <span class="name">${label || (s.group ? `in ${s.group}` : s.handle)}</span>
       <${StateTag} state=${s.state} />
       <span class="meta">${s.harness} · <${By} who=${s.started_by} />${s.other && s.other !== called(snap, s.started_by) && html` <span data-testid="for">for ${s.other}</span>`}</span>
       ${canFinish(s) && html`<span class="acts"><button class="mini" disabled=${!up || busy} title="Done: end this session"
@@ -1606,6 +1631,250 @@ function Needs({ needs, notices, open, dismiss, off, gone, forget }) {
     ${others > 0 && html`<details class="for-others" data-testid="for-others"><summary>For others (${others})</summary>${list(false)}</details>`}`;
 }
 
+// ---------- groups (docs/specs/groups.md, "The page") ----------
+
+// The last entry I have seen of each group, by its key. With when it was made, since a new one can have an old one's name.
+const seenKey = 'dk-groups-seen';
+function groupsSeen() {
+  try { return JSON.parse(localStorage.getItem(seenKey) || '{}') || {}; } catch { return {}; }
+}
+const isNew = (g) => !!g.last && groupsSeen()[g.key] !== `${g.created} ${g.last.n}`;
+function markSeen(g) {
+  if (g.last && isNew(g)) localStorage.setItem(seenKey, JSON.stringify({ ...groupsSeen(), [g.key]: `${g.created} ${g.last.n}` }));
+}
+
+function GroupRow({ g, active, open }) {
+  const snap = useContext(Snap);
+  // What I wrote myself is not news, and what is open is seen.
+  const news = active !== g.key && isNew(g) && !isMe(snap, here(g.last.from, g.machine));
+  return html`
+    <div class=${`row l1 ${active === g.key ? 'active' : ''}`} onClick=${() => open(g.key)} data-testid=${`group-${g.name}`}
+        title=${g.error || g.members.map((m) => m.name).join(', ')}>
+      <${Activity} activity=${busiest(g.members)} />
+      <span class="name">${g.name}</span>
+      ${g.error && html`<span class="meta">unreadable</span>`}
+      ${g.other && html`<span class="meta" data-testid="for">${g.other}</span>`}
+      ${news && html`<span class="news" role="img" aria-label="new messages" data-testid="group-news"></span>`}
+    </div>`;
+}
+
+function NewGroup({ on, bots, up, done }) {
+  const [name, setName] = useState('');
+  const [picked, setPicked] = useState([]);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    const r = await op({ op: 'group_new', on, name: name.trim(), members: picked });
+    setBusy(false);
+    if (r.ok) done(name.trim()); else setErr(r.error);
+  };
+  return html`
+    <form onSubmit=${submit} data-testid="new-group">
+      <input placeholder="Name" aria-label="Name" value=${name} onInput=${(e) => setName(e.target.value)} data-testid="group-name" />
+      ${bots.filter((b) => b.status === 'ok').map((b) => html`<label class="check" key=${b.name}>
+        <input type="checkbox" checked=${picked.includes(b.name)}
+          onChange=${(e) => setPicked(e.target.checked ? [...picked, b.name] : picked.filter((x) => x !== b.name))} />
+        <${Icon} owner=${botOwner(b)} size=${16} /> ${b.name}</label>`)}
+      <button class="primary" disabled=${!up || busy || !name.trim() || !picked.length}>Create group</button>
+      ${err && html`<div class="state">${err}</div>`}
+    </form>`;
+}
+
+const listed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+const DOES = { working: 'working', waiting: 'waiting for an answer' };
+
+// What a member is doing; a click opens its session for the group.
+function Member({ g, m, up, open, act }) {
+  const snap = useContext(Snap);
+  const bot = findBot(snap, g.machine ? `${m.name}@${g.machine}` : m.name);
+  const does = m.unavailable ? 'unavailable' : m.state === 'error' ? 'failed' : DOES[m.activity] || '';
+  const drop = async () => {
+    if (await ask(`Take ${m.name} out of ${g.name}? Its session for the group ends.`, 'Take out')) act('group_drop', { members: [m.name] });
+  };
+  return html`<span class="member" data-testid=${`member-${m.name}`}>
+    <button class="who" disabled=${!m.session} onClick=${() => open(m.session)}
+        title=${m.unavailable || (m.session ? `Open ${m.name}’s session for this group` : `${m.name} was not mentioned yet`)}>
+      <${Icon} owner=${bot && botOwner(bot)} size=${18} /> ${m.name} <${Activity} activity=${m.activity} />
+      ${does && html`<span class=${does === 'failed' || does === 'unavailable' ? 'state' : 'meta'}>${does}</span>`}</button>
+    <button class="x" disabled=${!up} title=${`Take ${m.name} out`} aria-label=${`Take ${m.name} out`} onClick=${drop}>×</button>
+  </span>`;
+}
+
+// One entry. A bot writes Markdown; what a person wrote is shown as it is.
+function GroupEntry({ e, g }) {
+  const snap = useContext(Snap);
+  const from = here(e.from, g.machine);
+  const bot = e.from.startsWith('bot:') && findBot(snap, from.slice(4));
+  const mine = isMe(snap, from);
+  return html`<div class=${`said ${mine ? 'mine' : ''}`} data-testid="group-entry">
+    <div class="from">${bot && html`<${Icon} owner=${botOwner(bot)} size=${22} />`}
+      <b>${e.from.startsWith('bot:') ? e.from.slice(4) : called(snap, from)}</b>
+      <span class="meta" title=${`#${e.n}`}>${clock(e.time)}</span></div>
+    ${bot || e.from.startsWith('bot:') ? html`<${Markdown} text=${e.text} />` : html`<div class="text">${e.text}</div>`}
+    ${e.wakes?.length > 0 && html`<div class="meta" data-testid="entry-woke">woke ${listed(e.wakes)}</div>`}
+  </div>`;
+}
+
+function GroupView({ id, group, aim, up, away, visible, open, close }) {
+  const snap = useContext(Snap);
+  const [entries, setEntries] = useState([]);
+  const [text, setText] = useState('');
+  const [caret, setCaret] = useState(0);
+  const [pick, setPick] = useState(0);
+  const [menuOff, setMenuOff] = useState(false);
+  const [whom, setWhom] = useState(null); // what the core says of the text in the box: {wakes, tells, notes}
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const box = useRef(null);
+  const scroller = useRef(null);
+  const last = useRef(null); // the group before it was deleted
+  if (group) last.current = group;
+  const g = group || last.current;
+  const name = plain(id).slice(6);
+  const on = machineOf(id);
+  const ask1 = (what, more = {}) => op({ op: what, on, name, ...more });
+
+  // What is new since the last entry here; all of it when the group is another one of the same name.
+  const have = useRef({ created: null, n: 0 });
+  const n = group?.last?.n || 0;
+  useEffect(() => {
+    if (!group || !up) return undefined;
+    let alive = true;
+    const fresh = have.current.created !== group.created;
+    if (!fresh && have.current.n >= n) return undefined;
+    (async () => {
+      const r = await ask1('group_read', { since: fresh ? 0 : have.current.n });
+      if (!alive) return;
+      if (!r.ok) { setErr(r.error); return; }
+      have.current = { created: group.created, n: r.data.length ? r.data[r.data.length - 1].n : fresh ? 0 : have.current.n };
+      setEntries((old) => (fresh ? r.data : [...old, ...r.data.filter((e) => !old.some((o) => o.n === e.n))]));
+    })();
+    return () => { alive = false; };
+  }, [group?.created, n, up]);
+
+  const shown = useRef(0);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !visible) return;
+    // To the end at first, and then only when I was there.
+    if (!shown.current || el.scrollHeight - el.scrollTop - el.clientHeight < 400) el.scrollTop = el.scrollHeight;
+    shown.current = entries.length;
+  }, [entries, visible]);
+  useEffect(() => { if (visible && group) markSeen(group); });
+
+  useEffect(() => {
+    if (!aim) return;
+    (box.current && !box.current.disabled ? box.current : scroller.current)?.focus();
+  }, [aim]);
+
+  // Whom it wakes, only the core says, so that the page and it cannot differ.
+  const members = (group?.members || []).map((m) => m.name).join(' ');
+  useEffect(() => {
+    if (!up || !group || group.closed) { setWhom(null); return undefined; }
+    if (!text.includes('@')) { setWhom({ wakes: [], tells: [], notes: [] }); return undefined; }
+    let alive = true;
+    const t = setTimeout(async () => {
+      const r = await ask1('group_wakes', { text });
+      if (alive) setWhom(r.ok ? r.data : null);
+    }, 80);
+    return () => { alive = false; clearTimeout(t); };
+  }, [text, members, up, group?.closed]);
+
+  const act = async (what, more) => {
+    setErr('');
+    const r = await ask1(what, more);
+    if (!r.ok) setErr(r.error);
+    return r.ok;
+  };
+  const theirs = !!g?.other;
+  const whose = theirs ? ` It is ${g.other}’s.` : '';
+  const shut = async () => {
+    if (await ask(`Close ${name}?${whose} The bots’ sessions for it end. It can be read, and opened again.`, 'Close')) act('group_close', { theirs });
+  };
+  const remove = async () => {
+    if (await ask(`Delete ${name} and everything said in it?${whose}`, 'Delete') && await act('group_rm', { theirs })) close();
+  };
+
+  // While the text before the cursor ends in `@` and the start of a name.
+  const at = /(^|[\s(])@([A-Za-z0-9._-]*)$/.exec(text.slice(0, caret));
+  const people = (snap?.people || []).filter((p) => !p.me && here(p.address, null) === here(`user:${p.name}`, on));
+  const names = g ? [...g.members.map((m) => ({ name: m.name, what: 'bot' })), { name: 'all', what: 'every bot' },
+    ...people.map((p) => ({ name: p.name, what: p.shown }))] : [];
+  const matches = at && !menuOff ? names.filter((x) => x.name.startsWith(at[2].toLowerCase()) && x.name !== at[2]) : [];
+  const sel = Math.min(pick, matches.length - 1);
+  const complete = (x) => {
+    const start = caret - at[2].length;
+    const next = `${text.slice(0, start)}${x.name} `;
+    setText(next + text.slice(caret).replace(/^ /, ''));
+    setCaret(next.length); setPick(0);
+    requestAnimationFrame(() => box.current?.setSelectionRange(next.length, next.length));
+  };
+  const canSend = up && !!group && !group.closed && !busy;
+  const send = async () => {
+    const said = box.current.value;
+    if (!said.trim() || !canSend) return;
+    setBusy(true); setErr('');
+    const r = await op({ op: 'send', on, to: `group:${name}`, text: said });
+    setBusy(false);
+    if (!r.ok) { setErr(r.error); return; }
+    setErr(r.data.notes.join('\n'));
+    // What I typed while it was sent stays.
+    setText((t) => (t === said ? '' : t));
+  };
+  const onKey = (e) => {
+    if (e.isComposing) return;
+    if (matches.length) {
+      const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (by) { e.preventDefault(); setPick((sel + by + matches.length) % matches.length); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setMenuOff(true); return; }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); complete(matches[sel]); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  };
+  const where = (e) => setCaret(e.target.selectionStart);
+
+  if (!g) return html`<div class="empty">${snap ? `There is no group ${name}.` : ''}</div>`;
+  if (g.error) return html`<div class="empty state">${g.error}</div>`;
+  const others = (snap?.bots || []).filter((b) => b.status === 'ok' && (b.machine || null) === on && !g.members.some((m) => m.name === b.name));
+  const note = away ? `${away.name} is away${away.reason ? `: ${away.reason}` : ''}`
+    : !group ? 'This group was deleted.' : group.closed ? 'This group is closed. What was said stays.' : '';
+  const says = whom && [
+    `wakes ${listed(whom.wakes) || 'nobody'}`, whom.tells.length && `tells ${listed(whom.tells)}`, ...(matches.length ? [] : whom.notes)].filter(Boolean).join(' · ');
+  return html`
+    <div class="chat-head group-head" data-testid="group-header">
+      <span class="title">${name}</span><${Machine} name=${on} />
+      <span class="members">${g.members.map((m) => html`<${Member} g=${g} m=${m} up=${up && !!group} open=${open} act=${act} key=${m.name} />`)}
+        ${others.length > 0 && html`<select value="" disabled=${!up || !group} aria-label="Add a bot" data-testid="group-add"
+          onChange=${(e) => { const b = e.target.value; e.target.value = ''; if (b) act('group_add', { members: [b] }); }}>
+          <option value="">Add…</option>${others.map((b) => html`<option value=${b.name} key=${b.name}>${b.name}</option>`)}</select>`}</span>
+      ${group && html`<span class="acts">
+        ${g.closed ? html`<button class="mini" disabled=${!up} onClick=${() => act('group_reopen')}>Reopen</button>`
+          : html`<button class="mini" disabled=${!up} onClick=${shut}>Close</button>`}
+        <button class="mini danger" disabled=${!up} onClick=${remove}>Delete</button></span>`}
+    </div>
+    <div class="chat" ref=${scroller} tabindex="-1" data-testid="group-chat">
+      ${entries.length === 0 && html`<div class="msg note">Nothing said yet. Write @ and a bot’s name to wake it.</div>`}
+      ${entries.map((e) => html`<${GroupEntry} e=${e} g=${g} key=${`${have.current.created} ${e.n}`} />`)}
+    </div>
+    <div class="compose">
+      ${note && html`<div class="info" data-testid="group-note">${note}</div>`}
+      ${err && html`<div class="state" data-testid="group-error">${err}</div>`}
+      ${matches.length > 0 && html`<div class="commands" data-testid="mentions">${matches.map((x, i) => html`
+        <div class=${`cmd${i === sel ? ' on' : ''}`} key=${x.name} data-testid="mention"
+          onMouseDown=${(e) => { e.preventDefault(); complete(x); }}><b>@${x.name}</b> <span>${x.what}</span></div>`)}</div>`}
+      <div class="box">
+        <textarea ref=${box} data-testid="group-prompt" aria-label="Message" placeholder=${canSend || busy ? 'Message, with @ for who should answer' : ''} value=${text}
+          disabled=${!group || group.closed}
+          onInput=${(e) => { setText(e.target.value); where(e); setMenuOff(false); setPick(0); }}
+          onKeyUp=${where} onClick=${where} onKeyDown=${onKey}></textarea>
+        <button class="primary" disabled=${!canSend || !text.trim()} onClick=${send} data-testid="group-send">Send</button>
+      </div>
+      <div class="info" aria-live="polite" data-testid="group-wakes">${says || ''}</div>
+    </div>`;
+}
+
 // ---------- the office (docs/specs/office.md) ----------
 
 // Everything in the office that can be clicked, with a label that says what the picture shows.
@@ -2164,6 +2433,9 @@ function MessageHead({ from, replyTo, machine }) {
   const who = (address) => {
     const a = here(address, machine);
     if (a.startsWith('user:')) return called(snap, a);
+    if (a.startsWith('group:')) {
+      return html`<a href="#" onClick=${(e) => { e.preventDefault(); open(`group:${onMachine(address.slice(6), machine)}`); }}>${a}</a>`;
+    }
     const id = a.startsWith('bot:') ? findBot(snap, a.slice(4))?.main : a;
     const s = sessions[id];
     const label = a.startsWith('bot:') || !s ? (machineOf(a) ? `${plain(a)}@${machineOf(a)}` : a) : s.title;
@@ -2178,7 +2450,7 @@ function Item({ it, sessionId, up, patch, tools }) {
     case 'user': {
       // What I wrote needs no name.
       const head = it.from && (it.replyTo || !isMe(snap, here(it.from, machineOf(sessionId))));
-      return html`<div class="msg user" data-testid="user-msg">${head && html`<${MessageHead} from=${it.from} replyTo=${it.replyTo} machine=${machineOf(sessionId)} />`}${it.text}${it.queued && html`<span class="tag" data-testid="queued">queued</span>`}${it.other && !head && html`<span class="tag">another client</span>`}</div>`;
+      return html`<div class="msg user" data-testid="user-msg">${head && html`<${MessageHead} from=${it.from} replyTo=${it.replyTo} machine=${machineOf(sessionId)} />`}${it.from?.startsWith('group:') ? it.text.trimStart() : it.text}${it.queued && html`<span class="tag" data-testid="queued">queued</span>`}${it.other && !head && html`<span class="tag">another client</span>`}</div>`;
     }
     case 'agent': return html`<${Markdown} text=${it.text} />`;
     case 'thought': return html`<details class="msg thought"><summary>Thinking</summary>${it.text}</details>`;

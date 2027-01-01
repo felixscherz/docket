@@ -26,7 +26,7 @@ pub fn changed() {
 }
 
 pub fn session_json(r: &SessionRecord) -> Value {
-    json!({"id": r.id, "harness": r.harness, "started_by": r.started_by, "for": r.whom, "state": r.state})
+    json!({"id": r.id, "harness": r.harness, "started_by": r.started_by, "for": r.whom, "group": r.group, "state": r.state})
 }
 
 /// Does a handler's `event` (a name, or a prefix such as `session.*`) match?

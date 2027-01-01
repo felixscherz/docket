@@ -26,7 +26,8 @@ it is inspiration, not something to keep or migrate.
   [app.md](docs/specs/app.md) for the Mac app, built in the phases of [app-phases.md](docs/specs/app-phases.md),
   [instances.md](docs/specs/instances.md) for working on docket in docket,
   [triggers.md](docs/specs/triggers.md) for bots that wake on a schedule or an outside event,
-  [prs.md](docs/specs/prs.md) for the pull requests of a workspace.
+  [prs.md](docs/specs/prs.md) for the pull requests of a workspace,
+  [groups.md](docs/specs/groups.md) for group chats with several bots.
 - [docs/decisions.md](docs/decisions.md): what is decided and why, as dated entries.
   Read it when a spec's reasoning is not enough.
 - [docs/open-questions.md](docs/open-questions.md): what is not decided yet.
@@ -88,7 +89,7 @@ How it is built:
 9. **Nothing assumes one machine or one person.** Everything belongs to the machine it was made on, nothing is merged by
    name, no machine depends on a coordinator, and records say who did something.
 10. **docket stays out of conversations.** What it tells an agent is the header of a message, the note for bots, and what
-    a follow, a trigger or a wake-up sends. Anything more needs a decision.
+    a follow, a trigger, a wake-up or a group sends. Anything more needs a decision.
 11. **docket keeps no secrets and opens no port beyond localhost.** Logins are those of `git`, `ssh`, the forge's CLI and
     the harnesses.
 12. **A guard against mistakes is not protection.** Whoever can run `dk` on a machine can do everything there. Say which
@@ -154,6 +155,8 @@ I update my own docket, outside docket, from a commit whose tests pass.
 - **Session**: one ACP session in a space.
 - **Message**: text one session, or I, send to an address (a session or `bot:<name>`) with `dk send`; it says who sent
   it and where to reply.
+- **Group**: a chat of mine with several bots, `group:<name>`. A bot takes part with a session of its own for it.
+- **Mention**: `@<name>` in a group, which wakes that bot or notifies that person.
 - **Wake-up**: a message a session asked docket with `dk wake` to send it once, at a time or when a command has ended.
 - **Note**: the fixed text docket adds to a bot's system prompt, saying that it runs in docket and has `dk`.
 - **Launcher**: the command that starts an ACP agent for a session; a harness is a launcher's name.

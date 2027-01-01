@@ -1,7 +1,8 @@
 //! A fake ACP agent for tests (`dk __fake-agent`). It keeps each session's history in a file under
 //! `$DOCKET_STATE_DIR/fake-agent/`, so loading, resuming and forking work across processes.
 //!
-//! What a prompt says, after the header of a message from another agent, decides what it does:
+//! What a prompt says, after the header of a message from another agent, or in the last line of what a group says,
+//! decides what it does:
 //! - `sleep N`: work for N seconds, or until cancelled
 //! - `permission`: ask for permission, then report the chosen option; `permission edit`: the same for an edit,
 //!   with its diff
@@ -137,6 +138,10 @@ impl Agent {
         // A message from another agent says after its header what to do.
         let text = match text.split_once('\n') {
             Some((h, t)) if h.starts_with("[docket: message from another agent") => t.trim(),
+            // In a group, the last line of what is new does.
+            Some((h, t)) if h.starts_with("[docket: you were mentioned in group ") => {
+                t.lines().last().unwrap_or("").trim()
+            }
             // And one from a person on a shared docket.
             Some((h, t)) if h.starts_with("[docket: message from ") && h.contains(", a user. ") => {
                 t.trim()

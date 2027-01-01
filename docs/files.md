@@ -12,6 +12,7 @@ acp_session_id = "bb4253f6-…"      # the agent's ID; empty until session/new a
 started_by = "user:felix"          # or "bot:<name>", with "@<machine>" when it is on another one
 for = "felix"                      # the person it was started for; absent when it is for everyone
 forked_from = "…"                  # only for a fork
+group = "new-api"                  # only for a bot's session for a group chat
 created = "2026-12-18T22:14:31Z"
 ended = "…"                        # set when state becomes ended or error
 state = "active"                   # starting, active, interrupted, handed_over, error, ended
@@ -42,6 +43,18 @@ there. The answer to a request has `by`, who gave it. Two more notes:
 The messages waiting for a session, and for a bot whichever main session it has. One JSON object per line:
 `{"id", "seq", "to", "from", "for", "reply_to", "header", "text"}`, where `seq` is the message's place in the order of arrival and `text`
 what the agent will get, header included. `follow` is there when someone follows it. A message leaves the file once its prompt is in the session's log.
+
+A group's wake ([specs/groups.md](specs/groups.md)) waits there with `group` and an empty `text`. Its log entry has `group_seen`, the
+last entry the prompt showed.
+
+## Group: `<groups_dir>/<name>/`
+
+`groups_dir` is in the user configuration, by default `~/.docket/groups`. `group.toml` has `members`, names of bots, and `closed`.
+
+- `.docket/chat.jsonl`: what was said, one JSON object per line: `{"n", "time", "from", "for", "session", "wakes", "text"}`, where
+  `n` counts up from 1, `session` is the bot's session that wrote it, and `wakes` are the members it wakes.
+- `.docket/state.json`: `created`, `created_by` and `for`, and for each member that was woken its `session`, the last entry that
+  session has `seen`, and the last one that is `handled`, after which a mention wakes it.
 
 ## Export: `.docket/sessions/<id>/export.json`
 

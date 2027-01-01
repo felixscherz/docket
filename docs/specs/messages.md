@@ -39,8 +39,7 @@ Non-goals:
 - Proving who sent a message. As everywhere in `dk`, identity comes from the environment and is not verified.
 - Triggers and schedules. A later spec; what they send will be messages.
 - Messages between machines.
-- **Group chats**: a chat of mine with several bots, where I send to one or to all and they reply into the chat. A
-  later spec, which this one must leave possible (see Terms, Address).
+- **Group chats**: they are in [groups.md](groups.md).
 
 ## Success criteria
 
@@ -288,6 +287,8 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 
 ## Changes
 
+- 2027-01-01, with [groups.md](groups.md): the address `group:<name>`, which takes no `--reply-to` or `--follow`; a group's wake,
+  a message whose text is made when its turn starts.
 - 2026-12-30, with phase 2 of [identities.md](identities.md): on a shared docket a line says which person wrote a prompt, and
   the header of another agent says whom it works for; `header` in queues and logs.
 - 2026-12-30, with [triggers.md](triggers.md): the header of a wake-up.
