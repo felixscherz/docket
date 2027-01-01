@@ -394,3 +394,20 @@ From [specs/identities.md](specs/identities.md), accepted today.
   one" of 2026-12-29 to machines that are mine alone.
 - **The server uses a login of the team's.** Tokens of one's own are left for later, with the options in the spec.
 - **Phase 2 lets an agent see who spoke**, with a line before what a person wrote on a shared docket.
+
+## 2027-01-01, several machines, cut down
+
+From a conversation about a team with laptops and servers of several kinds, in revision 2 of
+[specs/machines.md](specs/machines.md).
+
+- **The whole task runs on the other machine.** A bot starts an agent there and hears back. Nothing unfinished moves, and no
+  task runs on several machines.
+- **Every machine is treated the same: it can use those on its own list, and gets nothing from being on another's.** This
+  replaces "a linked machine may do everything on this one unless I say otherwise" of 2026-12-29 and its narrowing of
+  2026-12-30. There is no setting for it.
+- **A bot hears from another machine through the follow notices there are**, and I through `dk notify`, "Needs you" and my
+  handlers. Nothing gets a second way.
+- **A bot may answer its agent on another machine itself**, or ask me. I need not be linked to that machine.
+- **What a bot asks me waits until I have seen it.** Reaching me sooner is for a tool of the bot's own.
+- **I tell bots which machine is for what.** docket does not choose; tags may come later.
+- **A message to a machine that is away fails**, and the office shows this machine only.

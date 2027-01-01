@@ -145,24 +145,50 @@ pub fn emit_as(
         "for": whom,
         "data": data,
     });
+    if event == "notify" {
+        crate::notices::keep(&ev);
+    }
     let _ = bus().send(json!({"type": "event", "event": ev.clone()}));
     let cwd = space
         .map(|s| s.dir.clone())
         .filter(|d| d.is_dir())
         .unwrap_or_else(paths::home);
-    for h in handlers_for(event, space, created_by.as_deref(), session) {
-        if !event_matches(&h.event, event) {
+    let handlers = handlers_for(event, space, created_by.as_deref(), session);
+    run_handlers(handlers, ev, session.map(|r| r.started_by.as_str()), &cwd);
+}
+
+/// An event of a linked machine: my own handlers run for it, when it is for me there, as `you`, or for everyone
+/// (docs/specs/machines.md, "Watching several machines"). `started_by` is who started its session, as this machine
+/// names them.
+pub fn linked(ev: Value, you: Option<&str>, started_by: Option<&str>) {
+    if ev["for"].as_str().is_some_and(|p| Some(p) != you) {
+        return;
+    }
+    if let Ok(user) = config::load_user() {
+        run_handlers(user.on, ev, started_by, &paths::home());
+    }
+}
+
+/// Run those of the handlers that are for this event.
+fn run_handlers(
+    handlers: Vec<Handler>,
+    ev: Value,
+    started_by: Option<&str>,
+    cwd: &std::path::Path,
+) {
+    let event = ev["event"].as_str().unwrap_or("").to_string();
+    for h in handlers {
+        if !event_matches(&h.event, &event) {
             continue;
         }
         if let Some(want) = &h.started_by {
-            match session {
-                Some(r) if want.contains(&r.started_by) => {}
-                _ => continue,
+            if !started_by.is_some_and(|by| want.iter().any(|w| w == by)) {
+                continue;
             }
         }
         let ev = ev.clone();
-        let cwd = cwd.clone();
-        let event = event.to_string();
+        let cwd = cwd.to_path_buf();
+        let event = event.clone();
         tokio::spawn(async move {
             if let Err(e) = run_handler(&h, &event, &ev, &cwd).await {
                 paths::log(&format!("handler for {event} ({}) failed: {e:#}", h.run));
@@ -324,7 +350,10 @@ pub fn notify_mac() -> i32 {
         return 0;
     }
     let event = ev["event"].as_str().unwrap_or("docket");
-    let space = ev["space"]["name"].as_str().unwrap_or("");
+    let mut space = ev["space"]["name"].as_str().unwrap_or("").to_string();
+    if let Some(m) = ev["machine"].as_str() {
+        space = format!("{space} on {m}").trim_start().to_string();
+    }
     let text = match event {
         "notify" => ev["data"]["text"].as_str().unwrap_or("").to_string(),
         "session.waiting" => "waiting for an answer".into(),
@@ -335,7 +364,7 @@ pub fn notify_mac() -> i32 {
     let script = format!(
         "display notification \"{}\" with title \"docket\" subtitle \"{}\"",
         esc(&text),
-        esc(space)
+        esc(&space)
     );
     std::process::Command::new("osascript")
         .args(["-e", &script])

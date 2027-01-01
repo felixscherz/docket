@@ -358,8 +358,8 @@ The `dk` skill gains:
 3. **Checks.** Done when the third and fifth hold.
 4. **Keys and the page.**
 
-2 needs none of the others and can come first. `for` needs phase 1 of identities.md, and `@<machine>` phase 2 of
-machines.md; each is left out until then. Wake-ups have `for`.
+2 needs none of the others and can come first. `for` needs phase 1 of identities.md, and `@<machine>` a message that
+machines.md lets through; each is left out until then. Wake-ups have `for`.
 
 ### How it is verified
 

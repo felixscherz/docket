@@ -138,7 +138,7 @@ dk term kill <id>
   and `--attach` starts nothing. They also fail in the terminal they would attach to: `this is terminal <id>`.
 - A terminal starts in the spaces of the States table of [projects.md](projects.md), as today, and in available bots and
   projects.
-- `--on` and `@<machine>` work for all four, as machines.md has it. With `allow = "see"`, only `term_ls` is allowed.
+- `--on` and `@<machine>` work for all four, as machines.md has it.
 
 ### What runs in it (NORMATIVE)
 

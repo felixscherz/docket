@@ -208,12 +208,11 @@ The layout follows Orca's left and middle. Unmarked items are guidance.
 - **The keyboard.** The Mac app's shortcuts call the page's commands, and a request can be answered with the arrow keys,
   Enter and Tab ([app.md](app.md), "Keyboard"). In the browser only "Go to" has a key, ⌘K.
 - NORMATIVE. **Needs you.** A view that lists every session whose `activity` is `waiting`, whoever started it, with its
-  space, the request and the bot that started it, if one did, and every `notify` event received while the page is
-  open, newest first.
-  Clicking an entry opens its tab; a `notify` entry can be dismissed. The default notification
-  handlers still notify me only of sessions I started. `notify` events are held in the page only, so those sent while
-  no page is open reach me only through the
-  notification handlers. In the Mac app, "Needs you" also says when notifications are off, and when a clicked
+  space, the request and the bot that started it, if one did, and what `dk notify`
+  said, newest first.
+  Clicking an entry opens its tab; a `notify` entry can be dismissed. It stays until I do, also when it came while no page
+  was open or `dk serve` restarted since. `dk serve` keeps the last 200. The default notification handlers still notify me
+  only of sessions I started. In the Mac app, "Needs you" also says when notifications are off, and when a clicked
   notification's session is gone ([app.md](app.md), "Notifications").
 - **Harness and model.** The chat's footer shows the session's harness and model; hovering it shows the launcher.
   The model is what the agent reports in ACP config options of category `model` (in the responses to
@@ -276,7 +275,8 @@ Every operation of the core, and where it is in the GUI.
 | `ws_show` | `dk ws show` | the workspace tab, for its record and the end of `setup.log` |
 | `repo_clone` | `dk repo clone` | "Clone" in the project tab, on a repository that is not cloned |
 | `ws_rm` | `dk ws rm` | "Delete workspace" in the workspace tab, after a confirmation that names its sessions and says unpushed work is lost; `--force` only from the CLI |
-| `notify` | `dk notify` | no: it is for agents; its events show in "Needs you" |
+| `notify` | `dk notify` | no: it is for agents; what it said shows in "Needs you" |
+| `notice_ls`, `notice_dismiss` | `dk notice ls/rm` | "Needs you" (from `watch`), and "Dismiss" there |
 | `machine_ls` | `dk machine ls` | the sidebar's sections (from `watch`) |
 | `machine_add`, `machine_rm`, `machine_name` | `dk machine add/rm/name` | no: `ssh` may have to ask in a terminal |
 | `acp_*`, `ping`, `stop` | `dk acp`, `dk serve stop` | no |
@@ -354,6 +354,8 @@ None for this build.
 
 ## Changes
 
+- 2027-01-01, with revision 2 of [machines.md](machines.md): the snapshot has `notices`, what `dk notify` said, which stays
+  until it is dismissed (`notice_dismiss`). Before, only an open page kept it.
 - 2026-12-30, with phase 2 of [identities.md](identities.md): "Needs you", its count and ⌘J have what waits for me or for
   everyone, and what waits for others is folded below; ending or deleting what is for somebody else names them first.
 - 2026-12-30, with [identities.md](identities.md): the snapshot has `you`, `people`, `mistakes` and `for`; on a shared docket

@@ -129,15 +129,6 @@ pub struct PersonConfig {
     pub name: Option<String>,
 }
 
-/// What a machine this one dials may do here.
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Allow {
-    Full,
-    See,
-    None,
-}
-
 /// `[machines]` in the order of the file.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Machines(pub Vec<(String, MachineConfig)>);
@@ -181,9 +172,6 @@ pub struct MachineConfig {
     pub dk: Option<String>,
     #[serde(default)]
     pub link: Option<Vec<String>>,
-    /// When not set, nothing for a shared machine and everything for any other.
-    #[serde(default)]
-    pub allow: Option<Allow>,
 }
 
 /// `[forge]` in the user configuration (docs/specs/prs.md, "Looking").

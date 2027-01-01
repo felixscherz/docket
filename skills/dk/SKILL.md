@@ -60,8 +60,26 @@ notice when that turn ends, fails or waits on an answer, even when the agent for
 the `dk session read <id>` it names before you call the work done: the agent may have said more there than it reported.
 
 An agent that is blocked, for example by a permission request, does not report. The user sees it and resolves it: tell
-them when it is urgent, and do not answer a permission request yourself. When you wonder about an agent you do not
+them when it is urgent, and do not answer a permission request yourself, unless it is on another machine (see below). When you wonder about an agent you do not
 follow, look: `dk session ls`, then `dk session read <id>`.
+
+## Working on another machine
+
+`dk machine ls` shows the machines you can use. Your role or the user says which is for what. `--on <machine>` before a
+command runs it there, and names, IDs and addresses on it end in `@<machine>`; use them as printed.
+
+```sh
+dk --on mac ws new fix-crash --project acme
+dk session new fix-crash@mac --project acme --prompt "<task>" --follow
+```
+
+Always use `--follow` there: the agent can mostly not write to you. Then **end your turn**. The notice comes when the agent is
+done or asks something, also when the machines were not connected at that moment. It names the commands to read the session
+and, when it asks, to answer. Only you are told of that question. Answer it when your task covers it, a permission request
+too. Else ask the user with `dk notify`, and answer once they have told you. Send a new message with `--follow` to go on.
+
+Files are not shared: name no path of this machine, but push a branch or put the content in the task. When a machine is
+away, the command fails and says so.
 
 ## Waiting for CI, or for a time
 

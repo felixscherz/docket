@@ -451,10 +451,7 @@ fn a_shared_server_reaches_no_laptop() {
     connected(&laptop, "server");
     let back = || {
         let o = server.dk(&["--on", "laptop", "bot", "ls"]);
-        fails_with(
-            &o,
-            "laptop is linked to this machine, but takes no requests",
-        );
+        fails_with(&o, "laptop is not among the machines of server");
     };
     back();
     // It becomes shared while linked.
@@ -464,13 +461,6 @@ fn a_shared_server_reaches_no_laptop() {
         m["state"] == "connected" && m["shared"] == true
     });
     back();
-
-    // Closed by hand to one that is not shared.
-    let own = docket("own", "felix");
-    link(&laptop, "own", &own, None, "allow = \"none\"\n");
-    connected(&laptop, "own");
-    let o = own.dk(&["--on", "laptop", "bot", "ls"]);
-    fails_with(&o, "takes no requests");
 }
 
 #[test]
@@ -960,4 +950,62 @@ fn what_is_for_somebody_else_ends_only_when_i_say_so() {
     t.server.dk(&["person", "rm", "anna"]).ok();
     let rm = ["ws", "rm", "b", "--project", "app"];
     t.server.dk(&rm).ok();
+}
+
+/// Laptops hear of a shared server what is for their person or for everyone, and one who dismisses a notice dismisses
+/// it for themselves.
+#[test]
+fn a_laptop_is_told_what_is_for_its_person() {
+    let t = team();
+    for e in [&t.felix, &t.anna] {
+        let f = e.root().join("told");
+        e.append_config(&format!(
+            "\n[[on]]\nevent = \"notify\"\nrun = \"grep -o 'to-[a-z]*' >> '{}'\"\n",
+            f.display()
+        ));
+    }
+    for (who, what) in [
+        ("anna", "to-anna"),
+        ("felix", "to-felix"),
+        ("all", "to-everyone"),
+    ] {
+        t.server.dk(&["notify", "--to", who, what]).ok();
+    }
+    let told = |e: &Env| {
+        let mut l: Vec<String> = text(&e.root().join("told"))
+            .lines()
+            .map(str::to_string)
+            .collect();
+        l.sort();
+        l
+    };
+    t.felix.until("both to be told", || {
+        told(&t.felix).len() >= 2 && told(&t.anna).len() >= 2
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(told(&t.felix), ["to-everyone", "to-felix"]);
+    assert_eq!(told(&t.anna), ["to-anna", "to-everyone"]);
+
+    let kept = || -> Value {
+        let f = t.server.root().join("state/notices.json");
+        serde_json::from_str(&text(&f)).unwrap()
+    };
+    let all = kept();
+    let id = |what: &str| {
+        let mut l = all.as_array().unwrap().iter();
+        l.find(|n| n["event"]["data"]["text"] == what).unwrap()["id"].clone()
+    };
+    let dismiss = |e: &Env, what: &str| {
+        let r = raw(
+            e,
+            json!({"op": "notice_dismiss", "id": id(what), "on": "server"}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        kept().as_array().unwrap().len()
+    };
+    // Somebody else's stays for them; everyone's until all have seen it.
+    assert_eq!(dismiss(&t.felix, "to-anna"), 3);
+    assert_eq!(dismiss(&t.anna, "to-anna"), 2);
+    assert_eq!(dismiss(&t.felix, "to-everyone"), 2);
+    assert_eq!(dismiss(&t.anna, "to-everyone"), 1);
 }

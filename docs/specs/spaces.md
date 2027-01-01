@@ -684,6 +684,8 @@ listed under "Not in this spec", and this spec says what the build does until th
 
 ## Changes
 
+- 2027-01-01, with revision 2 of [machines.md](machines.md): `dk notice ls` and `dk notice rm <id>`, for what `dk notify` said and
+  nobody dismissed yet.
 - 2026-12-30, with phase 2 of [identities.md](identities.md): `dk notify --to`; `dk ws rm` and `dk session stop` need
   `--theirs` for what is for another person.
 - 2026-12-30, with [triggers.md](triggers.md): `dk wake`.

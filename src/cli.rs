@@ -117,6 +117,11 @@ enum Cmd {
         to: Option<String>,
         text: Vec<String>,
     },
+    /// What `dk notify` told you and you have not dismissed, as in the page's "Needs you".
+    Notice {
+        #[command(subcommand)]
+        cmd: NoticeCmd,
+    },
     /// Stream snapshots of every bot, workspace and session, and every event, as JSON lines.
     Watch {
         /// Those of the linked machines too, each line with its machine.
@@ -408,6 +413,15 @@ enum WsCmd {
         /// Delete it although it is for another person.
         #[arg(long)]
         theirs: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum NoticeCmd {
+    Ls,
+    /// Dismiss one.
+    Rm {
+        id: String,
     },
 }
 
@@ -711,10 +725,10 @@ fn machine(cmd: MachineCmd) -> Result<i32> {
             })?;
             print_data(&said);
             // dk serve dials without asking anything, which may fail where my terminal did not.
-            let mut now = Value::Null;
+            let (mut now, mut all) = (Value::Null, Value::Null);
             for _ in 0..100 {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                let all = request(Request::MachineLs)?;
+                all = request(Request::MachineLs)?;
                 now = all
                     .as_array()
                     .into_iter()
@@ -729,8 +743,11 @@ fn machine(cmd: MachineCmd) -> Result<i32> {
             println!("{}", machine_line(&now));
             if now["shared"] == true {
                 println!(
-                    "{name} is shared: others work there too, and nothing on it can ask this machine for anything"
+                    "{name} is shared: others work there too. It can ask nothing of this machine."
                 );
+            }
+            if all[0]["shared"] == true {
+                println!("this machine is shared: everyone on it can now use {name}, as you");
             }
             Ok(if now["state"] == "away" { 1 } else { 0 })
         }
@@ -955,6 +972,7 @@ fn run(cli: Cli) -> Result<i32> {
             to,
             text: text.join(" "),
         }),
+        Cmd::Notice { cmd } => notice_cmd(cmd),
         Cmd::Watch { machines } => watch(machines),
         Cmd::Machine { cmd } => machine(cmd),
         Cmd::Person { cmd } => person(cmd),
@@ -1053,6 +1071,30 @@ fn wake(when: WakeWhen, text: Vec<String>) -> Result<i32> {
         None => eprintln!("wakes this session when the command has ended"),
     }
     Ok(0)
+}
+
+fn notice_cmd(cmd: NoticeCmd) -> Result<i32> {
+    match cmd {
+        NoticeCmd::Ls => {
+            let v = request(Request::NoticeLs)?;
+            for n in v.as_array().into_iter().flatten() {
+                let ev = &n["event"];
+                let whom = match ev["for"].as_str() {
+                    Some(p) => format!("for {p}"),
+                    None => "for everyone".into(),
+                };
+                println!(
+                    "{:<14} {} {:<16} {whom}  {}",
+                    q(&n["id"]),
+                    ev["time"].as_str().unwrap_or(""),
+                    q(&ev["data"]["from"]),
+                    ev["data"]["text"].as_str().unwrap_or("")
+                );
+            }
+            Ok(0)
+        }
+        NoticeCmd::Rm { id } => simple(Request::NoticeDismiss { id }),
+    }
 }
 
 fn wake_cmd(cmd: WakeCmd) -> Result<i32> {

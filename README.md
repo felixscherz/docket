@@ -94,6 +94,9 @@ dk session read 0135967329f9@server
 dk --on all session ls
 ```
 
+A bot can start an agent on another machine with `--follow` and hears what becomes of it. A link works one way: to let the
+server use this machine, run `dk machine add` there too.
+
 The GUI then has a section per machine. The daemon connects by itself, so the key has to work without being asked for,
 through an ssh agent for example. The design is [docs/specs/machines.md](docs/specs/machines.md).
 

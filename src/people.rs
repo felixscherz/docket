@@ -104,6 +104,11 @@ pub fn state(cfg: &UserConfig) -> (String, Vec<String>) {
     (owner_in(cfg), names(cfg))
 }
 
+/// Everybody's names.
+pub fn everybody() -> Vec<String> {
+    names(&config::load_user().unwrap_or_default())
+}
+
 /// Everybody, with the name the page shows.
 pub fn list(cfg: &UserConfig) -> Vec<Value> {
     names(cfg)

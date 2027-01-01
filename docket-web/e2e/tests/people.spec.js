@@ -96,6 +96,14 @@ test('needs you has what waits for me, and what waits for others below', async (
   // Unfolded, it can be opened and answered.
   await others.locator('summary').click();
   await expect(others.getByTestId('notice')).toContainText('for Anna K.');
+  // Dismissed by Felix, it still waits for Anna.
+  await others.getByTestId('notice').getByRole('button', { name: 'Dismiss' }).click();
+  await expect(others.getByTestId('notice')).toHaveCount(0);
+  const annas = await page.context().newPage();
+  await annas.goto(anna.url);
+  await annas.getByTestId('needs-row').click();
+  await expect(annas.getByTestId('notice').filter({ hasText: 'for me' })).toBeVisible();
+  await annas.close();
   await others.getByTestId('needs-entry').click();
   await expect(page.getByTestId('chat-header')).toContainText('hers');
 
