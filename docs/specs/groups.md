@@ -135,7 +135,7 @@ dk group rm <name>                       # deletes the folder
 dk send group:<name> <text>|-            # posts an entry
 ```
 
-- Bots may run all of them.
+- Bots may run all of them, creating a group included: they have `dk`, and what I can do with it, they can.
 - `dk send` prints the entry's number, and on stderr who was woken: `posted to group:new-api as 12; woke backend`, or
   `; woke nobody`. A mention that names nobody in the group is pointed out there too.
 - To a group, `--reply-to` and `--follow` are refused, and a group is refused as a `--reply-to` address.
@@ -282,7 +282,5 @@ None yet.
 
 ## Open questions
 
-1. **May a bot create a group and add others?** This draft says yes: whatever I can do with `dk`, bots can. The risk is groups I
-   did not ask for, each with a session per bot.
-2. **Bots of several machines in one group.** This draft leaves it out. It would need the links to carry wakes and the entries
+1. **Bots of several machines in one group.** This draft leaves it out. It would need the links to carry wakes and the entries
    before them, which is best decided once messages between machines are settled.

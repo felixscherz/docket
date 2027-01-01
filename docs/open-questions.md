@@ -131,8 +131,9 @@ I want a chat with several bots, for example of different projects for a cross-p
 - A group is one chat, without threads.
 - A message that mentions nobody wakes nobody, for now.
 - A bot's session for a group starts with its role, its memory and the group so far, not as a copy of its main session.
+- Bots may create groups, as they may do everything else with `dk`.
 
-Still open, in the spec: may a bot create a group, and can a group have bots of several machines?
+Still open, in the spec: can a group have bots of several machines?
 
 ## Next steps
 
