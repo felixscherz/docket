@@ -28,7 +28,8 @@ each one is a sandbox, and how its agent is launched inside it (opencode in a co
 Decided: several machines from the start, the laptop one of them, one machine in the first experiments.
 
 Settled in [specs/machines.md](specs/machines.md): the daemons link to each other directly, without a coordinator; a bot
-lives on one machine and can create workspaces on another; work does not move between machines.
+lives on one machine and can start agents on another and hears from them; a machine can use those on its own list; work
+does not move between machines.
 
 - **Going deep remotely**: a terminal on another machine, with Neovim in it, is settled in the
   [terminals spec](specs/terminals.md). An editor on this machine that opens files on another is still open.
@@ -141,7 +142,7 @@ message goes to one bot or to all, and they reply into the chat. Orca has this. 
 ## Next steps
 
 1. Done: [protocol-brief.md](research/protocol-brief.md) and [spikes/ahp.md](spikes/ahp.md). AHP works; the ADE needs its own host (queueing, release for handover).
-2. Decide the topology of machines (2).
+2. Done: the [machines spec](specs/machines.md).
 3. Done, as docket itself: the [spaces spec](specs/spaces.md) (projects, workspaces, bots, sessions, events) and the
    [GUI spec](specs/gui.md), built on one machine and test-driven since ([feedback.md](feedback.md)).
 4. Build the [triggers spec](specs/triggers.md), with which bots wake on their own.

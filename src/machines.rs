@@ -4,7 +4,7 @@
 //! A link is a command that speaks on stdio, mostly `ssh <host> dk __link`, whose far end joins its `dk serve`. Each
 //! side first writes a hello line; from then on the link carries streams, each one connection as on the socket.
 
-use crate::config::{self, Allow, MachineConfig, Machines};
+use crate::config::{self, MachineConfig, Machines};
 use crate::host::Host;
 use crate::paths;
 use crate::people;
@@ -25,7 +25,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, Notify};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 /// Changes with every change to requests, replies or snapshots that an older docket would misread.
-pub const LINK_VERSION: u32 = 4;
+pub const LINK_VERSION: u32 = 5;
 const HELLO: &str = "docket-link ";
 /// What a shell may print before the hello.
 const NOISE: usize = 64 * 1024;
@@ -326,14 +326,14 @@ pub fn kick() -> &'static Notify {
 
 /// Dial every machine in the user configuration, and follow its changes: those `dk machine` makes at once, those made
 /// by hand within two seconds.
-pub async fn run() {
+pub async fn run(host: Arc<Host>) {
     let mut name = String::new();
     let mut before = None;
     loop {
         // A configuration that cannot be read changes nothing.
         if let Ok(cfg) = config::load_user() {
             check_people(people::state(&cfg), &mut before);
-            sync(cfg.machines);
+            sync(&host, cfg.machines);
         }
         let now = my_name();
         if name != now {
@@ -363,7 +363,7 @@ fn check_people(now: (String, Vec<String>), before: &mut Option<(String, bool)>)
     }
 }
 
-fn sync(wanted: Machines) {
+fn sync(host: &Arc<Host>, wanted: Machines) {
     let mut k = known();
     let order: Vec<String> = wanted.0.iter().map(|(n, _)| n.clone()).collect();
     let mut changed = k.order != order;
@@ -380,6 +380,7 @@ fn sync(wanted: Machines) {
         }
         if wanted.get(&n).is_none() && check_name(&n).is_ok() {
             let _ = std::fs::remove_file(saved(&n));
+            crate::follows::forget_machine(&n);
         }
         changed = true;
     }
@@ -391,7 +392,7 @@ fn sync(wanted: Machines) {
             .ok()
             .and_then(|_| std::fs::read_to_string(saved(&name)).ok())
             .and_then(|s| serde_json::from_str(&s).ok());
-        let task = tokio::spawn(dial(name.clone(), entry.clone())).abort_handle();
+        let task = tokio::spawn(dial(host.clone(), name.clone(), entry.clone())).abort_handle();
         k.dialled.insert(
             name,
             Machine {
@@ -421,10 +422,10 @@ fn sync(wanted: Machines) {
 }
 
 /// Keep one machine linked.
-async fn dial(name: String, entry: MachineConfig) {
+async fn dial(host: Arc<Host>, name: String, entry: MachineConfig) {
     let mut wait = 1;
     loop {
-        let (connected, why) = match link(&name, &entry).await {
+        let (connected, why) = match link(&host, &name, &entry).await {
             Ok(why) => (true, why),
             Err(e) => (false, format!("{e:#}")),
         };
@@ -535,7 +536,7 @@ fn listen(
 }
 
 /// Dial once. An error when no link came about; else why it ended.
-async fn link(name: &str, entry: &MachineConfig) -> Result<String> {
+async fn link(host: &Arc<Host>, name: &str, entry: &MachineConfig) -> Result<String> {
     check_name(name)?;
     let argv = command(entry)?;
     let mut child = tokio::process::Command::new(&argv[0])
@@ -603,13 +604,21 @@ async fn link(name: &str, entry: &MachineConfig) -> Result<String> {
         m.shared = theirs.shared;
         m.opener = Some(opener.clone());
     });
-    let no = refusal(name, entry, theirs.shared);
+    // What the other machine asks for: this one is not on its list, or it would have dialled.
+    let no = not_listed(&my_name(), name);
+    let notices = async {
+        if let Err(e) = take_notices(host, name, opener.clone()).await {
+            paths::log(&format!("machine {name}: cannot take its notices: {e:#}"));
+        }
+        std::future::pending::<()>().await
+    };
     tokio::select! {
         why = drive(conn, open, |s| { tokio::spawn(refuse(s, no.clone())); }) => {
             let _ = tokio::time::timeout(Duration::from_millis(200), heard).await;
             let said = said.lock().unwrap().clone();
             Ok(if said.is_empty() { format!("lost the connection ({why})") } else { said })
         }
+        _ = notices => unreachable!("waits for the end of the link"),
         r = follow(name, opener.clone()) => Ok(match r {
             Ok(()) => "its dk serve stopped".into(),
             Err(e) => format!("{e:#}"),
@@ -661,6 +670,15 @@ async fn open_with(opener: &Opener) -> Option<Stream> {
     rx.await.ok()
 }
 
+/// Take what a linked machine tells followers here, for as long as the link lasts.
+async fn take_notices(host: &Arc<Host>, name: &str, opener: Opener) -> Result<()> {
+    let Some(s) = open_with(&opener).await else {
+        return Ok(());
+    };
+    let request = Request::Notices.to_line(&Ctx::default()).to_string();
+    crate::follows::collect(host, name, s.compat(), &request).await
+}
+
 /// Watch a linked machine for as long as the link lasts.
 async fn follow(name: &str, opener: Opener) -> Result<()> {
     let lost = || anyhow!("lost the connection");
@@ -697,6 +715,17 @@ async fn follow(name: &str, opener: Opener) -> Result<()> {
             }
             Some("event") => {
                 v["machine"] = json!(name);
+                let mut ev = v["event"].clone();
+                ev["machine"] = json!(name);
+                let you = known().dialled.get(name).and_then(|m| m.you.clone());
+                let by = ev["session"]["started_by"].as_str().map(|a| {
+                    // A person's name is the one on that machine (docs/specs/identities.md).
+                    match a.starts_with("user:") {
+                        true => a.to_string(),
+                        false => here(a, name),
+                    }
+                });
+                crate::events::linked(ev, you.as_deref(), by.as_deref());
                 let _ = bus().send(v);
             }
             _ => bail!("cannot watch it: {}", v["error"].as_str().unwrap_or(&l)),
@@ -806,17 +835,14 @@ async fn serve(host: Arc<Host>, s: Stream, from: From) {
     let _ = tokio::io::copy_bidirectional(&mut theirs, &mut s.compat()).await;
 }
 
-/// What a machine this one dialled is told when it asks for something. One that is shared may do nothing here unless
-/// `allow` says so (docs/specs/identities.md, "Your laptop").
-fn refusal(from: &str, entry: &MachineConfig, shared: bool) -> String {
-    let allow = entry
-        .allow
-        .unwrap_or(if shared { Allow::None } else { Allow::Full });
-    let me = my_name();
-    match allow {
-        Allow::None => format!("{me} takes no requests from {from} (allow = \"none\")"),
-        _ => format!("{me} takes no requests from {from} yet"),
-    }
+/// A machine can use those on its own list. Being on somebody else's gives it nothing back.
+fn not_listed(name: &str, on: &str) -> String {
+    format!("{name} is not among the machines of {on}; dk machine add on {on} adds it")
+}
+
+/// Whether this machine can use that one.
+pub fn is_listed(name: &str) -> bool {
+    known().dialled.contains_key(name)
 }
 
 /// The file with the machine names that are taken, each by the ID of the instance that linked with it.
@@ -858,7 +884,7 @@ pub fn of_person(person: &str) -> Vec<String> {
     of.map(|i| i.name.clone()).collect()
 }
 
-/// A request from a machine this one dialled. The way back comes with the second phase of the spec.
+/// A request from a machine this one dialled: a link is for the one that dials.
 async fn refuse(s: Stream, why: String) {
     let e = json!({"ok": false, "error": why});
     let mut s = s.compat();
@@ -879,7 +905,7 @@ async fn open(name: &str) -> Result<Stream> {
                 (None, None) => bail!("{name} is away: still connecting"),
             },
             None if k.dialled_by.values().any(|i| i.name == name) => {
-                bail!("{name} is linked to this machine, but takes no requests from it yet")
+                bail!("{}", not_listed(name, &my_name()))
             }
             None => bail!("no machine {name}"),
         }
@@ -913,6 +939,7 @@ async fn ctx_for(host: &Arc<Host>, ctx: &Ctx) -> Result<Ctx> {
                     id.to_string()
                 },
                 who: crate::messages::describe(&space, id),
+                follow: None,
             }),
             _ => bail!("DOCKET_SESSION names no session: {id}"),
         },
@@ -923,6 +950,26 @@ async fn ctx_for(host: &Arc<Host>, ctx: &Ctx) -> Result<Ctx> {
         sender,
         ..Ctx::default()
     })
+}
+
+/// The session that asks for notices, when it can take them (docs/specs/follow.md, "Asking").
+async fn follower<'a>(
+    host: &Arc<Host>,
+    ctx: &Ctx,
+    sender: Option<&'a mut RemoteSender>,
+) -> Result<&'a mut RemoteSender> {
+    let (Some(s), Some(id)) = (sender, ctx.session.as_deref()) else {
+        bail!("--follow needs a session to tell; run it in one");
+    };
+    let (_, r) = host.find_session(&config::load_user()?, id).await?;
+    if !s.address.starts_with("bot:") && crate::messages::refuses(&r.state) {
+        bail!(
+            "session {} is {} and cannot take notices",
+            crate::host::handle_of(&r.id),
+            r.state
+        );
+    }
+    Ok(s)
 }
 
 /// Pass a request on to the machine it names, and what it answers back.
@@ -944,10 +991,16 @@ pub async fn route(
         {
             bail!("{p} is relative; name the path on {name}");
         }
-        let ctx = ctx_for(&host, &ctx).await?;
-        Ok((open(name).await?, req.to_line(&ctx)))
+        let mut to = ctx_for(&host, &ctx).await?;
+        let stream = open(name).await?;
+        if req.follows() {
+            let asks = follower(&host, &ctx, to.sender.as_mut()).await?;
+            asks.follow = Some(crate::follows::ask(name, &asks.address, ctx.whom.clone())?);
+        }
+        let follow = to.sender.as_ref().and_then(|s| s.follow.clone());
+        Ok((stream, req.to_line(&to), follow))
     };
-    let (stream, line) = match stream.await {
+    let (stream, line, follow) = match stream.await {
         Ok(x) => x,
         Err(e) => {
             let l = failure(&op, &format!("{e:#}"));
@@ -976,6 +1029,12 @@ pub async fn route(
             let n = from.read_until(b'\n', &mut line).await.unwrap_or(0);
             if n == 0 || !line.ends_with(b"\n") {
                 return Ok(false);
+            }
+            // Nothing runs there, so there is nothing to hear of.
+            if let Some(f) = &follow {
+                if !serde_json::from_slice::<Value>(&line).is_ok_and(|v| v["ok"] == true) {
+                    crate::follows::forget(name, f);
+                }
             }
             w.write_all(&line).await?;
             let last = if protocol::RESULT_STREAMING.contains(&op.as_str()) {
@@ -1033,7 +1092,7 @@ pub fn local_address(address: &str, what: &str) -> Result<String> {
     match address.rsplit_once('@') {
         None => Ok(address.into()),
         Some((a, m)) if m == my_name() => Ok(a.into()),
-        Some(_) => bail!("{what} does not work across machines yet"),
+        Some(_) => bail!("{what} does not work across machines"),
     }
 }
 
@@ -1091,6 +1150,7 @@ pub fn rm(name: &str) -> Result<Value> {
             bail!("no machine {name}");
         };
         paths::write_atomic(&taken_file(), &serde_json::to_string_pretty(&names)?)?;
+        crate::follows::drop_left(name);
         if let Some(i) = k.dialled_by.get(&id) {
             let _ = i.end.send("its name was freed");
         }
@@ -1185,20 +1245,6 @@ pub fn far_end(person: Option<String>) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Whom the way back is closed to, for when it opens.
-    #[test]
-    fn a_shared_machine_may_do_nothing_here_unless_told() {
-        let entry = |allow| MachineConfig {
-            allow,
-            ..Default::default()
-        };
-        let none = |allow, shared| refusal("server", &entry(allow), shared).contains("\"none\"");
-        assert!(none(None, true));
-        assert!(!none(None, false));
-        assert!(!none(Some(Allow::Full), true) && !none(Some(Allow::See), true));
-        assert!(none(Some(Allow::None), false));
-    }
 
     #[test]
     fn ssh_never_gets_an_option_for_a_destination() {

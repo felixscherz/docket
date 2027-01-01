@@ -87,7 +87,7 @@ pub async fn serve() -> Result<()> {
     tokio::spawn(host.clone().deliver_waiting(host.sweep()));
     tokio::spawn(host.clone().send_notices());
     tokio::spawn(crate::wakes::run(host.clone()));
-    tokio::spawn(crate::machines::run());
+    tokio::spawn(crate::machines::run(host.clone()));
     tokio::spawn(crate::prs::run());
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -176,6 +176,9 @@ pub async fn connection(
         {
             bail!("another machine cannot do this");
         }
+        if from.is_none() && matches!(req, Request::Notices) {
+            bail!("only a linked machine takes the notices left for it");
+        }
         Ok((ctx, req, on))
     });
     let (mut ctx, req, on) = match parsed {
@@ -196,6 +199,7 @@ pub async fn connection(
         ctx.caller = format!("user:{}", crate::people::owner());
     }
     if let Some(machine) = on {
+        ctx.whom = whom(&host, &ctx).await;
         return crate::machines::route(host, &machine, ctx, req, lines, w).await;
     }
     match &from {
@@ -217,6 +221,10 @@ pub async fn connection(
         // What this machine sees of others is not passed on.
         Request::Watch { machines } => {
             return watch(host, &ctx, machines && from.is_none(), lines, w).await
+        }
+        Request::Notices => {
+            let machine = ctx.machine.as_deref().unwrap_or_default();
+            return crate::follows::hand_over(machine, lines, w).await;
         }
         Request::Link { r#as } => {
             return crate::machines::accept(host, r#as, lines.into_inner(), w).await
@@ -307,6 +315,15 @@ async fn whom(host: &Arc<Host>, ctx: &Ctx) -> Option<String> {
 
 async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
     match req {
+        Request::NoticeLs => {
+            let who = ctx.person.clone().unwrap_or_else(crate::people::owner);
+            data(crate::notices::unread(&who))
+        }
+        Request::NoticeDismiss { id } => {
+            let who = ctx.person.clone().unwrap_or_else(crate::people::owner);
+            crate::notices::dismiss(&id, &who)?;
+            data("dismissed")
+        }
         Request::PersonLs => data(crate::people::ls()?),
         Request::PersonAdd { name, key } => data(crate::people::add(&name, key.as_deref())?),
         Request::PersonRm { name } => data(crate::people::rm(&name)?),
@@ -779,6 +796,7 @@ async fn handle(host: &Arc<Host>, req: Request, ctx: &Ctx) -> Result<Reply> {
         | Request::Attach { .. }
         | Request::Watch { .. }
         | Request::Link { .. }
+        | Request::Notices
         | Request::TermAttach { .. }
         | Request::WsNew { .. }
         | Request::WsAdd { .. }
@@ -1013,13 +1031,15 @@ async fn draft(
     if text.trim().is_empty() {
         bail!("nothing to send");
     }
-    if ctx.machine.is_some() && (reply_to.is_some() || follow) {
-        bail!("--reply-to and --follow do not work across machines yet");
+    if ctx.machine.is_some() && reply_to.is_some() {
+        bail!("--reply-to does not work across machines");
     }
     let sender = if let (Some(m), Some(s)) = (&ctx.machine, &ctx.sender) {
         Sender::Remote {
             address: format!("{}@{m}", s.address),
             who: format!("{} on machine {m}", s.who),
+            follow: s.follow.clone(),
+            reachable: crate::machines::is_listed(m),
         }
     } else {
         match ctx.session.as_deref().filter(|s| !s.is_empty()) {
@@ -1049,6 +1069,10 @@ async fn draft(
                     );
                 }
             }
+            // Its own machine checked the session.
+            Sender::Remote {
+                follow: Some(_), ..
+            } => {}
             _ => bail!("--follow needs a session to tell; run it in one"),
         }
     }
@@ -1927,7 +1951,7 @@ async fn snapshot(host: &Arc<Host>, ctx: &Ctx) -> Value {
     // Who the page is on this machine, and everybody's names (docs/specs/identities.md).
     let you = ctx.person.clone().unwrap_or_else(crate::people::owner);
     json!({"bots": bots, "found_bots": found_bots, "projects": projects, "new_in": new_in,
-        "you": you, "people": crate::people::list(&cfg), "mistakes": cfg.mistakes()})
+        "notices": crate::notices::unread(&you), "you": you, "people": crate::people::list(&cfg), "mistakes": cfg.mistakes()})
 }
 
 /// What an attached client gets for a push; nothing for a prompt it sent itself.

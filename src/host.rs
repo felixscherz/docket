@@ -89,6 +89,8 @@ struct Notice {
     to: String,
     whom: Option<String>,
     text: String,
+    /// Whether no other about the same turn comes after it.
+    last: bool,
 }
 
 #[derive(Clone)]
@@ -190,8 +192,9 @@ impl Sess {
             .filter_map(|m| m.follow);
         let mut out: Vec<String> = Vec::new();
         for f in running.into_iter().chain(waiting) {
-            if !out.contains(&f) {
-                out.push(f);
+            let f = crate::follows::shown(&f);
+            if !out.iter().any(|o| o == f) {
+                out.push(f.to_string());
             }
         }
         out
@@ -723,8 +726,15 @@ impl Host {
         outcome: Outcome,
     ) {
         if let Some(to) = follower {
-            let text = messages::notice(space, id, &outcome);
-            let _ = self.notices.send(Notice { to, whom, text });
+            let here = crate::follows::is_remote(&to).then(crate::machines::my_name);
+            let text = messages::notice(space, id, &outcome, here.as_deref());
+            let last = !matches!(outcome, Outcome::Waits);
+            let _ = self.notices.send(Notice {
+                to,
+                whom,
+                text,
+                last,
+            });
         }
     }
 
@@ -741,8 +751,13 @@ impl Host {
                 let (tx, mut rx) = mpsc::unbounded_channel::<Notice>();
                 let host = self.clone();
                 tokio::spawn(async move {
-                    while let Some(Notice { whom, text, .. }) = rx.recv().await {
-                        if let Err(e) = host.send_notice(&to, whom, &text).await {
+                    while let Some(n) = rx.recv().await {
+                        let text = n.text;
+                        let sent = match crate::follows::is_remote(&to) {
+                            true => crate::follows::leave(&to, &text, n.last),
+                            false => host.send_notice(&to, n.whom, &text).await,
+                        };
+                        if let Err(e) = sent {
                             paths::log(&format!("a notice to {to} was dropped: {e:#}\n  {text}"));
                         }
                     }

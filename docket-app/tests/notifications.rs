@@ -453,3 +453,50 @@ fn a_handler_that_runs_another_dk_is_named() {
     with(&d.root.join("gone/dk"));
     assert!(note().is_string());
 }
+
+/// A session on a linked machine, whose own docket has no app: it is named with its machine, as the page does it.
+#[test]
+fn a_session_on_a_linked_machine_is_shown_withdrawn_and_opened_like_one_here() {
+    let (d, other) = (Docket::new(), Docket::new());
+    let name = |d: &Docket, text: &str| {
+        let f = d.root.join("config/config.toml");
+        let t = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(f, t.replace("[machine]\n", text)).unwrap();
+    };
+    name(&other, "[machine]\nname = \"server\"\n");
+    let link = format!(
+        "[machines.server]\nlink = [\"env\", \"DOCKET_SOCKET={}\", \"{}\", \"__link\"]\n[machine]\nname = \"laptop\"\n",
+        other.root.join("state/dk.sock").display(),
+        dk_bin().display()
+    );
+    name(&d, &link);
+    wait_for("the link", || {
+        let ls = d.dk(&["machine", "ls"]);
+        ls.lines()
+            .any(|l| l.starts_with("server") && l.contains(" connected"))
+    });
+    let mut app = d.app();
+    let id = other.session("permission");
+    let n = app.next("show");
+    assert_eq!(n["title"], "proj on server · waits for you");
+    app.say(page(None, 1, &[]));
+    app.say(json!({"click": n["id"]}));
+    assert_eq!(app.next("open"), json!(format!("server|{id}")));
+    // Answered there, its turn ends and the next starts.
+    other.dk(&["session", "answer", &id, "allow"]);
+    let done = app.next("show");
+    assert_eq!(
+        (&done["id"], &done["title"]),
+        (&n["id"], &json!("proj on server · turn done"))
+    );
+    other.dk(&["send", &id, "permission"]);
+    assert_eq!(app.next("withdraw"), json!([n["id"]]));
+    assert_eq!(app.next("show")["kind"], "waiting");
+    // What I look at is not shown.
+    app.say(page(Some(&format!("server|{id}")), 1, &[]));
+    assert_eq!(app.next("withdraw"), json!([n["id"]]));
+    other.dk(&["session", "answer", &id, "allow"]);
+    app.never("show");
+    other.dk(&["notify", "look"]);
+    assert_eq!(app.next("show")["title"], "docket on server · notify");
+}

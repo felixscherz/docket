@@ -172,3 +172,28 @@ test('a terminal comes back with its link, shell and all', async ({ page }) => {
   const file = path.join(server.project, 'workspaces/w/mark');
   await expect.poll(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8')).toContain('kept');
 });
+
+test('what dk notify said on a machine waits there until I dismiss it', async ({ page }) => {
+  // Said before there is a page, and with no link.
+  server.dk(['notify', 'which database?']);
+  laptop.dk(['notify', 'look here']);
+  await page.goto(laptop.url);
+  await expect(page.getByTestId('needs-count')).toHaveText('2');
+  await page.getByTestId('needs-row').click();
+  const there = page.getByTestId('notice').filter({ hasText: 'which database?' });
+  await expect(there.getByTestId('machine')).toHaveText('server');
+  await page.reload();
+  await expect(there).toBeVisible();
+  // While the server is away it is not counted, and cannot be dismissed.
+  server.killServe();
+  await expect(page.getByTestId('needs-count')).toHaveText('1');
+  await expect(there.getByRole('button', { name: 'Dismiss' })).toBeDisabled();
+  await server.startServe();
+  await expect(page.getByTestId('needs-count')).toHaveText('2');
+  await there.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(there).toHaveCount(0);
+  await expect(page.getByTestId('needs-count')).toHaveText('1');
+  await page.reload();
+  await expect(page.getByTestId('notice')).toHaveText(/look here/);
+  await expect(there).toHaveCount(0);
+});

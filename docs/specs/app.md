@@ -106,7 +106,7 @@ the answer to `ping`; one that does not say it is another build.
   `handled` when it showed the event or left it out by a rule below, and `dk __notify` is done. When there is no app,
   no answer within a second, or no permission, `dk __notify` shows the event through `osascript`, as today. The app
   shows nothing for an offer whose sender has gone. So a handler needs no change, once the `dk` it names is current.
-- A notification names the space and what happened. For `session.waiting` it says what is asked.
+- A notification names the space, its machine when that is another one, and what happened. For `session.waiting` it says what is asked.
 - Clicking it brings the window to the front, also when it was closed, and opens the session's chat. Clicking one
   that is left from before the app quit opens the app and does the same. An event without a session opens
   "Needs you". When the session is gone, "Needs you" opens and says so.
@@ -322,3 +322,6 @@ These change when the part is built:
   - **Tab in WebKit** skips checkboxes and lists as well as buttons, so these get `tabindex="0"` too.
   - **Tests.** `docket-app __shortcuts` presses every shortcut on the app's menu, without a window, and prints the items
     it reached. That the web view passes a key on to the menu, from a terminal too, is in `docket-app/CHECKLIST.md`.
+- 2027-01-01, with revision 2 of [machines.md](machines.md): notifications about sessions on linked machines follow the same
+  rules. Whether one still holds is asked of that machine; while it is away, its notifications stay. A notice dismissed in
+  another window withdraws its notification too.

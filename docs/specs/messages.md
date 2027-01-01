@@ -288,6 +288,8 @@ shell tool, since a harness may load my profile and reorder the `PATH`.
 
 ## Changes
 
+- 2027-01-01, with revision 2 of [machines.md](machines.md): messages between machines, and when their header has a reply
+  address.
 - 2026-12-30, with phase 2 of [identities.md](identities.md): on a shared docket a line says which person wrote a prompt, and
   the header of another agent says whom it works for; `header` in queues and logs.
 - 2026-12-30, with [triggers.md](triggers.md): the header of a wake-up.

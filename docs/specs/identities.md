@@ -1,6 +1,6 @@
 # Identities: several people on one docket
 
-Status: Accepted; phases 1 and 2 are implemented, except what waits for phases 2 and 3 of machines.md (see Phases and Changes)
+Status: Accepted; phases 1 and 2 are implemented, (see Phases and Changes)
 Date: 2026-12-29
 
 A team shares one `dk serve` on a remote machine. Everyone works on the same projects, in workspaces of their own, and
@@ -202,13 +202,9 @@ did, with Claude Code and opencode: two people take turns in one bot session, an
 
 ### Your laptop (NORMATIVE)
 
-- `allow` gains `none`: the other machine can open nothing here, and messages from it are refused.
-- When `allow` is not set, it is `none` for a machine that says it is `shared`, and `full` for any other. So my own machines
-  stay as machines.md has them. `dk machine add` says which it is.
-- With `full` or `see` on a shared machine, `dk machine ls` says `everyone on server can run commands here`, or `… can read
-  sessions here`.
-- With `none`, a bot on my laptop that writes to the server cannot get a reply. The header says so, as messages.md has it
-  for a sender that takes no messages, and `--follow` is refused.
+- A server can open nothing on a laptop that linked to it, shared or not ([machines.md](machines.md), "Who asks").
+- A laptop is open to a server only when somebody adds it there. On a shared server it is then open to everyone, and
+  `dk machine add` says so.
 
 ### Commits and logins (NORMATIVE)
 
@@ -277,9 +273,8 @@ per person.
 ### Phases
 
 1. **People.** `me` replaced by the owner's name, `[people]`, `dk person`, links that belong to a person, `by` and `for`,
-   names in the page, `allow = "none"` and
-   its default. Needs phase 1 of machines.md, and comes before its phase 2, which opens the way back to laptops.
-2. **For you.** The header for people, "Needs you", `dk notify --to`, `--theirs`, notifications. The last needs phase 3 of
+   names in the page. Needs phase 1 of machines.md.
+2. **For you.** The header for people, "Needs you", `dk notify --to`, `--theirs`, notifications. The last needs phase 2 of
    machines.md.
 3. **Commits.** `git`.
 
@@ -296,8 +291,8 @@ runs the printed `authorized_keys` line against a real `sshd` where there is one
 - `dk serve` restarted with messages of two people waiting
 - `dk person rm` while a turn of theirs runs and waits: it is then everyone's
 - a docket with records by `me`: it starts, shows them, and names each handler that has to change
-- two laptops with the same name, and one of them away with messages waiting for it
-- a laptop without `allow` set, linked to a machine that becomes shared while linked: the way back closes at once
+- two laptops with the same name
+- a laptop linked to a machine that becomes shared while linked: the server still reaches nothing on it
 - a docket with only its owner: no headers, names, switch or `for` in its page, and nothing to set up
 - a prompt `/compact` from somebody else
 
@@ -311,6 +306,10 @@ runs the printed `authorized_keys` line against a real `sshd` where there is one
 
 ## Changes
 
+- 2027-01-01, with revision 2 of [machines.md](machines.md): `allow` is gone, since a machine that was dialled can do nothing
+  on the one that dialled. Handlers on a laptop run for events of a shared machine. What `dk notify` said stays until whom it
+  is for has dismissed it; when it is for everyone, until everybody has. Dismissing what is for somebody else hides it
+  only from who did.
 - 2026-12-30, phase 1 implemented. Adaptations and readings:
   - `DOCKET_FOR` in terminals, setups, hooks and handlers has whom they work for, empty for nobody. Sessions do not have it:
     whom their work is for changes with every turn, so docket looks it up by `DOCKET_SESSION`.

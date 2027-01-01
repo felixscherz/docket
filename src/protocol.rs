@@ -51,6 +51,9 @@ pub struct RemoteSender {
     pub address: String,
     /// What the header of a message calls it.
     pub who: String,
+    /// The ID of its follow, when it asks for notices (docs/specs/machines.md, "Following across machines").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<String>,
 }
 
 impl Default for Ctx {
@@ -112,6 +115,18 @@ pub fn is_streaming(op: &str) -> bool {
     STREAMING.contains(&op)
 }
 
+impl Request {
+    /// Whether it asks for notices about the turn it starts.
+    pub fn follows(&self) -> bool {
+        matches!(
+            self,
+            Request::Send { follow: true, .. }
+                | Request::SessionNew { follow: true, .. }
+                | Request::BotStart { follow: true, .. }
+        )
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -129,6 +144,14 @@ pub enum Request {
     Link {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         r#as: Option<String>,
+    },
+    /// The notices left for the machine that asks over its link, one per line, each answered with `{"got": <id>}`.
+    Notices,
+    /// What `dk notify` said and the caller's person has not dismissed.
+    NoticeLs,
+    /// Take it out of "Needs you".
+    NoticeDismiss {
+        id: String,
     },
     PersonLs,
     /// With `key`, a public key, also the line for `authorized_keys`.
@@ -513,6 +536,8 @@ impl Request {
             | Stop
             | Status
             | Link { .. }
+            | Notices
+            | NoticeLs
             | MachineLs
             | PersonLs
             | BotLs
@@ -570,6 +595,7 @@ impl Request {
             | SessionOpen { id }
             | SessionExport { id }
             | WakeRm { id }
+            | NoticeDismiss { id }
             | TermKill { id }
             | TermAttach { id } => vec![id],
             // Where the reply goes is for the receiver, and says nothing about where the message goes.

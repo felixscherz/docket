@@ -4,7 +4,7 @@
 
 use docket::protocol::Request;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -149,14 +149,38 @@ fn asked(method: &str, params: &Value) -> String {
     })
 }
 
+/// A session as the page names it: with its machine in front when that is another one.
+fn on_machine(session: &str, machine: Option<&str>) -> String {
+    match machine {
+        Some(m) => format!("{m}|{session}"),
+        None => session.to_string(),
+    }
+}
+
+/// The machine in such a name; none for this one.
+fn machine_of(session: &str) -> Option<&str> {
+    session.split_once('|').map(|(m, _)| m)
+}
+
+/// The session of an event.
+fn session_of(ev: &Value) -> Option<String> {
+    let id = ev["session"]["id"].as_str()?;
+    Some(on_machine(id, ev["machine"].as_str()))
+}
+
 /// The notification for an event: the space, and what happened.
 pub fn describe(ev: &Value) -> Note {
     let event = ev["event"].as_str().unwrap_or("event");
-    let session = ev["session"]["id"].as_str();
-    let space = ev["space"]["name"]
+    let session = session_of(ev);
+    let session = session.as_deref();
+    let mut space = ev["space"]["name"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .unwrap_or("docket");
+        .unwrap_or("docket")
+        .to_string();
+    if let Some(m) = ev["machine"].as_str() {
+        space = format!("{space} on {m}");
+    }
     let data = &ev["data"];
     let (kind, what, body) = match event {
         "session.waiting" => (
@@ -195,8 +219,8 @@ pub fn describe(ev: &Value) -> Note {
     }
 }
 
-/// The sessions of a snapshot by ID; none for one that could not read the configuration.
-fn sessions(snap: &Value) -> Option<HashMap<String, Value>> {
+/// The sessions of a machine's snapshot by the page's names; none for one that could not read the configuration.
+fn sessions(snap: &Value, machine: Option<&str>) -> Option<HashMap<String, Value>> {
     if !snap.is_object() || snap["error"].is_string() {
         return None;
     }
@@ -204,7 +228,7 @@ fn sessions(snap: &Value) -> Option<HashMap<String, Value>> {
     let mut add = |space: &Value| {
         for s in space["sessions"].as_array().into_iter().flatten() {
             if let Some(id) = s["id"].as_str() {
-                out.insert(id.to_string(), s.clone());
+                out.insert(on_machine(id, machine), s.clone());
             }
         }
     };
@@ -220,21 +244,30 @@ fn sessions(snap: &Value) -> Option<HashMap<String, Value>> {
     Some(out)
 }
 
-/// Send `watch` to `dk serve`, whose first line is a snapshot made after the request.
-fn watch(limit: Option<Duration>) -> Option<BufReader<UnixStream>> {
+/// Send `watch` to `dk serve`, or to another machine through it. Its first line is a snapshot made after the request.
+fn watch(
+    limit: Option<Duration>,
+    machine: Option<&str>,
+    machines: bool,
+) -> Option<BufReader<UnixStream>> {
     let mut s = docket::client::connect().ok()?;
     s.set_read_timeout(limit).ok()?;
-    let req = Request::Watch { machines: false }.to_line(&docket::client::ctx());
+    let mut req = Request::Watch { machines }.to_line(&docket::client::ctx());
+    if let Some(m) = machine {
+        req["on"] = json!(m);
+    }
     s.write_all(format!("{req}\n").as_bytes()).ok()?;
     Some(BufReader::new(s))
 }
 
-/// The sessions as they are now, or none when `dk serve` does not say within `limit`.
-fn sessions_now(limit: Duration) -> Option<HashMap<String, Value>> {
+/// A machine's sessions as they are now, or none when its `dk serve` does not say within `limit`.
+fn sessions_now(limit: Duration, machine: Option<&str>) -> Option<HashMap<String, Value>> {
     let mut line = String::new();
-    watch(Some(limit))?.read_line(&mut line).ok()?;
+    watch(Some(limit), machine, false)?
+        .read_line(&mut line)
+        .ok()?;
     let v: Value = serde_json::from_str(&line).ok()?;
-    sessions(&v["snapshot"])
+    sessions(&v["snapshot"], machine)
 }
 
 /// A notification that is shown, and what it holds on.
@@ -353,7 +386,7 @@ impl Notifier {
     /// Follow `dk serve`: count turns, and wake the keeper when something shown may no longer hold.
     fn follow(self: Arc<Self>) {
         loop {
-            for l in watch(None).into_iter().flat_map(|r| r.lines()) {
+            for l in watch(None, None, true).into_iter().flat_map(|r| r.lines()) {
                 let Ok(v) = l.map(|l| serde_json::from_str::<Value>(&l).unwrap_or_default()) else {
                     break;
                 };
@@ -361,11 +394,13 @@ impl Notifier {
                 let mut check = false;
                 if v["type"] == "event" && v["event"]["event"] == "session.working" {
                     if let Some(id) = v["event"]["session"]["id"].as_str() {
-                        *st.turns.entry(id.to_string()).or_default() += 1;
-                        check = st.shown.contains_key(&session_id(id));
+                        let id = on_machine(id, v["machine"].as_str());
+                        check = st.shown.contains_key(&session_id(&id));
+                        *st.turns.entry(id).or_default() += 1;
                     }
                 } else if v["type"] == "snapshot" {
-                    check = !gone(&st, &sessions(&v["snapshot"])).is_empty();
+                    let m = v["machine"].as_str();
+                    check = !gone(&st, m, &sessions(&v["snapshot"], m)).is_empty();
                 }
                 drop(st);
                 if check {
@@ -380,12 +415,17 @@ impl Notifier {
     /// for a new one.
     fn check(&self) {
         let _one = locked(&self.one);
-        if locked(&self.state).shown.is_empty() {
-            return;
+        let machines: HashSet<Option<String>> = locked(&self.state)
+            .shown
+            .values()
+            .map(|s| target(&s.note.id).and_then(|t| machine_of(&t).map(String::from)))
+            .collect();
+        for m in machines {
+            // A machine that is away says nothing, and what is shown about it stays.
+            let now = sessions_now(docket::paths::timeout(5), m.as_deref());
+            let ids = gone(&locked(&self.state), m.as_deref(), &now);
+            self.withdraw(ids);
         }
-        let now = sessions_now(docket::paths::timeout(5));
-        let ids = gone(&locked(&self.state), &now);
-        self.withdraw(ids);
     }
 
     fn withdraw(&self, ids: Vec<String>) {
@@ -498,7 +538,8 @@ impl Notifier {
             return "no_permission";
         }
         let limit = docket::events::offer_limit();
-        let session = ev["session"]["id"].as_str();
+        let session = session_of(ev);
+        let session = session.as_deref();
         let _one = locked(&self.one);
         let turns = session.map_or(0, |s| {
             locked(&self.state).turns.get(s).copied().unwrap_or(0)
@@ -510,7 +551,7 @@ impl Notifier {
         };
         if let (Some(id), true) = (session, new.note.kind != Kind::Own) {
             // When dk serve does not say, the event is all there is to go by.
-            if let Some(now) = sessions_now(limit.mul_f64(0.4)) {
+            if let Some(now) = sessions_now(limit.mul_f64(0.4), ev["machine"].as_str()) {
                 if !new.holds(now.get(id), turns) {
                     return "handled";
                 }
@@ -538,14 +579,15 @@ impl Notifier {
     }
 }
 
-/// The shown notifications that do not hold for these sessions; none when the sessions are not known.
-fn gone(st: &State, now: &Option<HashMap<String, Value>>) -> Vec<String> {
+/// The shown notifications about a machine that do not hold for its sessions; none when those are not known.
+fn gone(st: &State, machine: Option<&str>, now: &Option<HashMap<String, Value>>) -> Vec<String> {
     let Some(now) = now else { return Vec::new() };
     st.shown
         .values()
         .filter(|s| {
             let id = target(&s.note.id).unwrap_or_default();
-            !s.holds(now.get(&id), st.turns.get(&id).copied().unwrap_or(0))
+            machine_of(&id) == machine
+                && !s.holds(now.get(&id), st.turns.get(&id).copied().unwrap_or(0))
         })
         .map(|s| s.note.id.clone())
         .collect()

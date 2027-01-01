@@ -407,7 +407,7 @@ pub async fn run(host: Arc<Host>) {
 
 async fn send(host: Arc<Host>, space: Space, wake: Wake, from_disk: bool) {
     let accepted = async {
-        if from_disk && is_accepted(&space, &wake) {
+        if from_disk && is_accepted(&space, &wake.to, &wake.id) {
             return Ok(());
         }
         match wake.to.strip_prefix("bot:") {
@@ -453,16 +453,16 @@ async fn send(host: Arc<Host>, space: Space, wake: Wake, from_disk: bool) {
 }
 
 /// Whether an earlier `dk serve` had the message accepted before it died: it waits in its queue, or is in a log.
-fn is_accepted(space: &Space, wake: &Wake) -> bool {
-    let queue = match wake.to.starts_with("bot:") {
+pub fn is_accepted(space: &Space, to: &str, id: &str) -> bool {
+    let queue = match to.starts_with("bot:") {
         true => messages::bot_queue(space),
-        false => messages::session_queue(space, &wake.to),
+        false => messages::session_queue(space, to),
     };
-    messages::waiting(&queue).iter().any(|m| m.id == wake.id)
+    messages::waiting(&queue).iter().any(|m| m.id == id)
         || space.records().iter().any(|r| {
             host::read_log(&space.log_path(&r.id))
                 .iter()
-                .any(|e| e["message_id"] == wake.id.as_str())
+                .any(|e| e["message_id"] == id)
         })
 }
 

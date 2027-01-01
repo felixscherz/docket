@@ -1,6 +1,6 @@
 # Machines: several dockets, one view
 
-Status: Accepted; phase 1 is implemented (see Phases and Changes)
+Status: Implemented (revision 2, see Changes)
 Date: 2026-12-29
 
 My docket links to the dockets on other machines. The app shows them together, `dk` reaches all of them, and bots see
@@ -24,8 +24,8 @@ Goals:
 
 - I see the work on all my machines in one window, each machine with its bots and projects, and one "Needs you".
 - Whatever I can do in the page or with `dk` here, I can do on a linked machine: chats, terminals, new workspaces.
-- A bot on one machine sees the bots, workspaces and sessions of another and exchanges messages with them.
-- A machine that is away costs nothing: the rest works, and messages to it wait.
+- A bot on one machine gives a whole task to an agent on another, hears what becomes of it, and answers its questions.
+- A machine that is away costs nothing: the rest works.
 - No port is opened, and docket has no accounts or keys of its own.
 
 Non-goals:
@@ -33,7 +33,11 @@ Non-goals:
 - **A coordinator, or syncing state between machines.** Each daemon owns what it has.
 - **Moving a workspace, session or bot to another machine.** It lives where it was made.
 - **Installing, updating or starting docket on another machine**, or setting up git and harness logins there.
-- **Passing requests on.** A machine reaches the machines it is linked to, not the ones behind them.
+- **Passing requests on.** A machine reaches the machines on its own list, not the ones behind them.
+- **Moving unfinished work, running one step elsewhere, or one task on several machines.** A task runs where it was started.
+- **Choosing a machine.** I tell a bot which one is for what, in its role. Tags may come later.
+- **Reaching me away from my computer.** What a bot asks waits for me; a bot that needs more gets a tool for it, such as one
+  for Slack.
 - Other people: [identities.md](identities.md) adds them.
 - A phone client. An always-on machine makes it more useful, but it needs a design of its own.
 
@@ -41,9 +45,10 @@ Non-goals:
 
 - I start an agent on `server` from the app on my laptop, close the laptop for an hour, open it, and see what the agent
   did meanwhile, without reconnecting anything by hand.
-- A bot on the laptop creates a workspace on `server`, starts an agent there and ends its turn. The agent's report
-  starts the bot's next turn, also when the laptop slept as the agent sent it.
-- A bot on `server`, asked what is in flight, names the workspaces on my laptop too.
+- A bot on `server` gets a report of a bug on macOS. It starts an agent in a workspace on the Mac, which reproduces it, and
+  ends its turn. The bot hears when the agent asks something or is done, also when the link was down at that moment. The
+  Mac has nothing of `server` on its list.
+- What a bot on `server` asks me while my laptop is closed is in "Needs you" when I open it.
 - A session on `server` that waits for me is in "Needs you", and notifies me as one on the laptop does.
 - With `server` switched off, everything on the laptop is as fast as before.
 
@@ -56,12 +61,15 @@ Non-goals:
 - **A link is a command that speaks on stdio**, as a launcher is. With `ssh` that gives login, encryption and host
   keys as I have them set up, and no port to open. The same link works with `docker exec -i` or anything else that
   runs a command somewhere.
-- **One link serves both directions.** The laptop can dial `server`, but `server` can mostly not dial a laptop behind a
-  router. So either end may open requests on a link that is up. That is how a bot on `server` sees the laptop.
-- **Linked machines trust each other fully, unless I say otherwise.** A bot is as useful on `server` as on the laptop
-  only if it can do the same things from both. The price is in the way back. Whoever can run `dk` on `server` can do
-  everything there already, so a link adds no power over the machine it dials; but it does let `server` run commands on
-  my laptop, where my credentials are. So the laptop has a setting for less, per machine, and checks it itself.
+- **Every machine is treated the same: it can use those on its own list, and being on another's gives it nothing back.** One
+  rule for laptops and servers, and no setting for what a machine may do. Who can run `dk` on `server` can do everything
+  there already, so a link adds no power over the machine it dials. To let `server` use my laptop, I add the laptop
+  on `server`, which needs `ssh` to it.
+- **Hearing of an agent needs no way back.** The machine that started it dialled the link, and collects over it what the
+  other one has to tell.
+- **One way to wake a bot, and one to reach me.** A notice from another machine is the follow notice that
+  [follow.md](follow.md) has, and arrives as the same message. What I see of another machine comes from the same
+  `dk notify`, "Needs you" and handlers as here. Neither gets a second way for other machines.
 - **Requests pass through unchanged.** A linked machine gets the request a local client would have sent. Chats,
   terminals and later operations work across machines without code of their own.
 - **A name belongs to its machine**, not to a list of nicknames on each. `bot:po@laptop` then means the same everywhere,
@@ -69,15 +77,15 @@ Non-goals:
 - **Everything belongs to a machine, and nothing is merged by name.** `docket` on the laptop and `docket` on `server` are
   two projects, with their own clones, settings and workspaces, and either may have a workspace `fix-login`. So the
   machine is part of the name, in the page as in `dk`. Work is organized by machine first, then by project.
-- **Messages wait, other requests do not.** A message is meant to arrive when it can. A `dk ws rm` that runs hours later,
-  when a machine comes back, would be a surprise.
+- **A request to a machine that is away fails, and says so.** One that runs hours later would be a surprise, and a sender
+  that is told can choose what to do. Only notices wait, since nobody is there to hear that one failed.
 
 ## Alternatives considered
 
 - **Only a setting in the app: a list of dockets to switch between.** Little to build, but one at a time, and bots
   gain nothing.
 - **Forwarding the socket with `ssh -L` and `ssh -R`.** No protocol of our own, and `DOCKET_SOCKET` would work as it is.
-  It does nothing for names, waiting messages or limits on the way back, which need the daemon anyway. A socket forwarded to
+  It does nothing for names or for notices that wait, which need the daemon anyway. A socket forwarded to
   `server` also stays behind after a lost connection and blocks the next one, unless its sshd is set up for it.
 - **An HTTP or WebSocket port on each daemon**, over Tailscale or TLS. Needed for a phone some day. Until then it is
   tokens to manage and a port that starts agents.
@@ -105,7 +113,6 @@ name = "laptop"                       # default: the host name, made a valid nam
 [machines.server]
 ssh = "felix@server"                  # anything ssh takes as a destination
 dk = "/home/felix/.cargo/bin/dk"      # default: dk
-allow = "full"                        # what server may do here: "full" (default), "see" or "none" (identities.md)
 
 [machines.box]
 link = ["docker", "exec", "-i", "box", "dk", "__link"]    # instead of ssh and dk
@@ -113,7 +120,7 @@ link = ["docker", "exec", "-i", "box", "dk", "__link"]    # instead of ssh and d
 
 ```
 dk machine ls                         # name, state, since when, build
-dk machine add <destination> [--dk <path>] [--allow full|see]
+dk machine add <destination> [--dk <path>]
 dk machine rm <name>
 dk machine name [<name>]              # show or set this machine's name
 ```
@@ -134,14 +141,15 @@ dk machine name [<name>]              # show or set this machine's name
 - Each side first writes a line that starts with `docket-link ` and holds its name, an ID that is chosen once per
   instance, its link version, its build, and whether it is a development instance. What a shell prints before that line
   is skipped, up to 64 KB.
-- After that the link carries many streams at once, opened from either side. Each stream is one connection as on the
+- After that the link carries many streams at once, opened by the one that dialled. One the other side opens is refused. Each
+  stream is one connection as on the
   socket: a request line, then what the operation sends.
 - A link is refused, with the reason in `dk machine ls`: to the machine itself; to one with this machine's
   name; between a development instance and an installed docket; and between two link versions:
   `server has link version 3, this docket 4; update docket on server`. The link version changes with every change to
   requests, replies or snapshots that an older docket would misread.
 - A machine that dials again replaces its earlier link: after a laptop slept, the other side can still hold a dead one.
-  Two machines may dial each other; each then uses the link it dialled.
+  Two machines may have each other on their lists; each then uses the link it dialled.
 - A lost link is dialled again after 1 second, then after twice as long each time, up to 60. `dk machine ls` and the
   page show `connected`, `connecting`, or `away` with the reason.
 - When a link is lost, a request on it fails with `lost the connection to <name>; the request may have run`.
@@ -162,7 +170,8 @@ dk machine name [<name>]              # show or set this machine's name
 - What `dk` prints about another machine has `@<machine>` on every name, ID and address, so that it can be used as printed.
 - Nothing is taken from the current folder on another machine. A project has to be named, and a relative path is refused:
   `<path> is relative; name the path on <machine>`.
-- When the machine is away: `<name> is away: <reason>`, exit 1. A machine nobody configured: `no machine <name>`.
+- When the machine is away: `<name> is away: <reason>`, exit 1. A machine nobody configured: `no machine <name>`. One that only
+  dialled this one: `<name> is not among the machines of <this machine>; dk machine add on <this machine> adds it`.
 
 In the protocol, a request may have `on` beside `ctx`. The daemon opens a stream on that link, sends the request without
 `on`, and copies both ways.
@@ -173,35 +182,39 @@ In the protocol, a request may have `on` beside `ctx`. The daemon opens a stream
 - Who is on a link, and what a person becomes, is in [identities.md](identities.md). A bot becomes `bot:<name>@<machine>`, in `started_by` and `created_by` too. A machine reads its own
   name in such an address as none.
 - The machine that was dialled allows everything except stopping its daemon.
-- The machine that dialled allows what `allow` says, checked before the request runs:
-  - `full`, the default: everything except stopping its daemon.
-  - `see`: what only reads (the `ls`, `show` and `read` operations, `session_wait`, `watch`, icons, PRs), and `send`.
-    Anything else fails: `<this machine> does not let <machine> do this (allow = "see")`.
-- `dk machine add` says what it allows: `server can do everything on laptop while linked; --allow see limits it`.
-
-With `full`, a mistake or a break-in on `server` reaches the laptop while the two are linked. `see` keeps `server` from
-running commands on the laptop itself, but does not make it harmless: it can read what sessions said, and a message it
-sends can talk a bot on the laptop into something, as any message can.
+- The machine that dialled allows the other nothing.
+- On a shared machine, `dk machine add` says that everyone there can now use the other machine, as the person who added it.
 
 ### Messages (NORMATIVE)
 
-`dk send bot:po@server "…"`, `--reply-to`, `--follow` and `--prompt` work across machines as messages.md and follow.md
-have it, with these differences:
+`dk send bot:po@server "…"` and `--prompt` work across machines as messages.md has it, with these differences:
 
-- The sender's machine checks the sender and `--reply-to`, and writes every address with its machine.
 - The header names the machine after the sender's session: `another agent, bot:po, session <id> on machine laptop, not from
-  the user`. The reply address in it is `bot:po@laptop`. The rest of the header is unchanged.
-- A message for a machine that is linked goes there at once, and is accepted or refused as if sent there.
-- For a machine that is away, it is accepted into a queue on the sender's machine, `machines/<name>.queue.jsonl` in the
-  state folder, and delivered in order when the link is back. `dk send` exits 0, prints no ID and says on stderr
-  `queued for <address>: <name> is away`.
-- A message keeps its ID across machines. A machine remembers the last 1000 IDs it accepted from each other machine and
-  accepts one only once, so a message whose answer was lost can be sent again.
-- When a message that waited is refused later, its sender gets a message from docket:
-  `Your message to <address> was not delivered: <reason>`. When I sent it, there is an event `message.undelivered`.
-- A follow notice goes to `<follower>@<machine>` as a message does, and waits like one. Its command reads
-  `dk session read <id>@<machine>`.
-- `dk session new` and `dk bot start` do not wait: they need the link.
+  the user`. It gives the reply address `bot:po@laptop` when `laptop` is on the receiver's own list. Else it says that the
+  sender cannot receive replies, and the sender hears through `--follow`.
+- A message for a machine that is away is refused.
+- `--reply-to` is refused across machines.
+
+### Following across machines (NORMATIVE)
+
+`--follow` works with `dk send`, `dk session new` and `dk bot start` on another machine as follow.md has it, with these
+differences:
+
+- The machine of the follower notes the follow before it sends the request: whom to tell, and for which person. It sends the
+  follow's ID along. When the request fails, it forgets it.
+- The machine where the turn runs keeps each notice until the follower's machine has taken it. That one asks for them over
+  the link it dialled, as soon as it is up and for as long as it lasts. So a notice waits while the link is down, and
+  survives a restart of either `dk serve`.
+- A notice arrives once, also when the link ends before the other side heard that it was taken.
+- A notice nobody here asked for is dropped and logged, so that a linked machine can reach no other session. One is cut to
+  1000 characters, without control characters.
+- The notice names the machine: `You follow session <id> in workspace <slug> of project <name> on machine <machine>. It …`. The
+  command in it reads `dk session read <id>@<machine>`.
+- When the session waits, the text is `waits on an answer, which only you were told. To see the question: dk session read
+  <id>@<machine>. To answer it: dk session answer <id>@<machine> <answer>`. My laptop need not be linked to that machine, so the
+  bot is who decides: it answers, or asks me.
+- Each side keeps the last 1000 follows or notices of a machine. Giving a machine another name loses the notices on their way
+  to it.
 
 ### Watching several machines (NORMATIVE)
 
@@ -212,7 +225,10 @@ have it, with these differences:
   away it sends that one, with `"as_of"`, the time it was taken.
 - For events of a linked machine, the daemon that dialled runs the handlers of its **user configuration**, with
   `machine` in the event. Handlers of projects and bots run only on their own machine.
-- Events that happen while a link is down are not sent later. What still waits for me is in the snapshot.
+  They run only when `for` is who I am there, or nobody. In `started_by`, a bot of this machine has no `@`. So a notification
+  handler here notifies me of other machines too.
+- Events that happen while a link is down are not sent later. What still waits for me is in the snapshot, also what
+  `dk notify` said (gui.md, "Needs you").
 
 ### The page
 
@@ -248,7 +264,9 @@ have it, with these differences:
 - NORMATIVE. Chats and terminals connect again by themselves when their machine is back.
 - "New bot", "New project", "New workspace" and "New session" are in a machine's section and act on that machine, so no
   form asks for one.
-- The office shows one machine at a time, with a switch between them.
+- The office shows this machine only.
+- In the Mac app, a notification about another machine names it, and opens the session there. When that machine is away,
+  its notifications stay.
 - Guidance: tab keys, session lookups and operations all need the machine beside the ID or path. Leaving the keys of
   this machine as they are keeps saved tabs working.
 
@@ -256,7 +274,7 @@ have it, with these differences:
 
 The `dk` skill gains a section: `dk machine ls` shows the machines, `--on` and `@<machine>` reach them, IDs are used as
 printed, and paths in a message mean nothing on another machine, so push a branch or put the content in the
-message. The note for bots stays as it is.
+message. Work on another machine is started with `--follow`, and the bot may answer what the agent asks, or asks me. The note for bots stays as it is.
 
 ### What this changes
 
@@ -271,13 +289,10 @@ message. The note for bots stays as it is.
 ### Phases
 
 1. **See and use every machine.** Implemented 2026-12-29. Links, `dk machine`, `--on`, `watch` over machines and the page. The way back is closed:
-   a machine that was dialled can open nothing. A prompt sent by a bot says that it cannot receive replies.
+   a machine that was dialled can open nothing.
    Done when I work a day on `server` from the app, terminals included.
-2. **Bots across machines.** Messages, `--follow`, `allow` and the skill. Done when the second and third success
-   criteria hold.
-3. **Notifications and the office.** Done when a click on a notification opens a waiting session on `server`.
-
-2 and 3 need only 1.
+2. **Bots across machines, and what waits for me.** Implemented 2027-01-01. `--follow`, what `dk notify` said, handlers and
+   notifications for linked machines, and the skill.
 
 ### How it is verified
 
@@ -285,10 +300,9 @@ Two or three daemons with their own folders on one computer, linked by `link = [
 `DOCKET_SOCKET`, and the fake agent. No test needs `ssh`, but one checks the command line with a fake `ssh` on `PATH`.
 The least obvious cases:
 
-- a link cut while a turn runs, during a `dk ws new`, and between accepting a message and its answer
-- a message sent while a machine is away, with either daemon restarted before it is back: it arrives once
-- every operation from a dialled machine with `full` and with `see`: a new operation has to be put on
-  one side or the other to compile
+- a link cut while a turn runs, and during a `dk ws new`
+- a notice left while the link is down, with either daemon restarted before it is back, and one given twice: it arrives once
+- a notice that nobody asked for
 - a request that claims to come from another machine
 - two machines that dial each other; a machine that dials itself; two with the same name; two link versions
 - noise on stdout before the first line
@@ -301,12 +315,19 @@ By hand once, over real `ssh`: closing the laptop for an hour with an agent runn
 
 - I want to reach docket from my phone, or from a machine I have no `ssh` to.
 - Two servers need each other often, and linking them directly is a burden. Then passing requests on is worth a look.
-- A bot on one machine does damage on another, or I set `see` on most of them.
+- I want a server to use a laptop it cannot reach with `ssh`.
+- Telling every bot which machine is for what gets tedious. Then machines get tags.
+- Messages to machines that are away fail often enough to be a nuisance.
 - Updating docket on every machine at once is a chore, or link versions differ most of the time.
 - I look for one project's work in several sections again and again.
 
 ## Changes
 
+- 2027-01-01, revision 2, settled with me in a conversation about a team with laptops and servers of several kinds, and
+  implemented. Cut: requests from a machine that was dialled, and with them `allow`; the queue of messages for machines that
+  are away; the office for other machines. New: following across machines without a way back, and notices that wait for me.
+  `allow` in a configuration is ignored. The link version is 5. Waking a bot by a bug report itself is
+  [triggers.md](triggers.md)'s; until that is built, a script does it with `dk send bot:<name>`.
 - 2026-12-30, with [identities.md](identities.md): several people on one machine. A link belongs to a person
   (`dk __link --as`); the first line has `you` and `shared`; after it, the machine that was dialled says whether it takes the
   other, so the link version is 2; `allow = "none"`, the default for a shared machine; the name of a machine belongs to the

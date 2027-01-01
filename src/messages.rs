@@ -70,6 +70,10 @@ pub enum Sender {
     Remote {
         address: String,
         who: String,
+        /// The ID of its follow there.
+        follow: Option<String>,
+        /// Whether this machine can send to that one.
+        reachable: bool,
     },
 }
 
@@ -112,7 +116,12 @@ impl Draft {
             id: crate::names::new_id(),
             seq: next_seq(),
             to: address.to_string(),
-            follow: self.follow.then(|| from.clone()),
+            follow: self.follow.then(|| match &self.sender {
+                Sender::Remote {
+                    follow: Some(f), ..
+                } => crate::follows::follower(&from, f),
+                _ => from.clone(),
+            }),
             from,
             whom: self.whom.clone(),
             reply_to,
@@ -187,8 +196,8 @@ pub enum Outcome {
     Waits,
 }
 
-/// The text of a notice about a session.
-pub fn notice(space: &Space, id: &str, outcome: &Outcome) -> String {
+/// The text of a notice about a session. `machine` is this one's name when the follower is on another.
+pub fn notice(space: &Space, id: &str, outcome: &Outcome, machine: Option<&str>) -> String {
     let what = match outcome {
         Outcome::Ended(r) if r == "end_turn" => "ended its turn".to_string(),
         Outcome::Ended(r) => format!("ended its turn early: {}", one_line(r)),
@@ -202,12 +211,26 @@ pub fn notice(space: &Space, id: &str, outcome: &Outcome) -> String {
         Outcome::Lost => "was interrupted and its turn is lost".into(),
         Outcome::Stopped => "was stopped".into(),
         Outcome::Undelivered(state) => format!("is {state} and did not get your message"),
+        // The user may see nothing of this machine, so the follower is who hears of it.
+        Outcome::Waits if machine.is_some() => {
+            "waits on an answer, which only you were told".into()
+        }
         Outcome::Waits => "waits on an answer, which the user sees in docket".into(),
     };
-    format!(
-        "You follow {}. It {what}. To see what it last said: dk session read {id}",
-        describe(space, id)
-    )
+    let (who, id) = match machine {
+        Some(m) => (
+            format!("{} on machine {m}", describe(space, id)),
+            format!("{id}@{m}"),
+        ),
+        None => (describe(space, id), id.to_string()),
+    };
+    let more = match (outcome, machine) {
+        (Outcome::Waits, Some(_)) => format!(
+            "To see the question: dk session read {id}. To answer it: dk session answer {id} <answer>"
+        ),
+        _ => format!("To see what it last said: dk session read {id}"),
+    };
+    format!("You follow {who}. It {what}. {more}")
 }
 
 /// The header line (none for a message from a person without a reply address), who it is from, and the reply address.
@@ -236,8 +259,16 @@ fn header(
             let own = (!refuses(&record.state)).then(|| address.clone());
             (describe(space, id), address, own)
         }
-        // Nothing here can deliver to another machine yet.
-        Sender::Remote { address, who } => (who.clone(), address.clone(), None),
+        Sender::Remote {
+            address,
+            who,
+            reachable,
+            ..
+        } => (
+            who.clone(),
+            address.clone(),
+            reachable.then(|| address.clone()),
+        ),
     };
     let reply = reply_to.map(str::to_string).or(own);
     if matches!(sender, Sender::Person(_)) && reply.is_none() {
@@ -266,7 +297,7 @@ fn header(
     )
 }
 
-fn one_line(s: &str) -> String {
+pub fn one_line(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
@@ -445,7 +476,7 @@ mod tests {
             project: Some("/p/acme".into()),
         };
         let text = |o: Outcome| {
-            let t = notice(&ws, "3f9a1c2b7d10", &o);
+            let t = notice(&ws, "3f9a1c2b7d10", &o, None);
             t.strip_prefix("You follow session 3f9a1c2b7d10 in workspace w of project acme. It ")
                 .and_then(|t| {
                     t.strip_suffix(". To see what it last said: dk session read 3f9a1c2b7d10")

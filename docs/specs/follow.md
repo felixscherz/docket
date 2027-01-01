@@ -165,6 +165,7 @@ By hand once, with Claude Code: the first success criterion.
 
 ## Changes
 
+- 2027-01-01, with revision 2 of [machines.md](machines.md): the follower may be on another machine, and the texts for it.
 - 2026-12-30, with [identities.md](identities.md): a notice is for the person the followed message was for.
 - 2026-12-27: accepted, with the two questions the draft had open settled as it proposed. A follow lasts for the turn of
   one message, not for the session. An agent that waits on an answer gives a notice.

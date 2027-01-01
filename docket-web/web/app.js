@@ -150,6 +150,9 @@ function placed(snap, m, away) {
     shared,
     people: people.map((p) => ({ name: p.name, address: here(`user:${p.name}`, m), shown: p.shown, me: p.name === snap.you })),
     bots: snap.bots.map((b) => ({ ...b, ...held(b), machine: m, away, path: onMachine(b.path, m), main: onMachine(b.main, m) })),
+    notices: (snap.notices || []).map(({ id, event: ev }) => ({
+      key: onMachine(id, m), event: eventKey(ev), time: ev.time, text: ev.data?.text, from: here(ev.data?.from, m), whom: ev.for,
+      space: ev.space, machine: m, away })),
     found_bots: snap.found_bots?.map((b) => ({ ...b, path: onMachine(b.path, m) })),
     projects: snap.projects.map((p) => ({
       ...p, ...held(p), machine: m, away, path: onMachine(p.path, m),
@@ -392,7 +395,7 @@ function App() {
   const [click, setClick] = useState(null); // {session} of a clicked notification, until there is a snapshot
   const [gone, setGone] = useState(false); // the last click was for a session that is gone
   const [allowed, setAllowed] = useState(null); // whether macOS allows the app's notifications
-  const dismissed = useRef([]); // the keys of the `notify` events I dismissed
+  const dismissed = useRef([]); // the event keys of the notices that were dismissed, here or in another window
   useEffect(() => {
     showAppNotice = () => setAppNotices((n) => [...n, ...queued.splice(0)]);
     showAppNotice();
@@ -400,7 +403,6 @@ function App() {
     showAppClick();
   }, []);
   useEffect(() => { if (conn === 'up') setWasUp(true); }, [conn]);
-  const [notices, setNotices] = useState([]);
   const [done, setDone] = useState({}); // session ID -> {n: session.done events seen, data: the last one's data}
   const initial = useMemo(loadTabs, []);
   const [tabs, setTabs] = useState(initial.tabs);
@@ -434,9 +436,6 @@ function App() {
           else if (m.type === 'event') {
             const ev = m.event;
             const id = onMachine(ev.session?.id, m.machine);
-            if (ev.event === 'notify') {
-              setNotices((n) => [{ key: `${ev.time}-${Math.random()}`, event: eventKey(ev), time: ev.time, text: ev.data?.text, from: here(ev.data?.from, m.machine), whom: ev.for, space: ev.space, session: id, machine: m.machine }, ...n]);
-            }
             if (ev.event === 'session.done' && ev.session) {
               setDone((d) => ({ ...d, [id]: { n: (d[id]?.n || 0) + 1, data: ev.data || {} } }));
             }
@@ -480,8 +479,15 @@ function App() {
     const p = n.whom && on?.people?.find((x) => x.name === n.whom);
     return p && !p.me ? p.shown : null;
   };
-  const told = notices.map((n) => ({ ...n, waitsFor: nameFor(n) }));
-  const mineToRead = told.filter((n) => !n.waitsFor);
+  const told = sections.flatMap((x) => x.snap?.notices || []).map((n) => ({ ...n, waitsFor: nameFor(n) }))
+    .sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+  const mineToRead = told.filter((n) => !n.waitsFor && !n.away);
+  const before = useRef([]);
+  useEffect(() => {
+    const gone = before.current.filter((n) => !told.some((t) => t.key === n.key));
+    dismissed.current = [...dismissed.current, ...gone.map((n) => n.event)].slice(-200);
+    before.current = told;
+  }, [sections]);
 
   const open = (key) => {
     setTabs((t) => (t.includes(key) ? t : [...t, key]));
@@ -497,9 +503,9 @@ function App() {
       return next;
     });
   };
-  const dismiss = (n) => {
-    dismissed.current = [...dismissed.current, n.event].slice(-200);
-    setNotices((all) => all.filter((x) => x.key !== n.key));
+  const dismiss = async (n) => {
+    const r = await op({ op: 'notice_dismiss', id: n.key });
+    if (!r.ok) tell(r.error);
   };
   const needsCount = needs.length + mineToRead.length;
   // `looking` is the session whose chat is in the active tab; whether the window has the focus, the app knows.
@@ -1571,6 +1577,13 @@ function AddRepositories({ project, slug, has, up, done }) {
 
 // ---------- needs you ----------
 
+// A notice can be days old.
+function noticeTime(t) {
+  const d = new Date(t);
+  const today = d.toDateString() === new Date().toDateString();
+  return today ? d.toLocaleTimeString() : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 function Needs({ needs, notices, open, dismiss, off, gone, forget }) {
   const snap = useContext(Snap);
   const ownerOf = (space, m) => {
@@ -1592,11 +1605,11 @@ function Needs({ needs, notices, open, dismiss, off, gone, forget }) {
           <div class="what">${requestSummary(s.request)}</div></div>
         </div>`)}
       ${notices.filter((n) => !n.waitsFor === mine).map((n) => html`
-        <div class="entry" key=${n.key} data-key=${n.key} tabindex="-1" data-testid="notice">
+        <div class=${`entry ${n.away ? 'away' : ''}`} key=${n.key} data-key=${n.key} tabindex="-1" data-testid="notice">
           <${Icon} owner=${ownerOf(n.space, n.machine)} size=${28} />
-          <div class="body"><div class="where"><${Machine} name=${n.machine} /> ${n.from ? called(snap, n.from) : 'notify'}${n.space ? ` · ${n.space.name}` : ''}${n.waitsFor ? ` · for ${n.waitsFor}` : ''} · ${new Date(n.time).toLocaleTimeString()}</div>
+          <div class="body"><div class="where"><${Machine} name=${n.machine} /> ${n.from ? called(snap, n.from) : 'notify'}${n.space ? ` · ${n.space.name}` : ''}${n.waitsFor ? ` · for ${n.waitsFor}` : ''} · ${noticeTime(n.time)}</div>
           <div class="what">${n.text}</div></div>
-          <button class="mini" onClick=${() => dismiss(n)}>Dismiss</button>
+          <button class="mini" disabled=${n.away} onClick=${() => dismiss(n)}>Dismiss</button>
         </div>`)}
     </div>`;
   const others = [...needs, ...notices].filter((x) => x.waitsFor).length;

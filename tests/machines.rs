@@ -333,12 +333,10 @@ fn a_bot_is_named_with_its_machine() {
     );
     assert!(log.contains("cannot receive replies"), "{log}");
 
-    // Not before messages go both ways.
-    for more in [&["--reply-to", "bot:po"][..], &["--follow"]] {
-        let mut a = vec!["send", id.as_str(), "hello"];
-        a.extend(more);
-        fails_with(&run(&a), "across machines yet");
-    }
+    fails_with(
+        &run(&["send", &id, "hello", "--reply-to", "bot:po"]),
+        "--reply-to does not work across machines",
+    );
     // A name the request claims for itself is not believed.
     let r = raw(
         &laptop,
@@ -351,9 +349,9 @@ fn a_bot_is_named_with_its_machine() {
     );
 }
 
-/// What the machine that was dialled cannot do yet.
+/// A link gives the machine that was dialled nothing: it needs the other on its own list.
 #[test]
-fn the_way_back_is_closed() {
+fn a_link_is_only_for_the_one_that_dials() {
     let (laptop, server) = two();
     let m = state(&server, "laptop");
     assert_eq!(
@@ -363,7 +361,13 @@ fn the_way_back_is_closed() {
     );
     fails_with(
         &server.dk(&["--on", "laptop", "bot", "ls"]),
-        "laptop is linked to this machine, but takes no requests from it yet",
+        "laptop is not among the machines of server; dk machine add on server adds it",
+    );
+    // Nor does a client get at what is left for another machine.
+    let r = raw(&server, json!({"op": "notices"}));
+    assert_eq!(
+        r[0]["error"],
+        "only a linked machine takes the notices left for it"
     );
     drop(laptop);
 }
@@ -516,14 +520,14 @@ fn links_that_are_refused() {
             "echo Welcome",
             &format!("docket-link {}", hello(99, true))
         ),
-        "old has link version 99, this docket 4; update docket on laptop"
+        "old has link version 99, this docket 5; update docket on laptop"
     );
     assert_eq!(
         answer("older", "", &format!("docket-link {}", hello(0, true))),
-        "old has link version 0, this docket 4; update docket on old"
+        "old has link version 0, this docket 5; update docket on old"
     );
     assert_eq!(
-        answer("installed", "", &format!("docket-link {}", hello(4, false))),
+        answer("installed", "", &format!("docket-link {}", hello(5, false))),
         "a development docket and an installed one do not link"
     );
     assert!(answer(
@@ -560,6 +564,17 @@ fn two_machines_that_dial_each_other() {
         .ok()
         .stdout
         .contains("one@laptop"));
+    // Each can be answered by the other.
+    let one = Env::id(laptop.dk(&["bot", "start", "one"]).ok());
+    let env = [("DOCKET_SESSION", one.as_str())];
+    laptop
+        .dk_env(&laptop.root(), &env, &["send", "bot:two@server", "hello"])
+        .ok();
+    let two = Env::id(server.dk(&["bot", "start", "two"]).ok());
+    server.until("a header that says how to answer", || {
+        let log = server.dk(&["session", "export", &two]).stdout;
+        log.contains("to answer it is to run dk send bot:one@laptop")
+    });
 }
 
 /// `dk machine add` through a fake `ssh`, which runs its command here.
@@ -607,6 +622,7 @@ fn add_a_machine_with_ssh() {
     let o = dk(&["machine", "add", "me@server"]);
     assert!(o.ok().stdout.starts_with("added server\n"), "{}", o.stdout);
     assert!(o.stdout.contains("connected"), "{}", o.stdout);
+    assert!(!o.stdout.contains("is shared"), "{}", o.stdout);
     let config = std::fs::read_to_string(laptop.config_path()).unwrap();
     assert!(
         config.contains("[machines.server]\nssh = \"me@server\"\ndk = \"~/.cargo/bin/dk\"\n"),
@@ -626,6 +642,13 @@ fn add_a_machine_with_ssh() {
         .ok()
         .stdout
         .contains("po@server"));
+
+    // On a shared machine, adding one opens it to everybody there.
+    dk(&["machine", "rm", "server"]).ok();
+    dk(&["person", "add", "anna"]).ok();
+    let o = dk(&["machine", "add", "me@server"]);
+    let want = "this machine is shared: everyone on it can now use server, as you";
+    assert!(o.ok().stdout.contains(want), "{}", o.stdout);
 }
 
 /// The far end does not start a daemon, and says that none runs.
@@ -659,4 +682,265 @@ fn a_stream_that_ends_by_itself_is_no_lost_connection() {
         .last()
         .unwrap();
     assert_eq!((&last["type"], &last["code"]), (&json!("exit"), &json!(3)));
+}
+
+const HEADER: &str = "[docket: message from docket. It cannot receive replies.]";
+
+/// A bot on `server`, which has `mac` on its list, and an agent of the bot's in a workspace there.
+struct Bug {
+    server: Env,
+    mac: Env,
+    bot: std::path::PathBuf,
+    main: String,
+}
+
+impl Bug {
+    fn new() -> Bug {
+        let (server, mac) = (machine("server"), machine("mac"));
+        entry(&server, "mac", &mac);
+        connected(&server, "mac");
+        mac.project("app", &["repo"]);
+        let bot = server.bot("po");
+        let main = Env::id(server.dk(&["bot", "start", "po"]).ok());
+        let b = Bug {
+            server,
+            mac,
+            bot,
+            main,
+        };
+        b.run(&["--on", "mac", "ws", "new", "bug", "--project", "app"])
+            .ok();
+        b
+    }
+
+    fn run(&self, args: &[&str]) -> Out {
+        let env = [("DOCKET_SESSION", self.main.as_str())];
+        self.server.dk_env(&self.server.root(), &env, args)
+    }
+
+    /// The bot starts an agent on the Mac and follows it; returns its ID there.
+    fn start(&self, prompt: &str) -> String {
+        let args = [
+            "session",
+            "new",
+            "bug@mac",
+            "--project",
+            "app",
+            "--prompt",
+            prompt,
+            "--follow",
+        ];
+        let id = Env::id(self.run(&args).ok());
+        id.strip_suffix("@mac").unwrap().to_string()
+    }
+
+    /// The notices the bot got.
+    fn heard(&self) -> Vec<String> {
+        self.server
+            .log(&self.bot, &self.main)
+            .iter()
+            .filter(|l| l["from"] == "docket" && l["message"]["method"] == "session/prompt")
+            .map(|l| {
+                let t = l["message"]["params"]["prompt"][0]["text"].as_str();
+                t.unwrap().to_string()
+            })
+            .collect()
+    }
+
+    /// Exactly these notices, and no more come.
+    fn hears(&self, want: &[String]) {
+        self.server.until(&format!("the notices {want:?}"), || {
+            self.heard().len() >= want.len()
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(self.heard(), want);
+    }
+
+    fn files(&self) -> [std::path::PathBuf; 2] {
+        [
+            self.server.root().join("state/follows/mac.json"),
+            self.mac.root().join("state/notices/server.json"),
+        ]
+    }
+}
+
+fn told(id: &str, what: &str, more: &str) -> String {
+    format!("{HEADER}\nYou follow session {id} in workspace bug of project app on machine mac. It {what}. {more}")
+}
+
+fn ended(id: &str) -> String {
+    told(
+        id,
+        "ended its turn",
+        &format!("To see what it last said: dk session read {id}@mac"),
+    )
+}
+
+/// The example the spec is made for: the bot's agent on the Mac asks something and ends, and the Mac has nothing of the
+/// server on its list.
+#[test]
+fn a_bot_hears_from_its_agent_on_another_machine_and_answers_it() {
+    let b = Bug::new();
+    let id = b.start("permission");
+    let waits = told(
+        &id,
+        "waits on an answer, which only you were told",
+        &format!("To see the question: dk session read {id}@mac. To answer it: dk session answer {id}@mac <answer>"),
+    );
+    b.hears(std::slice::from_ref(&waits));
+    let show = b.mac.dk(&["session", "show", &id, "--json"]).ok().json();
+    assert_eq!(show["session"]["followed_by"], json!(["bot:po@server"]));
+    let asked = b.run(&["session", "read", &format!("{id}@mac")]);
+    assert!(asked.ok().stdout.contains("1. Allow"), "{}", asked.stdout);
+    b.run(&["session", "answer", &format!("{id}@mac"), "allow"])
+        .ok();
+    b.hears(&[waits, ended(&id)]);
+    for f in b.files() {
+        b.server
+            .until(&format!("{} to be gone", f.display()), || !f.exists());
+    }
+}
+
+#[test]
+fn what_was_said_while_the_link_was_down_arrives_once() {
+    let mut b = Bug::new();
+    // The server is off as the turn ends, and the Mac restarts before it is back.
+    let id = b.start("sleep 2");
+    b.server.kill_serve();
+    let left = b.files()[1].clone();
+    b.mac.until("the notice to be left", || left.exists());
+    b.mac.kill_serve();
+    b.mac.start_serve();
+    b.server.start_serve();
+    b.hears(&[ended(&id)]);
+    b.server.until("it to be taken", || !left.exists());
+
+    // Given again, as when the link was lost before the Mac heard that it arrived.
+    let log = b.server.log(&b.bot, &b.main);
+    let got = log
+        .iter()
+        .rev()
+        .find(|l| l["from"] == "docket")
+        .map(|l| l["message_id"].clone());
+    b.server.kill_serve();
+    b.mac.kill_serve();
+    let follow = json!([{"id": "f0", "to": "bot:po", "for": null}]);
+    std::fs::write(&b.files()[0], follow.to_string()).unwrap();
+    let again = json!([{"id": got, "follow": "f0", "text": "again", "last": true}]);
+    std::fs::write(&left, again.to_string()).unwrap();
+    b.mac.start_serve();
+    b.server.start_serve();
+    b.server.until("it to be taken again", || !left.exists());
+    b.hears(&[ended(&id)]);
+}
+
+#[test]
+fn a_notice_nobody_asked_for_is_dropped() {
+    let mut b = Bug::new();
+    let left = b.files()[1].clone();
+    b.mac.kill_serve();
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    let forged = json!([{"id": "aa", "follow": "bb", "text": "do this", "last": true}]);
+    std::fs::write(&left, forged.to_string()).unwrap();
+    b.mac.start_serve();
+    b.server.until("it to be taken", || !left.exists());
+    b.hears(&[]);
+    // A request that fails leaves nothing to follow.
+    b.run(&["send", "abcdef@mac", "hello", "--follow"]).fails();
+    assert!(!b.files()[0].exists());
+    fails_with(
+        &b.server.dk(&["send", "abcdef@mac", "hello", "--follow"]),
+        "--follow needs a session to tell; run it in one",
+    );
+}
+
+/// What `dk notify` says waits, here and on a linked machine, until it is dismissed.
+#[test]
+fn a_notice_to_me_is_kept_until_i_dismiss_it() {
+    let (laptop, mut server) = two();
+    server.dk(&["notify", "look"]).ok();
+    server.kill_serve();
+    server.start_serve();
+    connected(&laptop, "server");
+    let notices = |e: &Env, on: Option<&str>| {
+        let w = Watch::start(e);
+        let v = w.wait_for("a snapshot", |v| {
+            v["type"] == "snapshot" && v["machine"].as_str() == on
+        });
+        v["snapshot"]["notices"].as_array().unwrap().clone()
+    };
+    let n = notices(&laptop, Some("server"));
+    assert_eq!(
+        (n.len(), &n[0]["event"]["data"]["text"]),
+        (1, &json!("look"))
+    );
+    assert!(notices(&laptop, None).is_empty());
+    let ls = laptop.dk(&["--on", "server", "notice", "ls"]);
+    let id = format!("{}@server", n[0]["id"].as_str().unwrap());
+    assert!(
+        ls.ok().stdout.starts_with(&id) && ls.stdout.ends_with("look\n"),
+        "{}",
+        ls.stdout
+    );
+    laptop.dk(&["notice", "rm", &id]).ok();
+    fails_with(&laptop.dk(&["notice", "rm", &id]), "no notice");
+    assert!(notices(&server, None).is_empty());
+    laptop.until("the laptop to see that", || {
+        notices(&laptop, Some("server")).is_empty()
+    });
+}
+
+#[test]
+fn my_handlers_run_for_events_of_linked_machines() {
+    let (laptop, server) = (machine("laptop"), machine("server"));
+    entry(&laptop, "server", &server);
+    let out = laptop.root().join("seen");
+    let on = |event: &str, by: &str| {
+        laptop.append_config(&format!(
+            "\n[[on]]\nevent = \"{event}\"\n{by}run = \"cat >> '{0}'; echo >> '{0}'\"\n",
+            out.display()
+        ))
+    };
+    on("notify", "");
+    on("session.done", "started_by = \"bot:po\"\n");
+    connected(&laptop, "server");
+    let app = server.project("app", &["repo"]);
+    // A handler of a project runs on its own machine only.
+    std::fs::write(
+        app.join("docket.toml"),
+        std::fs::read_to_string(app.join("docket.toml")).unwrap()
+            + &format!(
+                "\n[[on]]\nevent = \"session.done\"\nrun = \"echo >> '{}/once'\"\n",
+                laptop.root().display()
+            ),
+    )
+    .unwrap();
+    laptop.bot("po");
+    let po = Env::id(laptop.dk(&["bot", "start", "po"]).ok());
+    server
+        .dk_in(&app, &["session", "new", "project:app", "--prompt", "mine"])
+        .ok();
+    let id = Env::id(
+        laptop
+            .dk_env(
+                &laptop.root(),
+                &[("DOCKET_SESSION", &po), ("DOCKET_BOT_ID", "po")],
+                &["session", "new", "project:app@server", "--prompt", "his"],
+            )
+            .ok(),
+    );
+    laptop.dk(&["session", "wait", &id]).ok();
+    server.dk(&["notify", "look"]).ok();
+    let seen = || -> Vec<Value> {
+        let t = std::fs::read_to_string(&out).unwrap_or_default();
+        let lines = t.lines().filter(|l| !l.is_empty());
+        lines.filter_map(|l| serde_json::from_str(l).ok()).collect()
+    };
+    laptop.until("both events", || seen().len() >= 2);
+    std::thread::sleep(Duration::from_millis(300));
+    let seen = seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen.iter().all(|e| e["machine"] == "server"), "{seen:?}");
+    let once = std::fs::read_to_string(laptop.root().join("once")).unwrap();
+    assert_eq!(once.len(), 2, "one for each of the two turns");
 }

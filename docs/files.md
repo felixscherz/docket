@@ -123,6 +123,12 @@ base_commit = "…"
   ([specs/identities.md](specs/identities.md)). `dk machine rm` frees one.
 - `$DOCKET_STATE_DIR/machines/<name>.json`: the last snapshot of a linked machine, `{"as_of", "snapshot"}`, shown while it is
   away. Deleted by `dk machine rm`.
+- `$DOCKET_STATE_DIR/follows/<name>.json`: who here follows a turn on that machine, `{"id", "to", "for"}` each. Gone when nobody
+  does ([specs/machines.md](specs/machines.md), "Following across machines").
+- `$DOCKET_STATE_DIR/notices/<name>.json`: notices for followers on that machine, `{"id", "follow", "text", "last"}` each, until
+  it has taken them.
+- `$DOCKET_STATE_DIR/notices.json`: what `dk notify` said and is not dismissed, `{"id", "event", "read_by"}` each
+  ([specs/gui.md](specs/gui.md), "Needs you").
 - `$DOCKET_STATE_DIR/app.sock` (mode 0600): where the Mac app takes events from `dk __notify`, one JSON line with the
   event, answered by `{"answer": "handled"}` when `osascript` is not to show it ([specs/app.md](specs/app.md)). It is
   left behind when the app quits; nothing answers on it then.
